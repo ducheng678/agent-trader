@@ -10,6 +10,7 @@ from market_agent.calibration import (
     normalize_confidence_value,
 )
 from market_agent.constants import MANAGEMENT_EXPOSURE_ACTION_VALUES
+from market_agent.ops import trader_metrics
 from market_agent.models import (
     Condition,
     EntryScenario,
@@ -35,6 +36,18 @@ from market_agent.utils import format_query_amount, safe_float
 
 
 class MaterializationMixin:
+    def _record_position_mismatch(self, reason: str, *, symbol: str = "", local: Any = None, exchange: Any = None) -> None:
+        """Local position state disagreed with the exchange: count it and say so (never raises)."""
+        try:
+            resolved = canonicalize_execution_symbol(symbol or getattr(self, "symbol", "") or "") or "unknown"
+            trader_metrics.record_position_mismatch(resolved)
+            print(f"[warn] position_mismatch symbol={resolved} reason={reason} local={local!r} exchange={exchange!r}")
+            audit = getattr(self, "_audit_event", None)
+            if callable(audit):
+                audit("position_mismatch", {"symbol": resolved, "reason": reason, "local": local, "exchange": exchange})
+        except Exception:
+            return
+
     def _derive_local_sizing(
         self,
         *,
@@ -1845,6 +1858,13 @@ class MaterializationMixin:
         now = time.time()
         session = self._risk_session_from_state_payload(state_payload, position_snapshot)
         if session is None:
+            if snapshot_has_open_position(position_snapshot):
+                self._record_position_mismatch(
+                    "startup_persisted_state_disagrees_with_exchange_position",
+                    symbol=str(position_snapshot.get("symbol", "") or ""),
+                    local={"symbol": state_payload.get("symbol"), "side": state_payload.get("side")},
+                    exchange={"symbol": position_snapshot.get("symbol"), "side": position_snapshot.get("side")},
+                )
             return None
         symbol = canonicalize_execution_symbol(position_snapshot.get("symbol", "") or getattr(self, "symbol", "") or "")
         exchange_order_refs, _, _, _ = self._exchange_reduce_only_order_refs_from_snapshot(
@@ -1895,6 +1915,12 @@ class MaterializationMixin:
             restored_session.use_resting_exit_orders = False
             setattr(restored_session, "_startup_restore_needs_order_resync", True)
             return restored_session
+        self._record_position_mismatch(
+            "startup_persisted_exit_orders_disagree_with_exchange",
+            symbol=symbol,
+            local=sorted(completed_keys),
+            exchange=sorted(open_keys),
+        )
         self._audit_event(
             "startup_live_tpsl_restore_persisted_state_mismatch",
             {
@@ -2275,6 +2301,15 @@ class MaterializationMixin:
         if self.risk_session is not None:
             return False
         if not snapshot_has_open_position(position_snapshot):
+            stale_state = self._load_risk_session_state_payload() if hasattr(self, "_load_risk_session_state_payload") else None
+            if isinstance(stale_state, dict) and str(stale_state.get("side", "") or "") in {"long", "short"}:
+                # Local state says a position is open; the exchange says flat.
+                self._record_position_mismatch(
+                    "startup_persisted_position_but_exchange_flat",
+                    symbol=str(stale_state.get("symbol", "") or position_snapshot.get("symbol", "") or ""),
+                    local={"side": stale_state.get("side"), "expected_size": stale_state.get("expected_size")},
+                    exchange={"size": position_snapshot.get("size", 0.0)},
+                )
             self._clear_risk_session_state()
             return False
         self._startup_live_tpsl_restore_attempted = True

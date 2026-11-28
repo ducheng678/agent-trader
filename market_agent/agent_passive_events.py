@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from market_agent.events import current_utc_iso, normalize_event_record, parse_utc_iso
+from market_agent.ops import trader_metrics
 from market_agent.openai_usage import _tokenize_search_query, _trade_symbol_topic_aliases
 from market_agent.symbols import (
     canonicalize_execution_symbol,
@@ -359,19 +360,23 @@ class PassiveEventsMixin:
         raw = event.get("raw")
         raw = raw if isinstance(raw, dict) else {}
         published_at = str(event.get("published_at", "") or raw.get("published_at", "") or "").strip()
-        if not published_at:
+        published_dt = parse_utc_iso(published_at) if published_at else None
+        if published_dt is None:
             # About a dozen watchers (Fed, White House, Treasury, SEC, ...)
-            # publish no timestamp. Their own observation time is still a
+            # publish no timestamp, and some publish a human-readable one
+            # (ADP "October 2026", Census "Tuesday, November 17, 2026, 8:30
+            # A.M. EST"). The watcher's own observation time is still a
             # wall-clock bound on age, so use it rather than drop every event
             # from those sources. A missing seen_at is still rejected.
+            fallback_reason = "age_from_seen_at_unparsable_published_at" if published_at else "age_from_seen_at"
             seen_at = str(event.get("seen_at", "") or "").strip()
             seen_dt = parse_utc_iso(seen_at) if seen_at else None
             if seen_dt is None:
+                if published_at:
+                    return None, "unparsable_published_at_and_missing_seen_at"
                 return None, "missing_published_at_and_seen_at"
-            return (self._passive_event_wall_clock_now() - seen_dt).total_seconds(), "age_from_seen_at"
-        published_dt = parse_utc_iso(published_at)
-        if published_dt is None:
-            return None, "unparsable_published_at"
+            trader_metrics.record_event_time_fallback(fallback_reason)
+            return (self._passive_event_wall_clock_now() - seen_dt).total_seconds(), fallback_reason
         return (self._passive_event_wall_clock_now() - published_dt).total_seconds(), ""
     def _event_allows_passive_realtime_trigger(self, event: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         # Fails closed: an event whose publish time is missing, unparsable or
@@ -403,8 +408,9 @@ class PassiveEventsMixin:
             debug["allowed"] = False
             debug["reason"] = age_error or "missing_published_at"
             return False, debug
-        if age_error == "age_from_seen_at":
+        if age_error.startswith("age_from_seen_at"):
             debug["age_reference"] = "seen_at_wall_clock"
+            debug["age_fallback_reason"] = age_error
         if age_seconds < -future_skew_seconds:
             debug["allowed"] = False
             debug["reason"] = "published_at_in_future"
