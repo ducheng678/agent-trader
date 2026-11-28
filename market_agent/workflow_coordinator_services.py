@@ -104,7 +104,7 @@ class AgentCoordinatorServices:
             try:
                 value = json.loads(report.summary)
                 if {"market_regime", "extension_state", "long_setup", "short_setup", "data_quality"} <= set(value):
-                    return TechnicalAnalysis.model_validate(value)
+                    return TechnicalAnalysis.model_validate_json(report.summary)
             except (ValueError, TypeError):
                 continue
         return None

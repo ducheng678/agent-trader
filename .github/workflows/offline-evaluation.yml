@@ -152,3 +152,24 @@ jobs:
           python -m pytest -q -p no:cacheprovider
           market_agent_test_bundle/tests/test_executed_evaluation.py
           market_agent_test_bundle/tests/test_evaluation_fixture_cli.py
+          market_agent_test_bundle/tests/test_eval_v2_gates.py
+      # Executed mode on the real governed workflow with the scripted model
+      # provider (offline, deterministic). Not release eligible: that needs
+      # production_executor on a host with credentials.
+      - name: Executed evaluation of the scripted smoke fixture
+        env:
+          MARKET_AGENT_EVAL_CODE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python -m market_agent.evaluation_cli run \
+            --datasets evals/fixtures/scripted-smoke-v2/manifest.json \
+            --executor-factory market_agent.evaluation.factories:scripted_executor \
+            --script evals/fixtures/scripted-smoke-v2/scripts.json \
+            --thresholds evals/fixtures/scripted-smoke-v2/thresholds.json \
+            --runs 3 --output-dir "${RUNNER_TEMP}/evaluation-reports" \
+            --trend-db "${RUNNER_TEMP}/evaluation_trend.sqlite3" | tee "${RUNNER_TEMP}/evaluation.json"
+          bundle="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["bundle"])' "${RUNNER_TEMP}/evaluation.json")"
+          for name in report.json scorecard.md junit.xml cases.jsonl; do
+            test -s "${bundle}/${name}" || { echo "::error::missing ${name} in the report bundle"; exit 1; }
+          done
+          cat "${bundle}/scorecard.md" >> "$GITHUB_STEP_SUMMARY"

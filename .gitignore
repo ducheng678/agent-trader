@@ -41,6 +41,10 @@ web_trade/runtime/
 *.log
 *.jsonl
 !config/local_knowledge.jsonl
+# Evaluation datasets and fixtures are versioned; run bundles are not.
+!evals/datasets/**/*.jsonl
+!evals/fixtures/**/*.jsonl
+evals/reports/
 *.pid
 *.sock
 *.sqlite3

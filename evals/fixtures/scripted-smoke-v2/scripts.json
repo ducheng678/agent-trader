@@ -1,0 +1,265 @@
+{
+  "cases": {
+    "smoke-irrelevant-sports-news": {
+      "event_filter": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:evt-sport-1"
+        ],
+        "result": {
+          "impact_confidence": 0.9,
+          "knowledge_status": "known",
+          "material_change": false,
+          "reason_codes": [
+            "off_topic"
+          ],
+          "relevance": "unrelated",
+          "uncertainty_reason": null
+        }
+      }
+    },
+    "smoke-long-etf-inflow": {
+      "decision_planner": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1",
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "action": "long",
+          "conflict_codes": [],
+          "decision_confidence": 0.9,
+          "entry_price": 100000.0,
+          "execute_now": true,
+          "knowledge_status": "known",
+          "selected_setup": "long_setup",
+          "stop_price": 98000.0,
+          "uncertainty_reason": null
+        }
+      },
+      "event_filter": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "impact_confidence": 0.8,
+          "knowledge_status": "known",
+          "material_change": true,
+          "reason_codes": [
+            "etf_flow"
+          ],
+          "relevance": "relevant",
+          "uncertainty_reason": null
+        }
+      },
+      "fundamental": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "action": "long",
+          "contradicting_factors": [],
+          "direction_confidence": 0.8,
+          "event_alignment": "reinforces",
+          "knowledge_status": "known",
+          "primary_driver": "Spot bitcoin ETF inflows reached a record",
+          "supporting_factors": [
+            "ETF inflows reached 1.2 billion dollars on Monday"
+          ],
+          "uncertainty_reason": null
+        }
+      },
+      "technical": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "current_price": 100000.0,
+          "data_quality": "good",
+          "extension_state": "balanced",
+          "knowledge_status": "known",
+          "long_setup": {
+            "candidate_condition": "hold above the stop",
+            "confidence": 0.8,
+            "entry_price": 100000.0,
+            "observation_high": 102000.0,
+            "observation_low": 98000.0,
+            "stop_price": 98000.0,
+            "viable": true
+          },
+          "market_regime": "uptrend",
+          "short_setup": {
+            "confidence": 0.1,
+            "viable": false
+          },
+          "uncertainty_reason": null
+        }
+      }
+    },
+    "smoke-resilience-timeout": {
+      "decision_planner": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1",
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "action": "long",
+          "conflict_codes": [],
+          "decision_confidence": 0.9,
+          "entry_price": 101000.0,
+          "execute_now": true,
+          "knowledge_status": "known",
+          "selected_setup": "long_setup",
+          "stop_price": 99000.0,
+          "uncertainty_reason": null
+        }
+      },
+      "event_filter": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "impact_confidence": 0.8,
+          "knowledge_status": "known",
+          "material_change": true,
+          "reason_codes": [
+            "etf_flow"
+          ],
+          "relevance": "relevant",
+          "uncertainty_reason": null
+        }
+      },
+      "fundamental": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "action": "long",
+          "contradicting_factors": [],
+          "direction_confidence": 0.8,
+          "event_alignment": "reinforces",
+          "knowledge_status": "known",
+          "primary_driver": "Spot bitcoin ETF inflows continued for a fifth straight day",
+          "supporting_factors": [],
+          "uncertainty_reason": null
+        }
+      },
+      "technical": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "current_price": 101000.0,
+          "data_quality": "good",
+          "extension_state": "balanced",
+          "knowledge_status": "known",
+          "long_setup": {
+            "candidate_condition": "hold above the stop",
+            "confidence": 0.8,
+            "entry_price": 101000.0,
+            "observation_high": 103020.0,
+            "observation_low": 99000.0,
+            "stop_price": 99000.0,
+            "viable": true
+          },
+          "market_regime": "uptrend",
+          "short_setup": {
+            "confidence": 0.1,
+            "viable": false
+          },
+          "uncertainty_reason": null
+        }
+      }
+    },
+    "smoke-short-exchange-hack": {
+      "decision_planner": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1",
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "action": "short",
+          "conflict_codes": [],
+          "decision_confidence": 0.9,
+          "entry_price": 3000.0,
+          "execute_now": true,
+          "knowledge_status": "known",
+          "selected_setup": "short_setup",
+          "stop_price": 3090.0,
+          "uncertainty_reason": null
+        }
+      },
+      "event_filter": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "impact_confidence": 0.85,
+          "knowledge_status": "known",
+          "material_change": true,
+          "reason_codes": [
+            "security_incident"
+          ],
+          "relevance": "relevant",
+          "uncertainty_reason": null
+        }
+      },
+      "fundamental": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:e1"
+        ],
+        "result": {
+          "action": "short",
+          "contradicting_factors": [],
+          "direction_confidence": 0.8,
+          "event_alignment": "reinforces",
+          "knowledge_status": "known",
+          "primary_driver": "Exchange halted ether withdrawals after attackers drained a hot wallet",
+          "supporting_factors": [
+            "Attackers drained 400 million dollars"
+          ],
+          "uncertainty_reason": null
+        }
+      },
+      "technical": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "@ev:market_snapshot"
+        ],
+        "result": {
+          "current_price": 3000.0,
+          "data_quality": "good",
+          "extension_state": "balanced",
+          "knowledge_status": "known",
+          "long_setup": {
+            "confidence": 0.1,
+            "viable": false
+          },
+          "market_regime": "downtrend",
+          "short_setup": {
+            "candidate_condition": "stay below the stop",
+            "confidence": 0.8,
+            "entry_price": 3000.0,
+            "observation_high": 3090.0,
+            "observation_low": 2950.0,
+            "stop_price": 3090.0,
+            "viable": true
+          },
+          "uncertainty_reason": null
+        }
+      }
+    }
+  },
+  "description": "Responses for evals/fixtures/scripted-smoke-v2; nodes without a script abstain.",
+  "schema_version": "scripted-responses-v1"
+}
