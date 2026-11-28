@@ -1,0 +1,55 @@
+# agent-trader order journal: ship new entries off-host, then verify the
+# chain, the high-water anchor and the off-host copy (SEC-06).
+# Started by agent-trader-journal.timer. Exit status != 0 marks the unit failed
+# (alert on it: `systemctl --failed`, or OnFailure= to your pager unit); the
+# Watchtower also reports a failing chain as a critical detection.
+#
+# Without systemd, the same job from cron (every 5 minutes, as the trader's user):
+#   */5 * * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
+#     .venv/bin/python -m market_agent.execution journal ship; \
+#     .venv/bin/python -m market_agent.execution journal verify --require-anchor \
+#       ${ORDER_JOURNAL_SHIP_DIR:+--against "$ORDER_JOURNAL_SHIP_DIR"} || logger -p user.crit "order journal verify failed"
+
+[Unit]
+Description=agent-trader order journal ship and verify
+Documentation=file:///opt/agent-trader/deploy/README.md
+
+[Service]
+Type=oneshot
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+# Ship first (new entries are evidence even when verify then fails), then
+# verify; the unit fails if either step fails.
+ExecStart=/bin/sh -c 'rc=0; \
+  /opt/agent-trader/.venv/bin/python -m market_agent.execution journal ship || rc=1; \
+  /opt/agent-trader/.venv/bin/python -m market_agent.execution journal verify --require-anchor \
+    ${ORDER_JOURNAL_SHIP_DIR:+--against "$ORDER_JOURNAL_SHIP_DIR"} || rc=1; \
+  exit $rc'
+TimeoutStartSec=300
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

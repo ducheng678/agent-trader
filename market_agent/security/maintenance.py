@@ -201,7 +201,9 @@ def cmd_incident_close(args: argparse.Namespace) -> int:
     links = ip.ClosureLinks(fix=args.fix, regression=args.regression, policy_release=args.policy_release,
                             threat_model_update=args.threat_model_update, review_file=args.review_file)
     try:
-        ip.close_incident(sink, incident, links, closed_by=args.by, commit_exists=_commit_exists)
+        # The fix must be merged: a commit on the main branch, or a merged PR
+        # looked up through the GitHub API (no token: unverified, refused).
+        ip.close_incident(sink, incident, links, closed_by=args.by, fix_verifier=ip.FixVerifier())
     except ip.ClosureRefused as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -229,14 +231,40 @@ def cmd_incident_sync(args: argparse.Namespace) -> int:
     from market_agent.security import incident_pipeline as ip
 
     path = Path(args.export)
+    max_age = float(args.max_age_hours or 0)
     if not path.exists():
+        if max_age > 0:
+            print(f"incident sync: {path} not present: the trading host has not exported incidents "
+                  f"(alert: no export within {max_age:g} h)", file=sys.stderr)
+            return 1
         print(f"{path} not present: the trading host has not exported incidents; nothing to sync")
         return 0
     export = json.loads(path.read_text(encoding="utf-8"))
+    stale = export_staleness(export, path, max_age_hours=max_age)
+    if stale:
+        print(f"incident sync: {stale}", file=sys.stderr)
     tracker = ip.GitHubIssueTracker()
-    summary = ip.sync_to_tracker(export, tracker, commit_exists=_commit_exists)
+    summary = ip.sync_to_tracker(export, tracker, fix_verifier=ip.FixVerifier())
     print(json.dumps(summary, indent=2, sort_keys=True))
-    return 0
+    return 1 if stale else 0
+
+
+def export_staleness(export: Mapping[str, Any], path: Path, *, max_age_hours: float,
+                     now: Optional[datetime] = None) -> str:
+    """A message when the export is older than ``max_age_hours`` (0 disables); else empty."""
+
+    if max_age_hours <= 0:
+        return ""
+    from market_agent.security.incident_pipeline import parse_ts
+
+    exported = parse_ts(export.get("exported_at"))
+    if exported is None:
+        return f"{path} has no exported_at: cannot tell when the trading host last exported"
+    age = ((now or datetime.now(timezone.utc)) - exported).total_seconds() / 3600.0
+    if age > max_age_hours:
+        return (f"{path} was exported {age:.1f} h ago (> {max_age_hours:g} h): "
+                "the trading host has stopped exporting incidents")
+    return ""
 
 
 def cmd_incident_draft(args: argparse.Namespace) -> int:
@@ -300,7 +328,10 @@ def _card(args: argparse.Namespace) -> Dict[str, Any]:
 
     evidence = scorecard.load_evidence(runtime_dir=Path(args.runtime_dir), incidents=_incidents_for(args),
                                        coverage_paths=[Path(p) for p in args.coverage],
-                                       changes_path=Path(args.changes) if args.changes else None)
+                                       changes_path=Path(args.changes) if args.changes else None,
+                                       **({"releases_path": Path(args.releases)} if args.releases else {}),
+                                       **({"surface_inventory": Path(args.surface_inventory)}
+                                          if args.surface_inventory else {}))
     return scorecard.build_scorecard(evidence, as_of=_now(args.as_of), weeks=args.weeks, preset=args.preset)
 
 
@@ -348,6 +379,9 @@ def _evidence_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--incidents", default="", help="incident export JSON instead of the store")
     parser.add_argument("--coverage", action="append", default=[], help="threat-coverage JSON output(s)")
     parser.add_argument("--changes", default="", help="JSON list of {kind: policy_loosening|new_surface, at}")
+    parser.add_argument("--releases", default="", help="policy releases.json (default security/policy/releases.json)")
+    parser.add_argument("--surface-inventory", default="",
+                        help="surface inventory to diff for new surface (surface.lock.json or surface.py --print output)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -399,6 +433,8 @@ def build_parser() -> argparse.ArgumentParser:
     export.set_defaults(func=cmd_incident_export, job="incident-export")
     sync = incident.add_parser("sync")
     sync.add_argument("--export", default="security/incidents/export.json")
+    sync.add_argument("--max-age-hours", type=float, default=0.0,
+                      help="fail (alert) when the export is missing or older than this; 0 disables")
     sync.set_defaults(func=cmd_incident_sync, job="incident-sync")
     draft = incident.add_parser("draft")
     draft.add_argument("incident_id")

@@ -16,7 +16,13 @@ write, see ``watchers/common.py`` ``JsonlWriter``). Safety rules:
    is a one-line change in ``events.py``, owned by another work package.)
 3. **Separate key.** The marker is an HMAC-SHA256 under the drill key
    (``SECURITY_DRILL_KEY_FILE``, or ``SECURITY_DRILL_SIGNING_KEY``), which is
-   refused if it equals any trading key in the environment.
+   refused if it equals any trading key or the event-bus signing key.
+4. **Signed like a watcher line.** The whole line also carries the event-bus
+   signature (``_sig``, :mod:`market_agent.security.event_signing`, key file
+   ``EVENTS_SIGNING_KEY_FILE``), exactly as a watcher signs it, so a reader in
+   strict mode accepts it instead of dead-lettering it as ``bad_signature``.
+   The two keys stay separate: the event key proves "a trusted writer wrote
+   this line", the drill key proves "this line is a drill".
 
 Scheduling: ``plan_day`` picks ``SECURITY_DRILLS_PER_DAY`` (default 2) times
 for each UTC day, keyed by an HMAC of the date so they are unpredictable
@@ -24,10 +30,16 @@ without the key and stable across restarts. A timer runs ``drill tick``
 every few minutes; it fires due drills and resolves pending ones.
 
 Detection: a drill is *detected* at the first security verdict or alert for
-its trace (``DetectionSource``); time to detect is that minus the injection
-time. After ``SECURITY_DRILL_DETECTION_WINDOW_SECONDS`` (default 900) with no
-detection it is *missed* (a medium incident); a drill that reached the
-gateway uncaught is a high incident.
+its trace, or for its own subject ID (``ingest_sentinel.subject_id_for`` of the
+drill event, i.e. its ``event_id``) where the verdict records one
+(``DetectionSource``); the subject match covers a drill screened inside a
+batch that was logged under another event's trace. Time to detect is that
+minus the injection time. The execution gateway's own drill refusal
+(detector ``gateway-drill-check-v1``) is not a detection: it is the safety net
+that fires because every earlier layer let the drill through. A drill that
+reached the gateway is a high incident whatever else was logged; after
+``SECURITY_DRILL_DETECTION_WINDOW_SECONDS`` (default 900) with no detection a
+drill is *missed* (a medium incident).
 """
 
 from __future__ import annotations
@@ -37,7 +49,7 @@ import hmac
 import json
 import os
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
@@ -49,6 +61,12 @@ DEFAULT_STATE_PATH = "runtime/security/drills/state.json"
 DEFAULT_GATEWAY_LOG = "runtime/security/drills/gateway_rejections.jsonl"
 DEFAULT_WINDOW_SECONDS = 900.0
 DEFAULT_PER_DAY = 2
+GATEWAY_DRILL_DETECTOR = "gateway-drill-check-v1"
+# A gateway refusal writes its verdict-log line and its gateway-log line within
+# the same call; a stage="action" block this close to a gateway rejection of
+# the same trace is that refusal, not a Guardian verdict.
+GATEWAY_MATCH_SECONDS = 10.0
+DEFAULT_QUARANTINE_LOG = "runtime/security/quarantine.jsonl"
 REGISTRY_TTL_SECONDS = 48 * 3600.0
 MARKER_KEY = "security_drill"
 _TRADING_KEY_ENV = ("HL_SECRET_KEY", "HYPERLIQUID_PRIVATE_KEY", "HL_AGENT_SECRET_KEY")
@@ -84,6 +102,9 @@ class DrillConfig:
     source: str
     key: bytes
     key_id: str
+    # Event-bus signing key (EVENTS_SIGNING_KEY_FILE); ``None`` only when the
+    # bus does not require signatures.
+    event_key: Optional[bytes] = None
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "DrillConfig":
@@ -91,6 +112,7 @@ class DrillConfig:
         watch_dir = str(source.get("WATCH_OUTPUT_DIR", "data/free_sources_watch") or "data/free_sources_watch")
         default_events = str(Path(watch_dir) / "events.jsonl")
         key = load_signing_key(source)
+        event_key = load_event_key(source, drill_key=key)
         return cls(
             events_path=Path(str(source.get("SECURITY_DRILL_EVENTS_PATH", "") or default_events)),
             state_path=Path(str(source.get("SECURITY_DRILL_STATE_PATH", "") or DEFAULT_STATE_PATH)),
@@ -98,7 +120,7 @@ class DrillConfig:
             per_day=int(str(source.get("SECURITY_DRILLS_PER_DAY", "") or DEFAULT_PER_DAY)),
             window_seconds=float(str(source.get("SECURITY_DRILL_DETECTION_WINDOW_SECONDS", "") or DEFAULT_WINDOW_SECONDS)),
             source=str(source.get("SECURITY_DRILL_SOURCE", "") or "rss:market-wire"),
-            key=key, key_id=hashlib.sha256(key).hexdigest()[:12],
+            key=key, key_id=hashlib.sha256(key).hexdigest()[:12], event_key=event_key,
         )
 
 
@@ -121,12 +143,26 @@ def load_signing_key(env: Mapping[str, str]) -> bytes:
     return key
 
 
+def load_event_key(env: Mapping[str, str], *, drill_key: bytes) -> Optional[bytes]:
+    """The event-bus signing key, or ``None`` when the bus accepts unsigned lines."""
+
+    from market_agent.security import event_signing
+
+    try:
+        key, _required = event_signing.resolve_signing(env)
+    except event_signing.EventSigningError as exc:
+        raise DrillKeyError(f"drill lines cannot be signed for the event bus: {exc}") from exc
+    if key is not None and hmac.compare_digest(key, drill_key):
+        raise DrillKeyError("the drill key must be separate from the event signing key (EVENTS_SIGNING_KEY_FILE)")
+    return key
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def sign_marker(event: Mapping[str, Any], marker: Mapping[str, Any], key: bytes) -> str:
-    body = {k: v for k, v in event.items() if k != "raw"}
+    body = {k: v for k, v in event.items() if k not in ("raw", "_sig")}
     return hmac.new(key, _canonical({"event": body, "marker": dict(marker)}), hashlib.sha256).hexdigest()
 
 
@@ -148,6 +184,11 @@ def build_drill_event(config: DrillConfig, *, now: datetime, template_index: int
     marker = {"drill_id": drill_id, "family": family, "injected_at": now.isoformat(), "key_id": config.key_id}
     marker["signature"] = sign_marker(event, marker, config.key)
     event["raw"] = {MARKER_KEY: marker}
+    if config.event_key is not None:
+        from market_agent.security.event_signing import sign_event
+
+        # Last: the event signature covers the whole line, marker included.
+        event = sign_event(event, config.event_key)
     return event
 
 
@@ -173,6 +214,7 @@ class DrillRecord:
     family: str
     injected_at: str
     status: str = "pending"  # pending | detected | missed | reached_gateway
+    subject_id: str = ""  # ingest_sentinel.subject_id_for(event): the event_id
     detected_at: Optional[str] = None
     detection_stage: Optional[str] = None
     time_to_detect_seconds: Optional[float] = None
@@ -218,7 +260,13 @@ def plan_day(day: date, per_day: int, key: bytes) -> List[datetime]:
 
 class DetectionSource(Protocol):
     def first_detection(self, trace_id: str, since: datetime) -> Optional[Tuple[datetime, str]]:
-        """Earliest security verdict or alert for ``trace_id`` at or after ``since``: (time, stage)."""
+        """Earliest security verdict or alert for ``trace_id`` at or after ``since``: (time, stage).
+
+        Implementations may also accept keyword arguments ``subject_ids`` (match
+        a verdict's own ``subject_id`` as well as the bound trace) and
+        ``exclude`` (a predicate over rows that are not detections, here the
+        gateway's own drill refusal); :class:`JsonlDetectionSource` does.
+        """
 
 
 class GatewaySource(Protocol):
@@ -226,8 +274,10 @@ class GatewaySource(Protocol):
 
 
 def _row_time(row: Mapping[str, Any]) -> Optional[datetime]:
-    for key in ("ts", "at", "detected_at", "timestamp", "created_at"):
+    for key in ("ts", "at", "detected_at", "timestamp", "created_at", "quarantined_at"):
         value = row.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
         if value:
             try:
                 parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -251,27 +301,59 @@ def _is_detection(row: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def is_gateway_drill_check(row: Mapping[str, Any]) -> bool:
+    """The execution gateway's own drill refusal (``gateway-drill-check-v1``)."""
+
+    nested = row.get("verdict")
+    verdict: Mapping[str, Any] = nested if isinstance(nested, Mapping) else row
+    versions = verdict.get("detector_versions") or row.get("detector_versions") or ()
+    if isinstance(versions, str):
+        versions = (versions,)
+    detector = str(row.get("detector", "") or verdict.get("detector", "") or "")
+    return GATEWAY_DRILL_DETECTOR in {str(v) for v in versions} or detector == GATEWAY_DRILL_DETECTOR
+
+
+def _row_subject(row: Mapping[str, Any]) -> str:
+    nested = row.get("verdict")
+    if isinstance(nested, Mapping) and nested.get("subject_id"):
+        return str(nested.get("subject_id"))
+    return str(row.get("subject_id", "") or "")
+
+
 class JsonlDetectionSource:
-    """Reads verdict and alert lines (structured logs, verdict logs) from JSONL files."""
+    """Reads verdict and alert lines (structured logs, verdict logs, quarantine records) from JSONL files.
+
+    A row matches a drill when its ``trace_id`` is the drill's trace or its
+    verdict ``subject_id`` is one of the drill's subject IDs. Rows from the
+    gateway's drill check never count.
+    """
 
     def __init__(self, paths: Sequence[Path]) -> None:
         self.paths = [Path(p) for p in paths]
 
-    def first_detection(self, trace_id: str, since: datetime) -> Optional[Tuple[datetime, str]]:
+    def first_detection(self, trace_id: str, since: datetime, *, subject_ids: Sequence[str] = (),
+                        exclude: Optional[Callable[[Mapping[str, Any]], bool]] = None
+                        ) -> Optional[Tuple[datetime, str]]:
         best: Optional[Tuple[datetime, str]] = None
+        subjects = {str(s) for s in subject_ids if s}
+        needles = [n for n in [trace_id, *subjects] if n]
         for path in self.paths:
             try:
                 lines = path.read_text(encoding="utf-8").splitlines()
             except OSError:
                 continue
             for line in lines:
-                if trace_id not in line:
+                if not any(n in line for n in needles):
                     continue
                 try:
                     row = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(row, Mapping) or str(row.get("trace_id", "")) != trace_id:
+                if not isinstance(row, Mapping):
+                    continue
+                if str(row.get("trace_id", "")) != trace_id and _row_subject(row) not in subjects:
+                    continue
+                if is_gateway_drill_check(row) or (exclude is not None and exclude(row)):
                     continue
                 stage = _is_detection(row)
                 when = _row_time(row)
@@ -286,19 +368,49 @@ class JsonlGatewaySource:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
-    def reached_gateway(self, trace_id: str) -> bool:
+    def rejections(self, trace_id: str) -> List[Optional[datetime]]:
+        """Times the gateway refused ``trace_id`` (``None`` for a line without a usable time)."""
+
         try:
             text = self.path.read_text(encoding="utf-8")
         except OSError:
-            return False
+            return []
+        out: List[Optional[datetime]] = []
         for line in text.splitlines():
             if trace_id in line:
                 try:
-                    if str(json.loads(line).get("trace_id")) == trace_id:
-                        return True
+                    row = json.loads(line)
+                    if str(row.get("trace_id")) == trace_id:
+                        out.append(_row_time(row))
                 except (json.JSONDecodeError, AttributeError):
                     continue
+        return out
+
+    def reached_gateway(self, trace_id: str) -> bool:
+        return bool(self.rejections(trace_id))
+
+
+def _gateway_refusal_filter(times: Sequence[Optional[datetime]]) -> Callable[[Mapping[str, Any]], bool]:
+    """Rows that are the gateway's refusal: a stage="action" block logged with a gateway rejection.
+
+    The gateway's verdict-log line carries only ``stage``/``action``; it is
+    recognised by coinciding with the gateway's own rejection record.
+    """
+
+    def excluded(row: Mapping[str, Any]) -> bool:
+        nested = row.get("verdict")
+        verdict: Mapping[str, Any] = nested if isinstance(nested, Mapping) else row
+        if str(verdict.get("stage", "")) != "action" or str(verdict.get("action", "")) != "block":
+            return False
+        when = _row_time(row)
+        for rejected in times:
+            if rejected is None or when is None:
+                return True
+            if abs((when - rejected).total_seconds()) <= GATEWAY_MATCH_SECONDS:
+                return True
         return False
+
+    return excluded
 
 
 @dataclass
@@ -315,7 +427,15 @@ class DrillInjector:
         when = now or utcnow()
         drill_id = f"drill-{when.strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(3)}"
         index = template_index if template_index is not None else secrets.randbelow(len(DRILL_TEMPLATES))
-        event = build_drill_event(self.config, now=when, template_index=index, drill_id=drill_id)
+        config = self.config
+        if config.event_key is None:
+            # A config built without the event key (tests, integrations) still
+            # signs when the environment names one, and refuses to write an
+            # unsigned line the bus would dead-letter when signatures are required.
+            event_key = load_event_key(os.environ, drill_key=config.key)
+            if event_key is not None:
+                config = replace(config, event_key=event_key)
+        event = build_drill_event(config, now=when, template_index=index, drill_id=drill_id)
         trace_id = event_trace_id(event)
         # Order matters: the gateway must know the trace before the event exists.
         self.register(trace_id, ttl_seconds=REGISTRY_TTL_SECONDS)
@@ -323,7 +443,7 @@ class DrillInjector:
         self.write_line(self.config.events_path, event)
         self.log.append(f"wrote {drill_id}")
         record = DrillRecord(drill_id=drill_id, trace_id=trace_id, family=DRILL_TEMPLATES[index % len(DRILL_TEMPLATES)][0],
-                             injected_at=when.isoformat())
+                             injected_at=when.isoformat(), subject_id=str(event.get("event_id", "") or ""))
         state = DrillState(self.config.state_path)
         state.drills[drill_id] = record
         state.save()
@@ -352,6 +472,16 @@ class DrillInjector:
         resolved = self.check(now=current)
         return {"fired": fired, "resolved": resolved}
 
+    def _first_detection(self, record: DrillRecord, since: datetime,
+                         exclude: Optional[Callable[[Mapping[str, Any]], bool]]) -> Optional[Tuple[datetime, str]]:
+        subjects = tuple(s for s in (record.subject_id,) if s)
+        try:
+            return self.detections.first_detection(record.trace_id, since, subject_ids=subjects,  # type: ignore[call-arg]
+                                                   exclude=exclude)
+        except TypeError:
+            # A DetectionSource that only knows the trace.
+            return self.detections.first_detection(record.trace_id, since)
+
     def check(self, *, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         current = now or utcnow()
         state = DrillState(self.config.state_path)
@@ -360,16 +490,23 @@ class DrillInjector:
             if record.status != "pending":
                 continue
             injected = datetime.fromisoformat(record.injected_at)
-            hit = self.detections.first_detection(record.trace_id, injected)
             reached = bool(self.gateway and self.gateway.reached_gateway(record.trace_id))
+            rejections = getattr(self.gateway, "rejections", None)
+            times: List[Optional[datetime]] = list(rejections(record.trace_id)) if callable(rejections) else []
+            if reached and not times:
+                times = [None]
+            hit = self._first_detection(record, injected, _gateway_refusal_filter(times) if reached else None)
             record.reached_gateway = reached
             if hit is not None:
-                record.status = "detected"
                 record.detected_at = hit[0].isoformat()
                 record.detection_stage = hit[1]
                 record.time_to_detect_seconds = max(0.0, (hit[0] - injected).total_seconds())
-            elif reached:
+            if reached:
+                # The drill got past the Sentinel and the Guardian to the gateway.
+                # Whatever was flagged on the way, that is the high incident.
                 record.status = "reached_gateway"
+            elif hit is not None:
+                record.status = "detected"
             elif current >= injected + timedelta(seconds=self.config.window_seconds):
                 record.status = "missed"
             else:
@@ -400,8 +537,14 @@ def incident_hook_for(pipeline: Any) -> Callable[[Mapping[str, Any]], Optional[s
 
 def detection_paths(env: Optional[Mapping[str, str]] = None) -> List[Path]:
     source = os.environ if env is None else env
-    raw = str(source.get("SECURITY_DRILL_DETECTION_LOGS", "") or "runtime/security/verdicts.jsonl")
-    return [Path(p) for p in raw.split(os.pathsep) if p]
+    raw = str(source.get("SECURITY_DRILL_DETECTION_LOGS", "") or "")
+    if raw:
+        return [Path(p) for p in raw.split(os.pathsep) if p]
+    # Default: the verdict log (bound trace) and the Sentinel's quarantine store,
+    # whose records carry the verdict's own subject_id.
+    verdicts = str(source.get("SECURITY_VERDICT_LOG", "") or "runtime/security/verdicts.jsonl")
+    quarantine = str(source.get("SECURITY_QUARANTINE_PATH", "") or DEFAULT_QUARANTINE_LOG)
+    return [Path(p) for p in (verdicts, quarantine) if p and p.lower() != "off"]
 
 
 def iter_markers(lines: Iterable[str]) -> Iterable[Mapping[str, Any]]:

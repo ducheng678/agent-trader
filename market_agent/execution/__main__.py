@@ -19,6 +19,7 @@ failed; read the ``failed`` list.
 Order journal (SEC-06)::
 
     python -m market_agent.execution journal verify    # exit 1 on any chain break
+    python -m market_agent.execution journal verify --against /mnt/offhost/journal
     python -m market_agent.execution journal tail -n 20
     python -m market_agent.execution journal ship      # copy new entries off-host
 
@@ -55,7 +56,14 @@ def _journal_command(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 2
     if args.journal_command == "verify":
-        verified = journal.verify(require_hmac=True if args.require_hmac else None)
+        require = True if args.require_hmac else None
+        if args.against:
+            verified = journal.verify_against(args.against, require_hmac=require)
+        else:
+            verified = journal.verify(require_hmac=require)
+        if args.require_anchor and verified.entries and journal.anchor() is None:
+            verified.errors.append({"line": 0, "reason": f"high-water anchor {journal.anchor_path} is missing"})
+            verified.ok = False
         output = {"path": str(journal.path), **verified.as_dict()}
         print(json.dumps(output, sort_keys=True))
         return 0 if verified.ok else 1
@@ -85,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     journal_sub = journal.add_subparsers(dest="journal_command", required=True)
     verify = journal_sub.add_parser("verify", help="Check the whole hash chain")
     verify.add_argument("--require-hmac", action="store_true", help="Fail when entries are not signed")
+    verify.add_argument("--against", default="", metavar="OFFSITE_DIR",
+                        help="Also compare with the off-host copy shipped to this directory")
+    verify.add_argument("--require-anchor", action="store_true",
+                        help="Fail when the high-water anchor is missing for a non-empty journal")
     tail = journal_sub.add_parser("tail", help="Print the last entries")
     tail.add_argument("-n", "--count", type=int, default=20)
     journal_sub.add_parser("ship", help="Copy new entries to the configured off-host sinks")

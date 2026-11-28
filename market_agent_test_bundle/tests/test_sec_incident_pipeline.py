@@ -107,7 +107,7 @@ def test_containment_only_tightens(tmp_path):
     test_file.parent.mkdir()
     test_file.write_text("def test_x(): pass\n")
     ip.close_incident(sink, sink.get(incident_id), ip.ClosureLinks(fix="abc1234", regression="tests/test_chain.py"),
-                      closed_by="alice", repo_root=tmp_path)
+                      closed_by="alice", repo_root=tmp_path, fix_verifier=lambda ref: (True, ""))
     assert sink.get(incident_id)["status"] == "closed" and switch.is_halted()
 
 
@@ -138,7 +138,9 @@ def test_closure_refuses_incomplete_and_accepts_complete(tmp_path):
                           commit_exists=lambda sha: False)
     links = ip.ClosureLinks(fix="https://github.com/o/r/pull/12", regression="seed-x", policy_release="p",
                             threat_model_update="security/threat-model.yaml@abc1234")
-    ip.close_incident(sink, sink.get(incident_id), links, closed_by="bob", repo_root=repo)
+    # Closure now needs the fix verified as merged (FixVerifier by default; a stub here).
+    ip.close_incident(sink, sink.get(incident_id), links, closed_by="bob", repo_root=repo,
+                      fix_verifier=lambda ref: (True, ""))
     assert sink.get(incident_id)["status"] == "closed" and sink.get(incident_id)["fixed_at"]
 
 

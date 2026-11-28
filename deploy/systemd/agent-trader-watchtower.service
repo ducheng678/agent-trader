@@ -1,0 +1,47 @@
+# agent-trader Watchtower (SEC-07): one pass of the behaviour detectors.
+# Started every minute by agent-trader-watchtower.timer (its heartbeat
+# interval is 60s). Critical detections trip the trading halt; it never
+# clears one. The halt path comes from TRADING_HALT_PATH, so a refused policy
+# does not stop it (it reports that as policy_drift).
+#
+# Without systemd, from cron (every minute, as the trader's user):
+#   * * * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
+#     .venv/bin/python -m market_agent.security.watchtower run --once >> logs/watchtower.jsonl 2>&1
+
+[Unit]
+Description=agent-trader Watchtower detectors (one pass)
+Documentation=file:///opt/agent-trader/deploy/README.md
+
+[Service]
+Type=oneshot
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.security.watchtower run --once
+TimeoutStartSec=120
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

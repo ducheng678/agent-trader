@@ -30,7 +30,22 @@ Environment:
                               outside staging and production
 ``ORDER_JOURNAL_SHIP_DIR``    local-directory sink for :func:`ship_pending`
 ``ORDER_JOURNAL_SHIP_URL``    HTTP sink for :func:`ship_pending`
-``ORDER_JOURNAL_SHIP_CURSOR_PATH``  last shipped ``seq`` (default ``<journal>.shipped``)
+``ORDER_JOURNAL_SHIP_CURSOR_PATH``  last shipped ``seq`` and ``entry_hash`` (default ``<journal>.shipped``)
+``ORDER_JOURNAL_ANCHOR_PATH`` high-water anchor (default ``<journal>.anchor``);
+                              put it outside the journal directory if you can
+
+High-water mark: the hash chain alone cannot see the *last* entries being cut
+off, or the whole file being deleted (what is left is still a valid chain).
+Every append therefore also records ``{seq, entry_hash}`` of the new entry in
+the anchor file (HMAC-signed with the journal key when there is one), and
+every ship records the same for the last shipped entry in the ship cursor.
+:meth:`OrderJournal.verify` fails when the journal ends below either mark,
+when the entry at a mark has another hash, or when the file is missing after
+writes. Sequence numbers never go backwards: an append after truncation
+continues from the highest mark, so the gap stays visible in every later
+verify and new entries are never hidden below the ship cursor.
+``python -m market_agent.execution journal verify --against <dir>`` also
+compares the journal with the off-host copy shipped to ``<dir>``.
 
 Off-host shipping: :func:`ship_pending` copies entries newer than the cursor
 to a sink and advances the cursor (``python -m market_agent.execution journal
@@ -222,6 +237,8 @@ class VerifyResult:
     last_hash: str = GENESIS_HASH
     errors: List[Dict[str, Any]] = field(default_factory=list)
     hmac_checked: bool = False
+    high_water: Dict[str, Any] = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -230,17 +247,59 @@ class VerifyResult:
             "last_seq": self.last_seq,
             "last_hash": self.last_hash,
             "hmac_checked": self.hmac_checked,
+            "high_water": dict(self.high_water),
+            "warnings": list(self.warnings),
             "errors": list(self.errors),
         }
+
+
+def _read_mark(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+    """A high-water mark file ``{"seq", "entry_hash", ...}``; ``{}`` when unreadable, ``None`` when absent."""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def _mark_seq(mark: Optional[Mapping[str, Any]]) -> int:
+    try:
+        return int((mark or {}).get("seq", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _anchor_mac(key: bytes, seq: int, entry_hash: str) -> str:
+    return _hmac.new(key, f"anchor:{seq}:{entry_hash}".encode("ascii", "replace"), hashlib.sha256).hexdigest()
+
+
+def _write_mark(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(dict(data), sort_keys=True).encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
 
 
 class OrderJournal:
     """Append-only hash-chained JSONL journal. Thread- and process-safe appends."""
 
-    def __init__(self, path: str | os.PathLike[str] = DEFAULT_JOURNAL_PATH, *, hmac_key: Optional[bytes] = None) -> None:
+    def __init__(self, path: str | os.PathLike[str] = DEFAULT_JOURNAL_PATH, *, hmac_key: Optional[bytes] = None,
+                 anchor_path: Optional[str | os.PathLike[str]] = None,
+                 cursor_path: Optional[str | os.PathLike[str]] = None) -> None:
         self.path = Path(path)
         self._key = hmac_key
         self._lock = threading.Lock()
+        self.anchor_path = Path(anchor_path) if anchor_path else self.path.with_name(self.path.name + ".anchor")
+        self.cursor_path = Path(cursor_path) if cursor_path else self.path.with_name(self.path.name + ".shipped")
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "OrderJournal":
@@ -248,7 +307,32 @@ class OrderJournal:
         path = str(source.get("ORDER_JOURNAL_PATH", "") or DEFAULT_JOURNAL_PATH)
         key_file = str(source.get("ORDER_JOURNAL_KEY_FILE", "") or "").strip()
         key = load_hmac_key(key_file) if key_file else None
-        return cls(path, hmac_key=key)
+        anchor = str(source.get("ORDER_JOURNAL_ANCHOR_PATH", "") or "").strip() or None
+        cursor = str(source.get("ORDER_JOURNAL_SHIP_CURSOR_PATH", "") or "").strip() or None
+        return cls(path, hmac_key=key, anchor_path=anchor, cursor_path=cursor)
+
+    # ------------------------------------------------------------------ high-water marks
+
+    def anchor(self) -> Optional[Dict[str, Any]]:
+        return _read_mark(self.anchor_path)
+
+    def ship_cursor(self) -> Optional[Dict[str, Any]]:
+        return _read_mark(self.cursor_path)
+
+    def _high_water(self) -> tuple[int, str]:
+        """Highest ``(seq, entry_hash)`` recorded outside the journal file itself."""
+        best_seq, best_hash = 0, GENESIS_HASH
+        for mark in (self.anchor(), self.ship_cursor()):
+            seq = _mark_seq(mark)
+            if seq > best_seq:
+                best_seq, best_hash = seq, str((mark or {}).get("entry_hash", "") or GENESIS_HASH)
+        return best_seq, best_hash
+
+    def _write_anchor(self, seq: int, entry_hash: str) -> None:
+        data: Dict[str, Any] = {"seq": seq, "entry_hash": entry_hash, "ts": _now_iso()}
+        if self._key is not None:
+            data["hmac"] = _anchor_mac(self._key, seq, entry_hash)
+        _write_mark(self.anchor_path, data)
 
     @property
     def signed(self) -> bool:
@@ -311,6 +395,15 @@ class OrderJournal:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                     try:
                         last_seq, last_hash = self._tail(handle)
+                        # Never go backwards: after a truncation (or a deleted
+                        # file) continue above the anchor and the ship cursor,
+                        # so the gap stays visible and nothing new is hidden
+                        # below what was already shipped.
+                        mark_seq, mark_hash = self._high_water()
+                        if mark_seq > last_seq:
+                            _logger.error("order journal %s ends at seq %s below its high-water mark %s; "
+                                          "continuing from the mark", self.path, last_seq, mark_seq)
+                            last_seq, last_hash = mark_seq, mark_hash
                         entry: Dict[str, Any] = {
                             "seq": last_seq + 1,
                             "prev_hash": last_hash,
@@ -327,6 +420,7 @@ class OrderJournal:
                         handle.seek(0, os.SEEK_END)
                         handle.write((_canonical(entry) + "\n").encode("utf-8"))
                         os.fsync(handle.fileno())
+                        self._write_anchor(int(entry["seq"]), str(entry["entry_hash"]))
                     finally:
                         if fcntl is not None:
                             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -373,7 +467,10 @@ class OrderJournal:
         try:
             handle = self.path.open("r", encoding="utf-8")
         except FileNotFoundError:
+            self._check_high_water(result, {}, missing=True)
+            result.ok = not result.errors
             return result
+        hashes: Dict[int, str] = {}
         expected_prev = GENESIS_HASH
         expected_seq = 1
         with handle:
@@ -406,8 +503,90 @@ class OrderJournal:
                 expected_seq = (seq if isinstance(seq, int) else expected_seq) + 1
                 result.last_seq = seq if isinstance(seq, int) else result.last_seq
                 result.last_hash = expected_prev
+                if isinstance(seq, int):
+                    hashes[seq] = expected_prev
+        self._check_high_water(result, hashes, missing=False)
         result.ok = not result.errors
         return result
+
+    def _check_high_water(self, result: VerifyResult, hashes: Mapping[int, str], *, missing: bool) -> None:
+        """The journal must reach the anchor and the ship cursor, with the same hashes there."""
+        anchor = self.anchor()
+        cursor = self.ship_cursor()
+        result.high_water = {"anchor": anchor, "ship_cursor": cursor}
+        for name, mark in (("anchor", anchor), ("ship cursor", cursor)):
+            if mark is None:
+                continue
+            if not mark or "seq" not in mark:
+                result.errors.append({"line": 0, "reason": f"{name} is unreadable"})
+                continue
+            seq = _mark_seq(mark)
+            mark_hash = str(mark.get("entry_hash", "") or "")
+            if name == "anchor" and self._key is not None and mark_hash:
+                supplied = str(mark.get("hmac", "") or "")
+                if not supplied or not _hmac.compare_digest(supplied, _anchor_mac(self._key, seq, mark_hash)):
+                    result.errors.append({"line": 0, "seq": seq, "reason": "anchor hmac missing or invalid"})
+            if seq <= 0:
+                continue
+            if missing:
+                result.errors.append({"line": 0, "seq": seq,
+                                      "reason": f"journal file is missing but its {name} records seq {seq}"})
+            elif result.last_seq < seq:
+                result.errors.append({"line": 0, "seq": seq, "reason": (
+                    f"journal ends at seq {result.last_seq}, below its {name} seq {seq} "
+                    "(entries were removed from the end)")})
+            elif mark_hash and seq in hashes and hashes[seq] != mark_hash:
+                result.errors.append({"line": 0, "seq": seq,
+                                      "reason": f"entry {seq} has a different hash than its {name} recorded"})
+            elif mark_hash and seq not in hashes:
+                result.errors.append({"line": 0, "seq": seq, "reason": f"entry {seq} recorded by the {name} is missing"})
+        if anchor is None and result.entries:
+            result.warnings.append(f"no high-water anchor at {self.anchor_path}: truncation of the last entries "
+                                   "cannot be detected on this host (compare with the off-host copy)")
+
+    def verify_against(self, directory: str | os.PathLike[str], *, filename: str = "",
+                       require_hmac: Optional[bool] = None) -> VerifyResult:
+        """Verify this journal and compare it with the off-host copy in ``directory``.
+
+        The copy must itself verify, every entry in it must be in this journal
+        with the same ``entry_hash``, and this journal must not end below the
+        copy. Entries newer than the copy are only "not yet shipped".
+        """
+        local = self.verify(require_hmac=require_hmac)
+        target = Path(directory) / (filename or "orders.jsonl")
+        if not filename and not target.exists() and (Path(directory) / self.path.name).exists():
+            target = Path(directory) / self.path.name
+        remote_journal = OrderJournal(target, hmac_key=self._key, anchor_path=target.with_name(target.name + ".anchor"),
+                                      cursor_path=target.with_name(target.name + ".shipped"))
+        local.high_water["offsite"] = {"path": str(target)}
+        if not target.exists():
+            shipped = _mark_seq(self.ship_cursor())
+            if shipped > 0 or local.entries:
+                local.errors.append({"line": 0, "reason": f"off-host copy {target} is missing"})
+            local.ok = not local.errors
+            return local
+        remote = remote_journal.verify(require_hmac=require_hmac)
+        local.high_water["offsite"].update({"last_seq": remote.last_seq, "entries": remote.entries,
+                                            "last_hash": remote.last_hash})
+        for error in remote.errors:
+            local.errors.append({**error, "reason": f"off-host copy: {error.get('reason')}"})
+        local_hashes = {int(e["seq"]): str(e.get("entry_hash", "")) for e in self.iter_entries()
+                        if isinstance(e.get("seq"), int)}
+        for entry in remote_journal.iter_entries():
+            seq = entry.get("seq")
+            if not isinstance(seq, int):
+                continue
+            if seq not in local_hashes:
+                local.errors.append({"line": 0, "seq": seq, "reason": f"entry {seq} is in the off-host copy but not here"})
+            elif local_hashes[seq] != str(entry.get("entry_hash", "")):
+                local.errors.append({"line": 0, "seq": seq, "reason": f"entry {seq} differs from the off-host copy"})
+        if remote.last_seq > local.last_seq:
+            local.errors.append({"line": 0, "seq": remote.last_seq, "reason": (
+                f"journal ends at seq {local.last_seq}, below the off-host copy's seq {remote.last_seq}")})
+        elif local.last_seq > remote.last_seq:
+            local.warnings.append(f"{local.last_seq - remote.last_seq} entries not yet shipped")
+        local.ok = not local.errors
+        return local
 
 
 # ---------------------------------------------------------------------- shipping
@@ -415,7 +594,7 @@ class OrderJournal:
 
 def _cursor_path(journal: OrderJournal, env: Mapping[str, str]) -> Path:
     configured = str(env.get("ORDER_JOURNAL_SHIP_CURSOR_PATH", "") or "").strip()
-    return Path(configured) if configured else journal.path.with_name(journal.path.name + ".shipped")
+    return Path(configured) if configured else journal.cursor_path
 
 
 def sinks_from_env(env: Optional[Mapping[str, str]] = None, *, key: Optional[bytes] = None) -> List[JournalSink]:
@@ -445,11 +624,20 @@ def ship_pending(
     if not sink_list:
         return {"ok": False, "shipped": 0, "error": "no sink configured (ORDER_JOURNAL_SHIP_DIR or ORDER_JOURNAL_SHIP_URL)"}
     try:
-        shipped_seq = int(json.loads(cursor.read_text(encoding="utf-8")).get("seq", 0))
+        cursor_data = json.loads(cursor.read_text(encoding="utf-8"))
+        shipped_seq = int(cursor_data.get("seq", 0))
+        cursor_hash = str(cursor_data.get("entry_hash", "") or "")
     except FileNotFoundError:
-        shipped_seq = 0
-    except (OSError, ValueError, AttributeError):
+        shipped_seq, cursor_hash = 0, ""
+    except (OSError, ValueError, AttributeError, TypeError):
         return {"ok": False, "shipped": 0, "error": f"ship cursor {cursor} is unreadable"}
+    integrity = ""
+    if shipped_seq > 0:
+        at_cursor = [e for e in journal.iter_entries(after_seq=shipped_seq - 1) if e.get("seq") == shipped_seq]
+        if not at_cursor:
+            integrity = f"entry {shipped_seq} at the ship cursor is missing from the journal (truncated or deleted)"
+        elif cursor_hash and str(at_cursor[0].get("entry_hash", "")) != cursor_hash:
+            integrity = f"entry {shipped_seq} at the ship cursor was rewritten"
     pending = list(journal.iter_entries(after_seq=shipped_seq))
     shipped = 0
     for start in range(0, len(pending), max(1, batch_size)):
@@ -462,11 +650,14 @@ def ship_pending(
                         "error": f"{type(exc).__name__}"}
         shipped_seq = int(batch[-1]["seq"])
         shipped += len(batch)
-        cursor.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cursor.with_name(cursor.name + ".tmp")
-        tmp.write_text(json.dumps({"seq": shipped_seq, "ts": _now_iso()}), encoding="utf-8")
-        os.replace(tmp, cursor)
-    return {"ok": True, "shipped": shipped, "cursor": shipped_seq, "sinks": [sink.name for sink in sink_list]}
+        _write_mark(cursor, {"seq": shipped_seq, "entry_hash": str(batch[-1].get("entry_hash", "")), "ts": _now_iso()})
+    result: Dict[str, Any] = {"ok": not integrity, "shipped": shipped, "cursor": shipped_seq,
+                              "sinks": [sink.name for sink in sink_list]}
+    if integrity:
+        # New entries were still shipped (they are evidence); the job fails so
+        # the timer's failure alerts.
+        result["error"] = integrity
+    return result
 
 
 # ---------------------------------------------------------------------- process-wide default

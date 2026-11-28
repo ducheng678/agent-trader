@@ -29,7 +29,17 @@ detector                    input                                            sev
 ``unexpected_hours``        API activity outside the configured UTC hours    medium
 ``heartbeat_missing``       a job heartbeat older than two intervals         high
 ``verdict_rate``            security block/veto rate vs 7-day average        medium
+``policy_drift``            running policy hash is not the latest release    high
 ==========================  ===============================================  ========
+
+``policy_drift`` reads the running process's ``security_policy_info{preset,
+hash}`` from ``WATCHTOWER_METRICS_URL`` when it is set, else the policy this
+host would load now (``market_agent.security.policy.policy_info()``), and
+compares the hash with the newest entry for that preset in
+``security/policy/releases.json``. A policy that refuses to load is reported
+the same way. The halt file path comes from ``TRADING_HALT_PATH``
+(``risk_guard.halt_path_from_env``) without loading the policy, so a refused
+policy never stops the Watchtower itself.
 
 Heartbeats: each scheduled automation job writes
 ``runtime/heartbeats/<job>.json`` = ``{"job": ..., "last_run": <iso>,
@@ -71,7 +81,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from market_agent.execution.order_journal import OrderJournal
-from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+from market_agent.execution.risk_guard import HaltSwitch, halt_path_from_env
 from market_agent.ops import trader_metrics
 from market_agent.security.incidents import IncidentStore, now_iso
 from market_agent.security.verdicts import Action, SecurityVerdict
@@ -147,6 +157,7 @@ class WatchtowerConfig:
     heartbeat_dir: str = DEFAULT_HEARTBEAT_DIR
     audit_log_path: str = DEFAULT_AUDIT_LOG_PATH
     metrics_url: str = ""
+    policy_dir: str = ""
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "WatchtowerConfig":
@@ -269,6 +280,8 @@ class Watchtower:
         config: Optional[WatchtowerConfig] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         metrics_fetcher: Optional[Callable[[str], str]] = None,
+        policy_info: Optional[Callable[[], Mapping[str, str]]] = None,
+        releases: Optional[Callable[[], Sequence[Mapping[str, Any]]]] = None,
     ) -> None:
         self.journal = journal
         self.incidents = incidents
@@ -276,13 +289,15 @@ class Watchtower:
         self.config = config or WatchtowerConfig()
         self._clock = clock
         self._metrics_fetcher = metrics_fetcher
+        self._policy_info = policy_info
+        self._releases = releases
 
     @classmethod
     def from_env(cls) -> "Watchtower":
         return cls(
             journal=OrderJournal.from_env(),
             incidents=IncidentStore.from_env(),
-            halt_switch=HaltSwitch(RiskLimits.from_env().halt_path),
+            halt_switch=HaltSwitch(halt_path_from_env()),
             config=WatchtowerConfig.from_env(),
         )
 
@@ -545,6 +560,58 @@ class Watchtower:
             )]
         return []
 
+    def _running_policy(self) -> Tuple[str, Dict[str, str]]:
+        """(where it came from, {"preset", "hash"}) of the policy in force."""
+        if self.config.metrics_url:
+            fetch = self._metrics_fetcher or _http_get_text
+            text = fetch(self.config.metrics_url)
+            for labels, value in _parse_prometheus(text, "security_policy_info").items():
+                if value != 1.0:
+                    continue
+                found = dict(re.findall(r'(\w+)="([^"]*)"', labels))
+                if found.get("hash"):
+                    return "metrics", {"preset": found.get("preset", ""), "hash": found["hash"]}
+            raise RuntimeError("security_policy_info is not exported by the metrics endpoint")
+        if self._policy_info is not None:
+            return "policy_info", dict(self._policy_info())
+        from market_agent.security import policy
+
+        return "policy_info", dict(policy.policy_info())
+
+    def _release_list(self) -> List[Mapping[str, Any]]:
+        if self._releases is not None:
+            return list(self._releases())
+        from market_agent.security import policy
+
+        return list(policy.load_releases(Path(self.config.policy_dir) if self.config.policy_dir else None))
+
+    def detect_policy_drift(self, now: datetime) -> List[Detection]:
+        del now
+        try:
+            origin, running = self._running_policy()
+        except Exception as exc:  # a policy that refuses to load is itself the finding
+            return [Detection(
+                "policy_drift", "high", f"the running security policy could not be read: {type(exc).__name__}: {exc}",
+                subject="security_policy", components=("security_policy",),
+                details={"error": f"{type(exc).__name__}: {exc}"},
+            )]
+        preset = str(running.get("preset", "") or "")
+        digest = str(running.get("hash", "") or "")
+        latest = None
+        for release in self._release_list():
+            if str(release.get("preset", "")) == preset:
+                latest = release  # releases.json is append-only: the last entry is the newest
+        if latest is not None and str(latest.get("hash", "")) == digest:
+            return []
+        summary = (f"running {preset or '?'} policy {digest[:12] or '?'} is not the latest release "
+                   f"({str(latest.get('hash', ''))[:12] if latest else 'no release for this preset'})")
+        return [Detection(
+            "policy_drift", "high", summary, subject=f"policy:{preset}", components=("security_policy",),
+            details={"source": origin, "preset": preset, "running_hash": digest,
+                     "latest_release_hash": str(latest.get("hash", "")) if latest else None,
+                     "latest_release_at": latest.get("approved_at") if latest else None},
+        )]
+
     # ------------------------------------------------------------------ run
 
     def _record(self, detection: Detection, report: WatchtowerReport) -> None:
@@ -585,6 +652,7 @@ class Watchtower:
             ("audit", lambda: self.detect_audit(_read_jsonl(Path(self.config.audit_log_path)), now, state)),
             ("heartbeats", lambda: self.detect_heartbeats(now)),
             ("verdict_rate", lambda: self.detect_verdict_rate(now, state)),
+            ("policy_drift", lambda: self.detect_policy_drift(now)),
         ]
         for name, step in steps:
             try:

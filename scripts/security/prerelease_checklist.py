@@ -17,8 +17,10 @@ nothing is assumed clean.
 4. accepted-risks no accepted risk is past its expiry
 5. threat-coverage  100% (with ``--junit``: every listed test ran and passed)
 6. policy-released  every preset's policy hash is in releases.json
-7. journal-verify   the order journal verifier passes on its fixture
-                    (``python -m <journal module> verify <fixture>``)
+7. journal-verify   the order journal verifier passes on the committed fixture
+                    ``security/fixtures/journal/orders.jsonl`` (``python -m
+                    market_agent.execution journal verify --require-anchor
+                    --against security/fixtures/journal/offsite``)
 8. todo-security    no TODO-security / FIXME(security) marker in tracked files
 
 ``--report-only`` prints the result and exits 0 (pull requests); the release
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -42,8 +45,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-JOURNAL_MODULES = ("market_agent.execution.journal", "market_agent.security.journal", "market_agent.ops.order_journal")
-JOURNAL_FIXTURE = ROOT / "security" / "fixtures" / "order-journal.jsonl"
+JOURNAL_MODULE = "market_agent.execution.order_journal"
+JOURNAL_CLI = "market_agent.execution"
+JOURNAL_FIXTURE = ROOT / "security" / "fixtures" / "journal" / "orders.jsonl"
 TODO_MARKER = re.compile(r"\b(?:TODO|FIXME|XXX)[-_(: ]{0,2}SECURITY\b", re.IGNORECASE)
 TODO_EXEMPT = {"scripts/security/prerelease_checklist.py", "market_agent_test_bundle/tests/test_sec_surface_inventory.py"}
 
@@ -175,17 +179,48 @@ def check_policy_released() -> Item:
 
 
 def check_journal(command: Optional[str], fixture: Path = JOURNAL_FIXTURE) -> Item:
+    """Run the real journal verifier on the committed fixture journal and its off-host copy.
+
+    The fixture is a valid chain with a high-water anchor; it is verified with
+    ``--require-anchor --against`` so the anchor and off-host comparison run
+    too. A missing fixture is NOT RUN (which blocks the release), never PASS.
+    """
+
+    env = None
     if command:
         argv = command.split()
     else:
-        module = next((name for name in JOURNAL_MODULES if importlib.util.find_spec(name) is not None), None)
-        if module is None:
-            return Item("journal-verify", "NOT RUN", "no order journal module (SEC-06) with a verify command")
+        if importlib.util.find_spec(JOURNAL_MODULE) is None:
+            return Item("journal-verify", "NOT RUN", f"{JOURNAL_MODULE} is not importable")
         if not fixture.exists():
-            return Item("journal-verify", "NOT RUN", f"journal fixture {fixture.relative_to(ROOT)} is missing")
-        argv = [sys.executable, "-m", module, "verify", str(fixture)]
-    result = _run(argv)
-    return Item("journal-verify", "PASS" if result.returncode == 0 else "FAIL", (result.stdout + result.stderr).strip()[-300:])
+            return Item("journal-verify", "NOT RUN", f"journal fixture {_rel(fixture)} is missing")
+        offsite = fixture.parent / "offsite"
+        argv = [sys.executable, "-m", JOURNAL_CLI, "journal", "verify", "--require-anchor"]
+        if offsite.is_dir():
+            argv += ["--against", str(offsite)]
+        # The fixture is unsigned: never pick up the host's journal key or paths.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ORDER_JOURNAL_")}
+        env.update({"ORDER_JOURNAL_PATH": str(fixture),
+                    "ORDER_JOURNAL_ANCHOR_PATH": str(fixture.with_name(fixture.name + ".anchor")),
+                    "ORDER_JOURNAL_SHIP_CURSOR_PATH": str(fixture.with_name(fixture.name + ".shipped"))})
+    result = subprocess.run(argv, cwd=str(ROOT), capture_output=True, text=True, check=False, env=env)
+    detail = (result.stdout + result.stderr).strip()[-300:]
+    if result.returncode == 0 and not command:
+        try:
+            verified = json.loads(result.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return Item("journal-verify", "FAIL", f"verifier printed no result: {detail}")
+        if not verified.get("ok") or int(verified.get("entries", 0) or 0) <= 0:
+            # A verifier that checked nothing did not pass.
+            return Item("journal-verify", "FAIL", f"verifier checked no entries: {detail}")
+    return Item("journal-verify", "PASS" if result.returncode == 0 else "FAIL", detail)
+
+
+def _rel(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
 
 
 def check_todo_markers(root: Path = ROOT) -> Item:

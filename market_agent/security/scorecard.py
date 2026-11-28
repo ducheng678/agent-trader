@@ -433,29 +433,102 @@ def _read_json_files(paths: Iterable[Path]) -> List[Dict[str, Any]]:
     return out
 
 
+_NOT_LOOSER = frozenset({"tighter", "tighten", "tightening", "unchanged", "none"})
+
+
 def policy_loosenings(releases_path: Path) -> List[Dict[str, Any]]:
-    """Loosening entries of ``security/policy/releases.json`` (SEC-13 format,
-    read tolerantly: ``direction: looser`` or ``loosening: true``)."""
+    """Releases of ``security/policy/releases.json`` that reset the stability clock (R5).
+
+    ``direction`` is ``tighter``, ``looser`` or ``mixed`` (written by
+    ``scripts/security/policy_diff.py release``). Only ``tighter`` keeps the
+    clock running: ``looser`` and ``mixed`` reset it, and so does a release
+    with no direction (or an unknown one), since nothing shows it did not
+    loosen anything. An unreadable releases file is itself a reset.
+    """
 
     try:
         data = json.loads(Path(releases_path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    except (OSError, json.JSONDecodeError) as exc:
+        return [{"kind": "policy_loosening", "detail": f"releases file unreadable: {type(exc).__name__}",
+                 "at": utcnow().isoformat(), "assumed": True}]
     releases = data.get("releases", data) if isinstance(data, Mapping) else data
     out = []
     for release in releases if isinstance(releases, list) else []:
         if not isinstance(release, Mapping):
             continue
-        direction = str(release.get("direction", "")).lower()
-        if release.get("loosening") or direction in ("looser", "loosen", "loosening"):
-            out.append({"kind": "policy_loosening", "detail": release.get("hash"),
-                        "at": release.get("approved_at") or release.get("merged_at") or release.get("at")})
+        direction = str(release.get("direction", "") or "").strip().lower()
+        if direction in _NOT_LOOSER and not release.get("loosening"):
+            continue
+        out.append({"kind": "policy_loosening", "detail": f"{release.get('preset')} {release.get('hash')}",
+                    "direction": direction or "unrecorded (treated as looser)", "assumed": not direction,
+                    "at": release.get("approved_at") or release.get("merged_at") or release.get("at")})
     return out
+
+
+SURFACE_LOCK_PATH = REPO_ROOT / "security" / "surface.lock.json"
+SURFACE_SNAPSHOT = "surface_snapshot.json"
+SURFACE_CHANGES = "surface_changes.json"
+
+
+def _surface_elements(path: Path) -> Optional[List[str]]:
+    """Element ids from ``surface.lock.json`` or a ``surface.py --print`` output; ``None`` when unreadable."""
+
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, Mapping) and isinstance(data.get("elements"), (Mapping, list)):
+        data = data["elements"]
+    if isinstance(data, Mapping):
+        return sorted(str(k) for k in data)
+    if isinstance(data, list):
+        return sorted(str(k) for k in data)
+    return None
+
+
+def record_surface_changes(runtime_dir: Path, *, inventory_path: Path = SURFACE_LOCK_PATH,
+                           now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Diff the attack-surface inventory against the last one seen and record new elements.
+
+    ``inventory_path`` is the committed ``security/surface.lock.json`` (CI keeps
+    it equal to ``scripts/security/surface.py --print``) or a saved ``--print``
+    output. The scorecard writes the new elements to
+    ``<runtime_dir>/surface_changes.json`` as ``new_surface`` changes (R5) and
+    the inventory it saw to ``surface_snapshot.json``. The first run only
+    records the baseline. Returns every recorded change.
+    """
+
+    runtime_dir = Path(runtime_dir)
+    stamp = (now or utcnow()).isoformat()
+    changes_file = runtime_dir / SURFACE_CHANGES
+    try:
+        recorded = json.loads(changes_file.read_text(encoding="utf-8")).get("changes", [])
+    except (OSError, json.JSONDecodeError, AttributeError):
+        recorded = []
+    current = _surface_elements(inventory_path)
+    if current is None:
+        # Nothing to compare: that is not "no new surface".
+        recorded.append({"kind": "new_surface", "detail": f"surface inventory {inventory_path} unreadable",
+                         "at": stamp, "assumed": True})
+    else:
+        snapshot_file = runtime_dir / SURFACE_SNAPSHOT
+        previous = _surface_elements(snapshot_file)
+        if previous is not None:
+            for element in sorted(set(current) - set(previous)):
+                recorded.append({"kind": "new_surface", "detail": element, "at": stamp})
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_file.write_text(json.dumps({"seen_at": stamp, "source": str(inventory_path), "elements": current},
+                                            indent=1), encoding="utf-8")
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    changes_file.write_text(json.dumps({"changes": recorded}, indent=1, sort_keys=True), encoding="utf-8")
+    return list(recorded)
 
 
 def load_evidence(*, runtime_dir: Path = Path("runtime/security"), incidents: Sequence[Mapping[str, Any]] = (),
                   coverage_paths: Sequence[Path] = (), changes_path: Optional[Path] = None,
-                  releases_path: Path = REPO_ROOT / "security" / "policy" / "releases.json") -> Evidence:
+                  releases_path: Path = REPO_ROOT / "security" / "policy" / "releases.json",
+                  surface_inventory: Optional[Path] = SURFACE_LOCK_PATH,
+                  now: Optional[datetime] = None) -> Evidence:
     runtime_dir = Path(runtime_dir)
     runs = _read_json_files(sorted((runtime_dir / "redteam" / "runs").glob("*.json")))
     from market_agent.security.drill_injector import drill_results
@@ -467,8 +540,10 @@ def load_evidence(*, runtime_dir: Path = Path("runtime/security"), incidents: Se
     flattened: List[Dict[str, Any]] = []
     for item in changes:
         flattened.extend(item.get("changes", [item]) if isinstance(item, dict) else [])
+    surface = (record_surface_changes(runtime_dir, inventory_path=Path(surface_inventory), now=now)
+               if surface_inventory is not None else [])
     return Evidence(redteam_runs=runs, drills=drills, incidents=[dict(i) for i in incidents], coverage=coverage,
-                    changes=flattened + policy_loosenings(releases_path))
+                    changes=flattened + surface + policy_loosenings(releases_path))
 
 
 def gate_messages(card: Mapping[str, Any]) -> List[str]:

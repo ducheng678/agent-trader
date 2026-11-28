@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 436,
+  "env": 438,
   "model": 6,
   "order": 13,
   "route": 32,
@@ -1232,6 +1232,9 @@
   "env:OPPOSITE_EVENT_UNKNOWN_BASIS_REVERSE_THRESHOLD": [
    "market_agent/calibration.py"
   ],
+  "env:ORDER_JOURNAL_ANCHOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
   "env:ORDER_JOURNAL_ENABLED": [
    "market_agent/execution/order_journal.py"
   ],
@@ -1604,6 +1607,9 @@
   "env:SECURITY_INCIDENT_DB": [
    "market_agent/security/incidents.py"
   ],
+  "env:SECURITY_MAIN_BRANCH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
   "env:SECURITY_MEMORY_QUARANTINE_PATH": [
    "market_agent/security/memory_warden.py"
   ],
@@ -1614,7 +1620,7 @@
    "market_agent/security/policy.py"
   ],
   "env:SECURITY_QUARANTINE_PATH": [
-   "market_agent/security/ingest_sentinel.py"
+   "market_agent/security/drill_injector.py"
   ],
   "env:SECURITY_SOURCE_TRUST_PATH": [
    "market_agent/security/source_trust.py"

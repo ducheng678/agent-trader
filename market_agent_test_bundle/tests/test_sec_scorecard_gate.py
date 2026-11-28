@@ -165,6 +165,12 @@ def test_gate_cli_exit_codes_outputs_and_heartbeat(tmp_path, monkeypatch, capsys
     incidents = _write_runtime(good, fixture())
     args = ["gate", "--weeks", "3", "--preset", "shadow", "--as-of", AS_OF.isoformat(), "--runtime-dir", str(good),
             "--incidents", str(incidents), "--output-dir", str(tmp_path / "out")]
+    # R5 now resets on any release without a recorded direction (the repository's
+    # initial import has none); this fixture's releases are all tighter.
+    releases = tmp_path / "releases.json"
+    releases.write_text(json.dumps({"releases": [{"preset": "shadow", "hash": "a" * 64, "direction": "tighter",
+                                                  "approved_at": AS_OF.date().isoformat()}]}))
+    args += ["--releases", str(releases)]
     assert maintenance.main(args) == 0
     assert "PASS" in capsys.readouterr().out
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())

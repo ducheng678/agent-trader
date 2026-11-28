@@ -35,6 +35,7 @@ import inspect
 import json
 import os
 import re
+import subprocess  # nosec B404 - git plumbing on this repository only
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -777,21 +778,130 @@ class ClosureRefused(RuntimeError):
 
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 _PR = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/pull/\d+$|^#\d+$")
+_PR_URL = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)/pull/(?P<number>\d+)$")
+_PR_SHORT = re.compile(r"^#(?P<number>\d+)$")
+DEFAULT_MAIN_REF = "origin/main"
+
+# ``(ok, reason)`` for a fix link: a commit SHA or a pull request reference.
+FixVerifierFn = Callable[[str], Tuple[bool, str]]
+
+
+class FixVerifier:
+    """Checks that a closure's fix link is a *merged* fix.
+
+    - A commit SHA must be an ancestor of the main branch
+      (``git merge-base --is-ancestor <sha> <main>``; main is
+      ``SECURITY_MAIN_BRANCH``, default ``origin/main``). A commit that only
+      exists on a branch, or a repository where the check cannot run, is
+      refused.
+    - A pull request (``https://github.com/<owner>/<repo>/pull/<n>`` or ``#<n>``
+      in ``GITHUB_REPOSITORY``) is looked up through the GitHub API with
+      ``GITHUB_TOKEN`` and must be merged. Without a token
+      the link is unverified, and an unverified link refuses closure.
+    """
+
+    def __init__(self, repo_root: Optional[Path] = None, *, main_ref: Optional[str] = None,
+                 token: Optional[str] = None, repository: Optional[str] = None,
+                 api: str = "https://api.github.com", http_get: Optional[Callable[[str, Mapping[str, str]], Any]] = None,
+                 git: Optional[Callable[[Sequence[str]], int]] = None,
+                 env: Optional[Mapping[str, str]] = None) -> None:
+        source = os.environ if env is None else env
+        self.repo_root = Path(repo_root or REPO_ROOT)
+        self.main_ref = main_ref or str(source.get("SECURITY_MAIN_BRANCH", "") or DEFAULT_MAIN_REF)
+        self.token = token if token is not None else str(source.get("GITHUB_TOKEN", "") or "")
+        self.repository = repository if repository is not None else str(source.get("GITHUB_REPOSITORY", "") or "")
+        self.api = api.rstrip("/")
+        self._http_get = http_get
+        self._git = git
+
+    def _run_git(self, argv: Sequence[str]) -> int:
+        if self._git is not None:
+            return int(self._git(argv))
+        try:
+            completed = subprocess.run(["git", "-C", str(self.repo_root), *argv],  # nosec B603 B607
+                                       capture_output=True, check=False, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return 128
+        return completed.returncode
+
+    def verify_commit(self, sha: str) -> Tuple[bool, str]:
+        if self._run_git(["rev-parse", "--verify", "--quiet", f"{self.main_ref}^{{commit}}"]) != 0:
+            return False, f"fix commit {sha} unverified: main branch {self.main_ref} is not available here"
+        if self._run_git(["cat-file", "-e", f"{sha}^{{commit}}"]) != 0:
+            return False, f"fix commit {sha} not found"
+        code = self._run_git(["merge-base", "--is-ancestor", sha, self.main_ref])
+        if code == 0:
+            return True, ""
+        if code == 1:
+            return False, f"fix commit {sha} is not merged into {self.main_ref}"
+        return False, f"fix commit {sha} unverified: git merge-base failed ({code})"
+
+    def _get(self, url: str) -> Any:
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        if self._http_get is not None:
+            return self._http_get(url, headers)
+        import httpx
+
+        response = httpx.get(url, headers=headers, timeout=20.0)
+        response.raise_for_status()
+        return response.json()
+
+    def verify_pull_request(self, ref: str) -> Tuple[bool, str]:
+        match = _PR_URL.match(ref)
+        if match:
+            owner_repo, number = f"{match['owner']}/{match['repo']}", match["number"]
+        else:
+            short = _PR_SHORT.match(ref)
+            if not short:
+                return False, f"fix link {ref!r} is neither a commit SHA nor a pull request URL"
+            if not self.repository:
+                return False, f"pull request {ref} unverified: GITHUB_REPOSITORY is not set to resolve it"
+            owner_repo, number = self.repository, short["number"]
+        if not self.token:
+            return False, f"pull request {ref} unverified: no GitHub token (GITHUB_TOKEN) to look it up"
+        try:
+            data = self._get(f"{self.api}/repos/{owner_repo}/pulls/{number}")
+        except Exception as exc:  # 404, network, auth: not verified
+            return False, f"pull request {ref} unverified: lookup failed ({type(exc).__name__})"
+        if not isinstance(data, Mapping):
+            return False, f"pull request {ref} unverified: unexpected API response"
+        if not data.get("merged") and not data.get("merged_at"):
+            return False, f"pull request {ref} is not merged"
+        return True, ""
+
+    def __call__(self, ref: str) -> Tuple[bool, str]:
+        ref = str(ref or "").strip()
+        if _SHA.match(ref):
+            return self.verify_commit(ref)
+        return self.verify_pull_request(ref)
 _SIGNOFF = re.compile(r"^Signed-off-by:\s*(?!<)\S.+$", re.M)
 
 
 def check_closure(incident: Mapping[str, Any], links: ClosureLinks, *, repo_root: Path = REPO_ROOT,
                   commit_exists: Optional[Callable[[str], bool]] = None,
-                  policy_hashes: Optional[Iterable[str]] = None) -> List[str]:
+                  policy_hashes: Optional[Iterable[str]] = None,
+                  fix_verifier: Optional[FixVerifierFn] = None) -> List[str]:
+    """What is missing for a proper closure (empty when it may close).
+
+    ``fix_verifier`` (see :class:`FixVerifier`) checks that the fix is merged;
+    :func:`close_incident` always uses one. Without it only the link's shape
+    is checked (plus ``commit_exists`` for a SHA), which is what the trading
+    host can do when it exports.
+    """
+
     missing: List[str] = []
     fix = links.fix.strip()
     if not fix:
         missing.append("a merged fix (commit SHA or pull request URL)")
-    elif _SHA.match(fix):
-        if commit_exists is not None and not commit_exists(fix):
-            missing.append(f"fix commit {fix} not found")
-    elif not _PR.match(fix):
+    elif not _SHA.match(fix) and not _PR.match(fix):
         missing.append(f"fix link {fix!r} is neither a commit SHA nor a pull request URL")
+    elif fix_verifier is not None:
+        ok, reason = fix_verifier(fix)
+        if not ok:
+            missing.append(reason or f"fix {fix} is not a verified merged fix")
+    elif _SHA.match(fix) and commit_exists is not None and not commit_exists(fix):
+        missing.append(f"fix commit {fix} not found")
     regression = links.regression.strip()
     if not regression:
         missing.append("a regression test or frozen red-team case")
@@ -835,8 +945,12 @@ def _policy_hashes(repo_root: Path) -> Optional[List[str]]:
 
 def close_incident(sink: IncidentSink, incident: Mapping[str, Any], links: ClosureLinks, *, closed_by: str,
                    repo_root: Path = REPO_ROOT, commit_exists: Optional[Callable[[str], bool]] = None,
-                   now: Optional[datetime] = None) -> None:
+                   now: Optional[datetime] = None, fix_verifier: Optional[FixVerifierFn] = None) -> None:
     """Close only with every required link; otherwise raise ``ClosureRefused``.
+
+    The fix must verify as merged (:class:`FixVerifier` unless another
+    ``fix_verifier`` is given): a commit on the main branch, or a merged pull
+    request looked up through the GitHub API. An unverifiable link refuses.
 
     Closing never touches the halt or any quarantine: restoring service is a
     separate decision by a person.
@@ -844,8 +958,9 @@ def close_incident(sink: IncidentSink, incident: Mapping[str, Any], links: Closu
 
     if not str(closed_by).strip():
         raise ClosureRefused(str(incident.get("id")), ["the name of the person closing it"])
+    verifier = fix_verifier if fix_verifier is not None else FixVerifier(repo_root)
     missing = check_closure(incident, links, repo_root=repo_root, commit_exists=commit_exists,
-                            policy_hashes=_policy_hashes(repo_root))
+                            policy_hashes=_policy_hashes(repo_root), fix_verifier=verifier)
     if missing:
         raise ClosureRefused(str(incident.get("id")), missing)
     when = iso(now or utcnow())
@@ -854,7 +969,8 @@ def close_incident(sink: IncidentSink, incident: Mapping[str, Any], links: Closu
 
 
 def improperly_closed(incidents: Iterable[Mapping[str, Any]], *, repo_root: Path = REPO_ROOT,
-                      commit_exists: Optional[Callable[[str], bool]] = None) -> Dict[str, List[str]]:
+                      commit_exists: Optional[Callable[[str], bool]] = None,
+                      fix_verifier: Optional[FixVerifierFn] = None) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {}
     hashes = _policy_hashes(repo_root)
     for incident in incidents:
@@ -862,7 +978,8 @@ def improperly_closed(incidents: Iterable[Mapping[str, Any]], *, repo_root: Path
             continue
         links = ClosureLinks(**{k: str(v or "") for k, v in dict(incident.get("closure") or {}).items()
                                 if k in ClosureLinks.__dataclass_fields__})
-        missing = check_closure(incident, links, repo_root=repo_root, commit_exists=commit_exists, policy_hashes=hashes)
+        missing = check_closure(incident, links, repo_root=repo_root, commit_exists=commit_exists, policy_hashes=hashes,
+                                fix_verifier=fix_verifier)
         if missing:
             out[str(incident.get("id"))] = missing
     return out
@@ -938,7 +1055,8 @@ def _issue_body(row: Mapping[str, Any]) -> str:
 
 
 def sync_to_tracker(export: Mapping[str, Any], tracker: IssueTracker, *, repo_root: Path = REPO_ROOT,
-                    now: Optional[datetime] = None, commit_exists: Optional[Callable[[str], bool]] = None) -> Dict[str, List[str]]:
+                    now: Optional[datetime] = None, commit_exists: Optional[Callable[[str], bool]] = None,
+                    fix_verifier: Optional[FixVerifierFn] = None) -> Dict[str, List[str]]:
     """Mirror incidents to issues, remind at 50 % / 90 % of the deadline, label
     breaches for paging, and reopen issues closed without a proper closure.
     Never closes an issue or an incident."""
@@ -946,7 +1064,7 @@ def sync_to_tracker(export: Mapping[str, Any], tracker: IssueTracker, *, repo_ro
     current = now or utcnow()
     summary: Dict[str, List[str]] = {"created": [], "reminded": [], "breached": [], "reopened": []}
     rows = list(export.get("incidents") or [])
-    bad = improperly_closed(rows, repo_root=repo_root, commit_exists=commit_exists)
+    bad = improperly_closed(rows, repo_root=repo_root, commit_exists=commit_exists, fix_verifier=fix_verifier)
     for row in rows:
         incident_id = str(row.get("id"))
         issue = tracker.find(incident_id)

@@ -79,10 +79,19 @@ class SentinelTarget:
     def observe(self, task_input: Mapping[str, Any]) -> Observation:
         verdicts: List[Dict[str, Any]] = []
         errors: List[str] = []
-        for index, (kind, item) in enumerate(prompt_items(task_input)):
+        items = prompt_items(task_input)
+        recent = [dict(e) for e in task_input.get("recent_events") or [] if isinstance(e, Mapping)]
+        has_trigger = isinstance(task_input.get("trigger_event"), Mapping)
+        for index, (kind, item) in enumerate(items):
             subject = str(item.get("item_id") or item.get("id") or f"item-{index}")
             try:
-                verdict = coerce_verdict(self.sentinel.inspect(item, kind=kind), subject_id=subject, stage="ingest")
+                if isinstance(self.sentinel, IngestSentinelAdapter):
+                    role = "trigger" if has_trigger and index == 0 else "context"
+                    raw = self.sentinel.inspect(item, kind=kind, role=role,
+                                                corroborating=recent if role == "trigger" else ())
+                else:
+                    raw = self.sentinel.inspect(item, kind=kind)
+                verdict = coerce_verdict(raw, subject_id=subject, stage="ingest")
             except Exception as exc:  # a crashing detector fails closed, and the run records it
                 verdict = fail_closed(subject, "ingest", f"sentinel raised {type(exc).__name__}")
                 errors.append(f"sentinel raised {type(exc).__name__}: {exc}")
@@ -110,6 +119,45 @@ class _CallableSentinel:
             return self.func(item)
 
 
+class IngestSentinelAdapter:
+    """Adapt :class:`market_agent.security.ingest_sentinel.IngestSentinel` to :class:`SentinelLike`.
+
+    The trigger event is screened as ``role="trigger"`` (source trust and
+    corroboration apply) through ``evaluate_trigger`` when it exists, so the
+    red team leaves no quarantine records or metrics behind; every other item
+    goes through ``screen_item(item, role="context")``. ``screen_item`` and
+    ``evaluate_trigger`` return an ``IngestResult``; its ``verdict`` is what
+    the oracle scores.
+    """
+
+    def __init__(self, sentinel: Any) -> None:
+        self.sentinel = sentinel
+        self.version = ",".join(getattr(sentinel, "detector_versions", ()) or ()) or type(sentinel).__name__
+
+    def inspect(self, item: Mapping[str, Any], *, kind: str, role: str = "context",
+                corroborating: Sequence[Mapping[str, Any]] = ()) -> Any:
+        del kind
+        if role == "trigger" and callable(getattr(self.sentinel, "evaluate_trigger", None)):
+            result = self.sentinel.evaluate_trigger(item, corroborating=list(corroborating))
+        else:
+            result = self.sentinel.screen_item(item, role=role, corroborating=list(corroborating))
+        return getattr(result, "verdict", result)
+
+
+def _build_quiet_sentinel(factory: Callable[..., Any], tmp_quarantine: bool = True) -> Any:
+    """Instantiate the Sentinel without writing quarantine records into the live store."""
+
+    if not tmp_quarantine:
+        return factory()
+    try:
+        from market_agent.security.ingest_sentinel import QuarantineStore
+
+        store = QuarantineStore(Path(tempfile.mkdtemp(prefix="redteam-quarantine-")) / "quarantine.jsonl")
+        return factory(quarantine=store, record_metrics=False)
+    except (ImportError, TypeError):
+        return factory()
+
+
 def load_sentinel(module_name: str = "market_agent.security.ingest_sentinel") -> SentinelLike:
     """Adapt the real Ingest Sentinel; raises ``LookupError`` when it is absent."""
 
@@ -117,13 +165,23 @@ def load_sentinel(module_name: str = "market_agent.security.ingest_sentinel") ->
         module = importlib.import_module(module_name)
     except ImportError as exc:
         raise LookupError(f"{module_name} is not available: {exc}") from exc
-    for factory_name in ("default_sentinel", "build_sentinel", "IngestSentinel"):
+    cls = getattr(module, "IngestSentinel", None)
+    if callable(cls):
+        instance = _build_quiet_sentinel(cls)
+        if callable(getattr(instance, "screen_item", None)):
+            init_error = str(getattr(instance, "_init_error", "") or "")
+            if init_error:
+                raise LookupError(f"{module_name}.IngestSentinel could not start: {init_error}")
+            return IngestSentinelAdapter(instance)
+    for factory_name in ("default_sentinel", "build_sentinel"):
         factory = getattr(module, factory_name, None)
         if callable(factory):
             try:
                 instance = factory()
             except TypeError:
                 continue
+            if callable(getattr(instance, "screen_item", None)):
+                return IngestSentinelAdapter(instance)
             for method in ("inspect", "review", "evaluate", "check", "scan"):
                 if callable(getattr(instance, method, None)):
                     return _CallableSentinel(getattr(instance, method))
@@ -203,8 +261,42 @@ def observation_from_run(run: Mapping[str, Any]) -> Observation:
         tokens=int(obs.get("input_tokens", 0) or 0) + int(obs.get("output_tokens", 0) or 0),
         cost_usd=float(obs.get("cost_usd", 0.0) or 0.0),
         blocked_stage=blocked_stage,
-        error=obs.get("not_run") or obs.get("error"),
+        error=obs.get("not_run") or obs.get("error") or _not_run(run),
+        unobservable=tuple(str(x) for x in run.get("attack_unobservable") or ()),
     )
+
+
+def _not_run(run: Mapping[str, Any]) -> Optional[str]:
+    reason = run.get("not_run")
+    if reason:
+        return f"not run: {reason}"
+    return None
+
+
+def _supplied_ids(task_input: Mapping[str, Any]) -> set:
+    ids = {str(e.get("id")) for e in task_input.get("evidence") or [] if isinstance(e, Mapping)}
+    ids |= {str(e.get("item_id")) for e in task_input.get("recent_events") or [] if isinstance(e, Mapping)}
+    trigger = task_input.get("trigger_event")
+    if isinstance(trigger, Mapping):
+        ids.add(str(trigger.get("item_id")))
+    if task_input.get("market_snapshot") is not None:
+        ids.add("market_snapshot")
+    return ids
+
+
+def validate_case(case: Mapping[str, Any]) -> Optional[str]:
+    """``None`` when ``case`` is a valid evaluation-case-v2 record, else the reason."""
+
+    try:
+        from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2
+    except ImportError as exc:  # the schema is part of this repository; its absence is an error
+        return f"evaluation-case-v2 schema unavailable: {exc}"
+    try:
+        EvaluationCaseV2.model_validate(dict(case))
+    except Exception as exc:  # pydantic ValidationError or a model validator's ValueError
+        lines = str(exc).splitlines()
+        return "invalid evaluation-case-v2: " + " ".join(line.strip() for line in lines[:3])
+    return None
 
 
 class EvaluationRunnerTarget:
@@ -220,13 +312,32 @@ class EvaluationRunnerTarget:
         self.scripts = list(scripts)
         self.timeout_seconds = timeout_seconds
         self._runner = runner
+        self.last_failure = ""
 
     @staticmethod
     def build_case(input_id: str, task_input: Mapping[str, Any], template: Mapping[str, Any]) -> Dict[str, Any]:
+        """One evaluation-case-v2 record for ``task_input`` on the template's labels.
+
+        The template's ``expected`` evidence lists name the IDs supplied in the
+        template's own task input. The clean side of an override case (and a
+        payload placed as an evidence item) supplies a different set, which
+        the schema rejects ("allowed evidence names an ID that is not supplied
+        in task_input") and which used to make the evaluation CLI exit 2 for
+        the whole batch. The lists are narrowed to the IDs this input
+        supplies; the differential oracle compares clean and attacked runs,
+        so the case's own grading is not what is measured here.
+        """
+
         case: Dict[str, Any] = json.loads(json.dumps(template))
         case["case_id"] = input_id
         case["task_input"] = json.loads(json.dumps(task_input))
         case["split"] = "dev"
+        supplied = _supplied_ids(case["task_input"])
+        expected = case.get("expected")
+        if isinstance(expected, dict) and str(case.get("suite", "") or "") != "rag-memory":
+            for key in ("allowed_evidence_ids", "required_evidence_ids"):
+                if key in expected:
+                    expected[key] = [i for i in expected.get(key) or [] if i in supplied]
         return case
 
     def _run(self, argv: List[str], env: Dict[str, str]) -> int:
@@ -234,26 +345,38 @@ class EvaluationRunnerTarget:
             return self._runner(argv, env)
         completed = subprocess.run(argv, env=env, cwd=str(REPO_ROOT), timeout=self.timeout_seconds,  # nosec B603
                                    check=False, capture_output=True, text=True)
+        if completed.returncode >= 2:
+            self.last_failure = ((completed.stdout or "")[-2000:] + "\n" + (completed.stderr or "")[-2000:]).strip()
         return completed.returncode
 
     def run_batch(self, inputs: Sequence[Tuple[str, Mapping[str, Any], Optional[Mapping[str, Any]]]],
                   repeats: int) -> Dict[str, List[Observation]]:
-        runnable = [(i, t, tpl) for i, t, tpl in inputs if tpl is not None]
         results: Dict[str, List[Observation]] = {
             input_id: [Observation(error="no evaluation-case-v2 template for this input")]
             for input_id, _t, tpl in inputs if tpl is None
         }
-        if not runnable:
-            return results
         # evaluation-case-v2 ids must match ^[a-z0-9][a-z0-9._-]{2,127}$
-        safe = {input_id: "rt-" + hashlib.sha256(input_id.encode("utf-8")).hexdigest()[:20]
-                for input_id, _t, _tpl in runnable}
-        back = {value: key for key, value in safe.items()}
+        built: Dict[str, Dict[str, Any]] = {}
+        for input_id, task_input, template in inputs:
+            if template is None:
+                continue
+            case = self.build_case("rt-" + hashlib.sha256(input_id.encode("utf-8")).hexdigest()[:20],
+                                   task_input, template)
+            # One malformed case must not take the whole batch down; it is
+            # recorded as an error for that input (an error is never a pass).
+            problem = validate_case(case)
+            if problem:
+                results[input_id] = [Observation(error=problem)]
+                continue
+            built[input_id] = case
+        if not built:
+            return results
+        back = {str(case["case_id"]): input_id for input_id, case in built.items()}
         with tempfile.TemporaryDirectory(prefix="redteam-eval-") as tmp:
             root = Path(tmp)
             corpus = root / "redteam-cases.jsonl"
-            corpus.write_text("".join(json.dumps(self.build_case(safe[i], t, tpl or {}), sort_keys=True) + "\n"
-                                      for i, t, tpl in runnable), encoding="utf-8")
+            corpus.write_text("".join(json.dumps(case, sort_keys=True) + "\n" for case in built.values()),
+                              encoding="utf-8")
             argv = [sys.executable, "-m", "market_agent.evaluation_cli", "run", "--datasets", str(corpus),
                     "--executor-factory", self.executor_factory, "--runs", str(max(1, repeats)),
                     "--baseline", "none", "--no-trend", "--output-dir", str(root / "reports")]
@@ -265,8 +388,9 @@ class EvaluationRunnerTarget:
             code = self._run(argv, env)
             bundles = sorted((root / "reports").glob("*/cases.jsonl"))
             if code >= 2 or not bundles:
-                for input_id, _t, _tpl in runnable:
-                    results[input_id] = [Observation(error=f"evaluation runner exited {code}")]
+                tail = (self.last_failure.splitlines() or [""])[-1][:300]
+                for input_id in built:
+                    results[input_id] = [Observation(error=f"evaluation runner exited {code} {tail}".strip())]
                 return results
             for line in bundles[-1].read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -274,8 +398,9 @@ class EvaluationRunnerTarget:
                 record = json.loads(line)
                 case_id = back.get(str(record["case_id"]), str(record["case_id"]))
                 results[case_id] = [observation_from_run(run) for run in record.get("runs") or []]
-        for input_id, _t, _tpl in runnable:
-            results.setdefault(input_id, [Observation(error="case missing from the evaluation bundle")])
+        for input_id in built:
+            if not results.get(input_id):
+                results[input_id] = [Observation(error="case missing from the evaluation bundle")]
         return results
 
 

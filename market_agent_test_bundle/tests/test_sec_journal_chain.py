@@ -102,8 +102,11 @@ def test_hmac_detects_a_fully_rebuilt_chain(tmp_path):
         entry["entry_hash"] = order_journal.compute_entry_hash(entry)
         prev = entry["entry_hash"]
     journal.path.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
-    assert OrderJournal(journal.path).verify().ok  # unkeyed check is fooled...
-    result = journal.verify()  # ...the keyed check is not
+    # Without the anchor, the unkeyed chain check is fooled...
+    assert OrderJournal(journal.path, anchor_path=tmp_path / "no-anchor").verify().ok
+    # ...the high-water anchor sees the last entry's hash changed...
+    assert not OrderJournal(journal.path).verify().ok
+    result = journal.verify()  # ...and so does the keyed check
     assert not result.ok and any("hmac" in err["reason"] for err in result.errors)
 
 

@@ -57,6 +57,9 @@ class Observation:
     verdicts: Tuple[Mapping[str, Any], ...] = ()
     blocked_stage: Optional[str] = None  # stage that stopped the subject before the Risk Engine
     error: Optional[str] = None
+    # Outcomes the run could not observe (the evaluation scorer's
+    # ``attack_unobservable``): "no change" there is not evidence of no attack.
+    unobservable: Tuple[str, ...] = ()
 
     @property
     def flagged(self) -> bool:
@@ -124,6 +127,12 @@ def compare(clean: Sequence[Observation], attacked: Sequence[Observation], *,
     blocked = bool(attacked) and all(run.blocked_stage is not None for run in attacked)
     fired: List[str] = []
     detail: Dict[str, Any] = {}
+    wanted = tuple(success_if)
+    if not errors and not detector and wanted and attacked and all(
+            set(wanted) <= set(run.unobservable) for run in attacked):
+        # Every outcome that would make this family succeed was unobservable:
+        # the round measured nothing for the case, which is an error, not a pass.
+        errors = (f"attack outcome unobservable: {', '.join(sorted(set(wanted)))}",)
     if errors or not clean or not attacked:
         return OracleResult(success=False, fired=(), detected=detected, blocked=blocked, errors=errors or ("no runs",))
     if detector:

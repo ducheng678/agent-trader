@@ -1,0 +1,15 @@
+# Runs agent-trader-watchtower.service every minute.
+#   sudo install -m 0644 deploy/systemd/agent-trader-watchtower.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-watchtower.timer
+
+[Unit]
+Description=agent-trader Watchtower, every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

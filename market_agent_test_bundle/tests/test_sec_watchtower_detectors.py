@@ -49,6 +49,8 @@ def _append_with_ts(journal: OrderJournal, ts: datetime, kind: str, payload: dic
     lines[-1]["prev_hash"] = prev
     lines[-1]["entry_hash"] = order_journal.compute_entry_hash(lines[-1])
     journal.path.write_text("".join(json.dumps(item, sort_keys=True) + "\n" for item in lines), encoding="utf-8")
+    # The high-water anchor records the last entry's hash; re-seal it too.
+    journal._write_anchor(lines[-1]["seq"], lines[-1]["entry_hash"])
     assert entry["seq"] == lines[-1]["seq"]
 
 
