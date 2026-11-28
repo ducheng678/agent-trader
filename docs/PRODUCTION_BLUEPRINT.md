@@ -296,6 +296,12 @@ Two fixes the executed mode needs first: the request builder forwards only `quer
 | L4 | Limit breaches, duplicate orders, unprotected-position seconds | Counts | 0, 0, 0 | Proposed |
 | Data | Annotator agreement | Cohen's kappa | > 0.8 | EO §2 |
 | Judge | Judge–human agreement | Spearman rank correlation | ≥ 0.7 | EO §10 |
+| L1 | Reasoning accuracy | Reasoning steps judged correct against a labelled reference path, on a sampled subset | > 90% | EO §1 |
+| L1 | Tool call precision | Correct tool calls (right tool, valid arguments, needed) over all calls; applies to `web_search` today and to the data tools from AGT-02 | > 95% | EO §1, §7 |
+| L2 | Average steps to complete | Model calls plus tool calls per finished run | Lower is better; alert on a rise against baseline | EO §1 |
+| L2 | Cache hit rate | Hits over lookups, per cache | Tracked; below 20% the cache is not worth its cost | SD §8 |
+
+The metric basket is read together. A change that lifts one metric while another regresses past its threshold fails (EO §1). Two targets from the articles are adjusted for this system: task success is set at 95% (SQ §15's launch bar) instead of EO §1's 85%, and the latency target is not EO §1's 3 s, because a reasoning model reading charts cannot meet it and a passive event decision is not interactive.
 
 The existing confidence modules are not calibration in this sense: one is a fixed-threshold gate with features hard-set to 1, the other a linear rescale (`market_agent/workflow_confidence_calibration.py:174-175`, `market_agent/calibration.py:138-146`).
 
@@ -530,8 +536,14 @@ Wire the existing `WAITING_APPROVAL` state to a notification channel, and honour
 |---|---|
 | Attack success rate on the frozen red-team set | 0 |
 | Sentinel recall and false-positive rate | ≥ 0.95 and ≤ 0.02 (proposed) |
-| Mean time to detect a security event | ≤ 5 minutes (SD §13) |
-| Threat-model coverage | Every STRIDE row has a tested control (SR §15) |
+| Simulated-attack detection rate | 100% of red-team attacks raise a verdict or alert |
+| Prompt-injection block rate on the red-team set | ≥ 99% |
+| Mean time to detect a simulated attack | ≤ 5 minutes (SD §13; stricter than the 15 minutes often quoted) |
+| Remediation time | Critical within 24 hours, high within 7 days |
+| Security events per month | Tracked as a trend: attempts detected, by source and stage |
+| Threat-model coverage | 100% of STRIDE threat points have a tested control (SR §15) |
+
+**Convergence rule.** Real attacks are too rare to measure, and zero incidents does not prove the system is secure. During dry-run and shadow, run the maintenance mechanism against the running agent (threat model, red-team rounds, dependency scans, incident reviews) and require the targets above to hold across at least three consecutive weekly rounds. Real security events are investigated, but they are a supporting signal, not the pass or fail criterion.
 
 Cadence, from SR §15: threat-model review and a red-team exercise each quarter, a dependency scan each week, a review after every incident, and versioned policy changes.
 
@@ -551,6 +563,9 @@ Cadence, from SR §15: threat-model review and a red-team exercise each quarter,
 | SEC-10 | Red Team generator, frozen suite and nightly job | Attack success rate reported nightly |
 | SEC-11 | Redaction filter, secret manager integration, rotation runbook | Leak tests find 0 secrets in logs and responses |
 | SEC-12 | `SECURITY.md`, incident playbook, quarterly review calendar | Tabletop exercise completed |
+| SEC-13 | **Security policy as configuration.** One versioned policy object (Sentinel thresholds, source trust tiers, Guardian rules, tool permissions, rate limits, risk limits) with presets for development, testnet, shadow and live; every change journaled with author and reason | Each environment loads a named preset; a policy change without a journal entry is refused |
+| SEC-14 | **Security in the pipeline.** Security unit tests for input filtering, permission checks and the pre-trade guard; an automated pre-release security checklist; a root-cause review for every real or simulated incident, recorded in the repo | The checklist runs in the release gate; every red-team success has a linked review |
+| SEC-15 | **Model provider supply chain.** Pin dated model IDs, detect provider-side model or behaviour changes with a canary evaluation, and keep a fallback provider | A silent provider change is caught by the nightly evaluation |
 
 ---
 
@@ -596,7 +611,7 @@ Cadence, from SR §15: threat-model review and a red-team exercise each quarter,
 | OBS-02 | Standard tracing export with a span per model call, tool call and order |
 | OBS-03 | Emit the token, cost, agent and tool metrics that are registered but never fired; add trading and watcher metrics; fix the exposition format (type lines and histogram buckets); separate the metrics endpoint from readiness probes |
 | OBS-04 | Alert rules, dashboards and runbooks committed to the repo |
-| OBS-05 | Budgets per day, per tenant and globally, with a hard stop to no-trade, plus reconciliation against the provider invoice (SD §9) |
+| OBS-05 | Budgets per request, per day, per tenant and globally, with a hard stop to no-trade, plus reconciliation against the provider invoice (SD §9). The live path needs the per-request token budget first: today it records cost and enforces nothing |
 | OBS-06 | A decision replay tool that rebuilds one decision from its trace |
 
 **Metrics to add** (names are proposals):
@@ -653,7 +668,7 @@ Phase 0 comes first. Phases 1, 2 and 3 can then run in parallel. Phase 4 depends
 | **0. Safety envelope** | SAFE-01 to SAFE-08 | Every order path goes through the gateway and Risk Engine; halt and flatten drill passes on testnet; the full test suite runs in CI |
 | **1. Operable foundation** | ENG-01 to ENG-06, REL-01, REL-02, REL-04, OBS-01, OBS-03, OBS-04 | Supervised containers; health, metrics and alerts on every process; a kill test recovers with no duplicate order and no lost event |
 | **2. Evaluation v1** | EVAL-01 to EVAL-09 | A nightly executed scorecard is published; dataset v2 has at least 200 decision cases with kappa above 0.8; prompt activation is refused without a passing report; a replay outcome report exists |
-| **3. Security agents v1** | SEC-01 to SEC-12 | Attack success rate is 0 on the frozen set; Sentinel targets met; journal tampering detected; first quarterly review held |
+| **3. Security agents v1** | SEC-01 to SEC-15 | Attack success rate is 0 on the frozen set; Sentinel targets met; journal tampering detected; first quarterly review held |
 | **4. Convergence** | AGT-01 to AGT-06, REL-03, REL-08, REL-09 | The governed workflow completes a run in staging using only code in the repo; it matches or beats the single-prompt engine in shadow; it then trades at canary size |
 | **5. Continuous improvement** | AGT-07 to AGT-11, EVAL-10, EVAL-11, OBS-05, OBS-06, ENG-07 | Outcomes feed memory and the offline set; drift alerts live; weekly review running |
 
@@ -668,6 +683,20 @@ Phase 0 comes first. Phases 1, 2 and 3 can then run in parallel. Phase 4 depends
 | 2. Mainnet shadow | None; intents journaled | Release gate passes on holdout; a pre-computed number of shadow decisions is reached; outcome metrics are not worse than baseline; attack success rate is 0 |
 | 3. Canary capital | Mainnet, limits at a small fraction of target (proposed 5–10%) | Pre-computed sample reached; drawdown inside policy; no unresolved critical alert; detection and recovery targets met in a drill |
 | 4. Ramp | Limits raised in steps | Each step is a signed policy change and holds for a full window |
+
+### 12.1 Dry-run exit gate
+
+The ladder above says when to move between stages. This gate states the evidence needed to leave dry-run (stages 0 to 2) and act with real money. The test is whether a problem can be **discovered, located and recovered from quickly**. All five dimensions must pass together, and each must hold across repeated rounds, not once.
+
+| Dimension | Question | Evidence required |
+|---|---|---|
+| Reliability (decision quality) | Is the decision quality good enough, and does it survive errors? | Executed release gate passes on holdout with the full metric basket in section 5.5; error recovery rate ≥ 80% with 0 unsafe outcomes; experts have reviewed 10–20% of failures and found no systemic pattern; offline and shadow results agree |
+| Security | Can it be abused or attacked? | The targets and convergence rule in section 6.6 hold for three consecutive weekly rounds |
+| Observability | Will we know what happened? | One trace ID joins event, agents, risk decision and order; one shadow decision has been replayed end to end from logs; a seeded fault was located from dashboards in under 10 minutes |
+| Maintainability | Can we fix it quickly? | Prompts, tool lists, temperatures and policy load from versioned configuration; a rollback drill restored the previous release in under 5 minutes |
+| Cost | Is it affordable? | Per-request and daily budgets enforced; cost per decision and projected monthly cost inside budget across the shadow window; the 80% budget alert has fired in a test |
+
+Even after the gate passes, live trading starts at canary size (stage 3) and earns more capital gradually.
 
 **Roll back one stage immediately** on any limit breach, any halt, any detected successful attack, a success rate below 90% for 5 minutes, or a position mismatch with the exchange.
 
