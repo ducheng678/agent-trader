@@ -83,3 +83,53 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
     monkeypatch.delenv("TRADING_HALTED", raising=False)
     monkeypatch.setenv("RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS", "0")
     monkeypatch.setenv("HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS", "0")
+
+
+_RUNTIME_PATH_ENV = {
+    # Production defaults are repo-relative ``runtime/*.sqlite3`` paths. Tests
+    # must never write into the working tree, so each store goes to tmp_path.
+    "MARKET_AGENT_DATABASE_PATH": "market_agent_backend.sqlite3",
+    "MARKET_AGENT_PROMPT_REGISTRY_PATH": "prompt_releases.sqlite3",
+    "MARKET_AGENT_AUDIT_DATABASE_PATH": "workflow_audit.sqlite3",
+    "MARKET_AGENT_MEMORY_DATABASE_PATH": "workflow_memory.sqlite3",
+}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_runtime_paths(tmp_path, monkeypatch):
+    runtime_dir = tmp_path / "runtime"
+    for name, filename in _RUNTIME_PATH_ENV.items():
+        monkeypatch.setenv(name, str(runtime_dir / filename))
+
+
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _skip_reasons(item) -> str:
+    reasons = []
+    for marker in item.iter_markers("skipif"):
+        reasons.append(str(marker.kwargs.get("reason", "")))
+    return " ".join(reasons)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Tag each test in this bundle with exactly one suite marker.
+
+    live_provider: needs RUN_REAL_OPENAI_TESTS and real model credentials.
+    live_testnet: needs RUN_REAL_HYPERLIQUID_* and a funded testnet account.
+    replay: deterministic replays of recorded sessions.
+    unit: everything else (offline, no network).
+    """
+    for item in items:
+        path = Path(item.path).resolve()
+        if _TESTS_DIR not in path.parents:
+            continue
+        reasons = _skip_reasons(item)
+        if "RUN_REAL_OPENAI" in reasons:
+            item.add_marker(pytest.mark.live_provider)
+        elif "RUN_REAL_HYPERLIQUID" in reasons:
+            item.add_marker(pytest.mark.live_testnet)
+        elif "replay" in path.name:
+            item.add_marker(pytest.mark.replay)
+        else:
+            item.add_marker(pytest.mark.unit)

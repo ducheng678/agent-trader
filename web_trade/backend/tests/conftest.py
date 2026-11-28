@@ -11,6 +11,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def pytest_collection_modifyitems(config, items):
+    # Every web_trade backend test is offline; tag them for `-m unit`.
+    for item in items:
+        if _TESTS_DIR in Path(item.path).resolve().parents:
+            item.add_marker(pytest.mark.unit)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_risk_guard(tmp_path, monkeypatch):
     for name in (

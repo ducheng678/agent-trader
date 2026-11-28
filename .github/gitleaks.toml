@@ -1,0 +1,38 @@
+# gitleaks configuration: the default rule set plus a narrow allowlist of
+# known false positives. Used by .github/workflows/security.yml and
+# .pre-commit-config.yaml. Keep the allowlist small and explain every entry;
+# never allowlist a real credential (rotate it instead).
+title = "agent-trader gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures use deliberately fake tokens and keys (e.g. AKIA... examples, fencing tokens, idempotency keys) to exercise redaction and guards."
+paths = [
+    '''^market_agent_test_bundle/tests/''',
+    '''^funding_fee_avoidance/tests/''',
+    '''^web_trade/backend/tests/''',
+    '''^web_trade/frontend/src/.*\.test\.[jt]sx?$''',
+]
+
+[[allowlists]]
+description = "Example env files hold placeholders, never real values."
+paths = [
+    '''(^|/)[^/]*\.env\.example$''',
+    '''(^|/)\.env(\.[^/]+)?\.example$''',
+]
+
+[[allowlists]]
+description = "Generated artifacts: dependency hashes and the bandit baseline (code excerpts of accepted findings)."
+paths = [
+    '''^requirements\.lock$''',
+    '''^web_trade/frontend/package-lock\.json$''',
+    '''^security/bandit-baseline\.json$''',
+]
+
+[[allowlists]]
+description = "Design prose that mentions token classes, not a token."
+paths = [
+    '''^docs/superpowers/specs/2026-08-29-langgraph-multi-agent-trading-workflow-design\.md$''',
+]

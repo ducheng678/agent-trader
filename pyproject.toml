@@ -1,0 +1,147 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-trader"
+version = "0.1.0"
+description = "LLM-driven market agent and trading runtime for Hyperliquid"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LicenseRef-Proprietary"
+classifiers = ["Private :: Do Not Upload"]
+# Runtime dependencies are pinned in requirements.txt and hash-locked in
+# requirements.lock. Install with:
+#   pip install --require-hashes -r requirements.lock
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["market_agent*", "funding_fee_avoidance*", "cross_asset*", "evaluation*", "watchers*"]
+
+# ---------------------------------------------------------------------------
+# Lockfile. Regenerate after editing requirements.txt (Python 3.11, Linux):
+#   pip install pip-tools
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header \
+#     --output-file requirements.lock requirements.txt
+# ---------------------------------------------------------------------------
+[tool.pip-tools]
+generate-hashes = true
+allow-unsafe = true
+strip-extras = true
+
+# ---------------------------------------------------------------------------
+# Ruff. The whole repository is held to a minimal rule set (syntax errors,
+# undefined names, broken comparisons). New code under market_agent/execution/
+# is held to a stricter set; widen the strict scope package by package.
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    "runtime",
+    "web_trade/frontend",
+    "**/node_modules",
+]
+
+[tool.ruff.lint]
+select = [
+    # Repo-wide baseline.
+    "E9",   # syntax / IO errors
+    "F63",  # invalid comparisons
+    "F7",   # statement in wrong context
+    "F82",  # undefined names
+    # Strict set; switched off outside the strict scope below.
+    "E", "W", "F", "I", "B", "S", "SIM", "RUF",
+]
+ignore = [
+    "E501",   # line length is a formatter concern
+    "SIM105", # explicit try/except/pass is clearer around file cleanup
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Everything outside the strict scope: drop the strict rules but keep the
+# baseline (E9, F63, F7, F82). Rule prefixes are listed so the baseline codes
+# are not ignored with them.
+"!market_agent/execution/**" = [
+    "E1", "E2", "E3", "E4", "E5", "E7", "W", "I", "B", "S", "SIM", "RUF",
+    "F4", "F5", "F60", "F62", "F81", "F84", "F9",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["market_agent", "funding_fee_avoidance", "web_trade", "cross_asset", "evaluation", "watchers"]
+
+# ---------------------------------------------------------------------------
+# Mypy. Only the strict scope is type checked for now: run `mypy` with no
+# arguments. Imports outside it are followed silently (not reported).
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+files = ["market_agent/execution"]
+follow_imports = "silent"
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_return_any = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+strict_equality = true
+no_implicit_optional = true
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "9.0"
+addopts = ["--strict-markers", "--strict-config"]
+testpaths = [
+    "market_agent_test_bundle/tests",
+    "funding_fee_avoidance/tests",
+    "web_trade/backend/tests",
+]
+# Generous per-test ceiling so a hung network mock fails instead of hanging CI.
+timeout = 300
+markers = [
+    "unit: offline, deterministic, no network (default for most tests)",
+    "replay: deterministic replays of recorded sessions or market data",
+    "live_provider: calls a real model provider; needs RUN_REAL_OPENAI_TESTS and credentials",
+    "live_testnet: talks to Hyperliquid testnet; needs RUN_REAL_HYPERLIQUID_* and a testnet account",
+    "chaos: fault-injection tests (kills, restarts, dropped connections)",
+]
+
+# ---------------------------------------------------------------------------
+# Coverage. The floor applies to the execution package only. CI runs:
+#   pytest --cov=market_agent.execution --cov-report=term-missing
+# ---------------------------------------------------------------------------
+[tool.coverage.run]
+branch = true
+source = ["market_agent/execution"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = false
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+# ---------------------------------------------------------------------------
+# Bandit (static security analysis). Findings present when this was added are
+# recorded in security/bandit-baseline.json; CI fails only on new medium+
+# severity findings. Tests are excluded (asserts and fixtures are expected).
+# ---------------------------------------------------------------------------
+[tool.bandit]
+exclude_dirs = [
+    "market_agent_test_bundle",
+    "funding_fee_avoidance/tests",
+    "web_trade/backend/tests",
+    "web_trade/frontend",
+    "runtime",
+    ".venv",
+    "venv",
+]
