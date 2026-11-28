@@ -20,6 +20,7 @@ from market_agent.constants import (
     DEFAULT_CHART_IMAGE_WIDTH_PX,
     MANAGEMENT_EXPOSURE_ACTION_VALUES,
 )
+from market_agent.execution.key_custody import load_signing_key
 from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
 from market_agent.models import ManagementDecision, StrategyDecision
 from market_agent.positions import normalize_spot_user_state, snapshot_has_open_position
@@ -1103,9 +1104,7 @@ class HyperliquidExecutor:
     def _ensure_exchange(self) -> None:
         if self._exchange is not None:
             return
-        secret_key = (os.getenv("HL_SECRET_KEY", "") or "").strip()
-        if not secret_key:
-            raise RuntimeError("HL_SECRET_KEY is required when ENABLE_LIVE_TRADING=true")
+        secret_key = load_signing_key()
         try:
             import eth_account
             from hyperliquid.exchange import Exchange
@@ -1123,6 +1122,9 @@ class HyperliquidExecutor:
             exchange_kwargs["spot_meta"] = self.reader.get_safe_spot_meta()
         if hasattr(self.reader, "list_perp_dex_names"):
             exchange_kwargs["perp_dexs"] = [""] + list(self.reader.list_perp_dex_names())
+        # The SDK default is no timeout at all, which can hang the trading
+        # loop indefinitely on a stalled connection.
+        exchange_kwargs["timeout"] = max(1.0, float(os.getenv("HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS", "10") or 10.0))
         self._exchange = Exchange(self._wallet, self.reader.base, **exchange_kwargs)
 
     def usd_to_size(self, notional_usd: float, mid_price: float) -> float:
@@ -1218,7 +1220,21 @@ class HyperliquidExecutor:
             if attempt_qty <= 0:
                 break
             attempted_qtys.append(attempt_qty)
-            exchange_result = self._exchange.market_open(self.symbol, is_buy, attempt_qty, None, self.slippage)
+            cloid = self._next_risk_order_cloid()
+            try:
+                exchange_result = self._exchange.market_open(
+                    self.symbol, is_buy, attempt_qty, None, self.slippage, cloid=self._cloid_object(cloid)
+                )
+            except Exception as exc:
+                # The order may or may not have reached the exchange. Never
+                # resend blindly: look it up by its client order id.
+                return self._resolve_ambiguous_market_open(
+                    cloid=cloid,
+                    error=exc,
+                    requested_qty=requested_qty,
+                    attempt_qty=attempt_qty,
+                    attempted_qtys=attempted_qtys,
+                )
             last_exchange_result = exchange_result
             if not self._result_has_exchange_error(exchange_result):
                 filled_qty = self._filled_qty_from_exchange_result(exchange_result)
@@ -1699,8 +1715,83 @@ class HyperliquidExecutor:
         result["position_after"] = snapshot
         return result
 
+    @staticmethod
+    def _cloid_object(cloid: str) -> Any:
+        try:
+            from hyperliquid.utils.types import Cloid
+        except ImportError:  # offline tests without the SDK
+            return cloid
+        return Cloid.from_str(cloid)
+
+    def _query_order_status_by_cloid(self, cloid: str) -> Any:
+        info = self.reader.get_info_client() if hasattr(self.reader, "get_info_client") else None
+        if info is None or not hasattr(info, "query_order_by_cloid"):
+            raise RuntimeError("order status lookup by cloid is unavailable")
+        return info.query_order_by_cloid(self.reader.account_address, self._cloid_object(cloid))
+
+    def _resolve_ambiguous_market_open(
+        self,
+        *,
+        cloid: str,
+        error: BaseException,
+        requested_qty: float,
+        attempt_qty: float,
+        attempted_qtys: List[float],
+    ) -> Dict[str, Any]:
+        base = {
+            "requested_qty": requested_qty,
+            "final_qty": attempt_qty,
+            "attempt_count": len(attempted_qtys),
+            "attempted_qtys": attempted_qtys,
+            "cloid": cloid,
+            "transport_error": f"{type(error).__name__}: {error}",
+        }
+        try:
+            status = self._query_order_status_by_cloid(cloid)
+            if not (isinstance(status, dict) and isinstance(status.get("order"), dict)):
+                # An order still in flight may not be visible yet; look once more.
+                time.sleep(max(0.0, float(os.getenv("HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS", "1.0") or 1.0)))
+                status = self._query_order_status_by_cloid(cloid)
+        except Exception as lookup_error:
+            reason = (
+                f"market_open for {self.symbol} failed ({type(error).__name__}) and its outcome "
+                f"could not be confirmed ({type(lookup_error).__name__}); reconcile before trading"
+            )
+            halt = self._get_risk_guard().halt_switch.halt(reason, actor="executor")
+            return {
+                **base,
+                "exchange_result": {},
+                "accepted": False,
+                "ambiguous": True,
+                "halt": halt,
+                "message": f"Order outcome unknown; trading halted. {reason}.",
+            }
+        order_block = status.get("order") if isinstance(status, dict) else None
+        order_state = str((order_block or {}).get("status", "") or "").strip().lower()
+        order = (order_block or {}).get("order") if isinstance(order_block, dict) else None
+        if not isinstance(order, dict) or order_state in {"", "canceled", "rejected", "margincanceled"} or order_state.endswith("rejected"):
+            return {
+                **base,
+                "exchange_result": {"order_status": status},
+                "accepted": False,
+                "ambiguous": False,
+                "message": f"market_open failed ({type(error).__name__}); the exchange has no live or filled order for it.",
+            }
+        orig = safe_float(order.get("origSz"), 0.0) or 0.0
+        remaining = safe_float(order.get("sz"), 0.0) or 0.0
+        filled_qty = max(0.0, orig - remaining)
+        return {
+            **base,
+            "exchange_result": {"order_status": status},
+            "filled_qty": filled_qty,
+            "partial_fill": self._is_partial_fill(attempt_qty, filled_qty),
+            "accepted": True,
+            "ambiguous": False,
+            "message": f"market_open response was lost ({type(error).__name__}); the exchange reports the order as {order_state}.",
+        }
+
     def _next_risk_order_cloid(self) -> str:
-        self._risk_order_nonce += 1
+        self._risk_order_nonce = int(getattr(self, "_risk_order_nonce", 0) or 0) + 1
         raw = (int(time.time_ns()) + self._risk_order_nonce) & ((1 << 128) - 1)
         return f"0x{raw:032x}"
 

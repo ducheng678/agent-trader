@@ -94,6 +94,26 @@ class HyperliquidHedgeExecutor:
         if primary.lower() == config.hedge_account_address.lower():
             raise ValueError("executor cannot route orders to the primary account")
 
+    def _check_shared_risk_controls(self) -> None:
+        """Honour the account-wide trading halt and leverage cap.
+
+        Opening a hedge adds exposure, so it is blocked while trading is
+        halted (python -m market_agent.execution halt, or a limit breach in
+        the trading agent). Closing a hedge only reduces exposure and is
+        never blocked.
+        """
+        from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+
+        limits = RiskLimits.from_env(self.env)
+        halt = HaltSwitch(limits.halt_path).status()
+        if halt.get("halted"):
+            raise RuntimeError(f"trading halted: {halt.get('reason', 'unspecified')}")
+        leverage = int(self.config.assumed_hedge_leverage)
+        if limits.max_leverage > 0 and leverage > limits.max_leverage:
+            raise RuntimeError(
+                f"hedge leverage {leverage} exceeds RISK_MAX_LEVERAGE {limits.max_leverage}"
+            )
+
     @property
     def hedge_address(self) -> str:
         return self.config.hedge_account_address
@@ -228,6 +248,7 @@ class HyperliquidHedgeExecutor:
         canonical = self._validate_order(
             symbol, abs(signed_size), cloid, require_allowlisted=True
         )
+        self._check_shared_risk_controls()
         exchange = self._ensure_exchange(canonical)
         self._set_action_expiry(exchange, submit_deadline)
         leverage_result = exchange.update_leverage(

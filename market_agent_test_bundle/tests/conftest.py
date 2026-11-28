@@ -82,3 +82,4 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
     monkeypatch.setenv("RISK_GUARD_STATE_PATH", str(tmp_path / "risk_guard_state.json"))
     monkeypatch.delenv("TRADING_HALTED", raising=False)
     monkeypatch.setenv("RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS", "0")
+    monkeypatch.setenv("HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS", "0")

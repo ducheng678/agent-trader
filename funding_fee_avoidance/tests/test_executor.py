@@ -243,3 +243,41 @@ def test_close_loads_active_hip3_dex_even_after_symbol_removed_from_allowlist():
     assert captured["perp_dexs"] == ["", "xyz"]
     assert fake.calls[-1][0] == "order"
     assert fake.calls[-1][6] is True
+
+
+def _executor_with(env_extra, fake, cfg=None):
+    return HyperliquidHedgeExecutor(
+        cfg or config(),
+        Reader(),
+        exchange_factory=lambda *args, **kwargs: fake,
+        wallet_factory=lambda secret: Wallet(),
+        env={"FUNDING_HEDGE_SECRET_KEY": "secret", **env_extra},
+    )
+
+
+def test_open_hedge_is_blocked_while_trading_is_halted_but_close_is_not(tmp_path):
+    from market_agent.execution.risk_guard import HaltSwitch
+
+    halt_path = tmp_path / "halt.json"
+    HaltSwitch(halt_path).halt("drill")
+    fake = FakeExchange()
+    executor = _executor_with({"TRADING_HALT_PATH": str(halt_path)}, fake)
+    with pytest.raises(RuntimeError, match="trading halted"):
+        executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:1"), submit_deadline=DEADLINE)
+    assert fake.calls == []
+    executor.close_hedge("xyz:SKHX", Decimal("-2"), Decimal("2"), stable_cloid("c", "close:1"))
+    assert fake.calls, "closing a hedge must still work during a halt"
+
+
+def test_open_hedge_respects_the_shared_leverage_cap(tmp_path):
+    from dataclasses import replace
+
+    fake = FakeExchange()
+    executor = _executor_with(
+        {"TRADING_HALT_PATH": str(tmp_path / "halt.json"), "RISK_MAX_LEVERAGE": "3"},
+        fake,
+        cfg=replace(config(), assumed_hedge_leverage=Decimal("5")),
+    )
+    with pytest.raises(RuntimeError, match="RISK_MAX_LEVERAGE"):
+        executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:2"), submit_deadline=DEADLINE)
+    assert fake.calls == []

@@ -826,7 +826,14 @@ ops/
 
 **Phase 0 progress:**
 
-- Done: SAFE-01 (pre-trade guard on every exposure-increasing path of `HyperliquidExecutor`, which also covers `web_trade`); the halt part of SAFE-02 (`python -m market_agent.execution halt|resume|status`; the daily-loss and drawdown limits trip it automatically); SAFE-03 checks (refuse a signer equal to the account address, require an explicit network for live trading); SAFE-08 (CI runs the full Python and frontend suites).
-- Remaining: `cancel-all` and `flatten` commands, auto-halt on failed stop placement (SAFE-02, SAFE-04); signer process isolation (SAFE-03); SAFE-04 to SAFE-07; routing `funding_fee_avoidance` through the guard.
+- **SAFE-01, done.** Pre-trade guard on every exposure-increasing path of `HyperliquidExecutor`, which also covers `web_trade`.
+- **SAFE-02, done.** `python -m market_agent.execution halt|resume|status|cancel-all|flatten`. `flatten` halts first, then cancels every resting order and closes every position, reporting each failure. The daily-loss and drawdown limits trip the halt automatically.
+- **SAFE-03, partly done.** Done: a signer equal to the account address is refused; live trading needs an explicit network; the key can come from an owner-only `HL_SECRET_KEY_FILE`, so it no longer has to sit in the `.env` that every watcher loads. Remaining: a separate signer process, so the trading process itself never holds the key.
+- **SAFE-04, partly done.** Done: a stop that cannot be placed is retried once, then the position is closed and trading halts. Remaining: running the risk loop in its own thread or process. Today it still pauses during model calls; exchange-resting stops are what protect positions in that window.
+- **SAFE-05, partly done.** Done: every market order carries a client order ID; the exchange client has a timeout (the SDK default was none); after a lost response the order is looked up by its ID instead of resent, and an outcome that cannot be confirmed halts trading. Remaining: persisting pending entry orders and reconciling them on restart; client order IDs on reduce-only market closes.
+- **SAFE-06, done.** `web_trade` uses a constant-time token check, a 24-character minimum and lockout after repeated failures, with API docs off. The public quick tunnel is opt-in and no longer prints the token.
+- **SAFE-07, done for one host.** An exclusive lock per account and network refuses a second trader, and SIGTERM stops at the next loop boundary so shutdown runs. Remaining: a cross-host leader lock with a standby, which belongs with the shared Redis deployment in Phase 1.
+- **SAFE-08, done.** CI runs the full Python and frontend suites.
+- **Funding bot, done.** Hedge opens honour the shared halt and leverage cap; closes are never blocked.
 
 This blueprint is engineering guidance. It does not predict trading results and is not investment advice.

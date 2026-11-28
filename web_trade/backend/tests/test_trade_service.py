@@ -453,7 +453,7 @@ def test_execute_position_target_marks_min_trade_rejection_unaccepted():
 
     attempts = []
 
-    def market_open(symbol, is_buy, qty, price, slippage):
+    def market_open(symbol, is_buy, qty, price, slippage, **kwargs):
         attempts.append(qty)
         return {
             "status": "ok",
@@ -497,7 +497,7 @@ def test_place_market_order_stops_after_margin_rejection():
 
     attempts = []
 
-    def market_open(symbol, is_buy, qty, price, slippage):
+    def market_open(symbol, is_buy, qty, price, slippage, **kwargs):
         attempts.append(qty)
         if len(attempts) == 1:
             return {
@@ -541,7 +541,7 @@ def test_place_market_order_reports_partial_ioc_fill():
         def get_market_spec(self, symbol):
             return {"max_leverage": 40, "only_isolated": True}
 
-    def market_open(symbol, is_buy, qty, price, slippage):
+    def market_open(symbol, is_buy, qty, price, slippage, **kwargs):
         return {
             "status": "ok",
             "response": {

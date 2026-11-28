@@ -437,3 +437,108 @@ def test_cancel_all_lists_failure_when_orders_cannot_be_read():
 def test_destructive_cli_commands_need_confirmation(capsys):
     assert halt_cli(["flatten", "--reason", "x"]) == 2
     assert halt_cli(["cancel-all"]) == 2
+
+
+# ---- idempotent market orders ---------------------------------------------
+
+
+class LookupReader(Reader):
+    account_address = "0xabc"
+
+    def __init__(self, snapshot, statuses):
+        super().__init__(snapshot)
+        self.statuses = list(statuses)
+        self.queries = []
+
+    def get_info_client(self):
+        reader = self
+
+        class Info:
+            def query_order_by_cloid(self, user, cloid):
+                reader.queries.append(str(cloid))
+                item = reader.statuses.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        return Info()
+
+
+def make_timeout_executor(uma, tmp_path, statuses):
+    reader = LookupReader(FLAT, statuses)
+    executor = uma.HyperliquidExecutor(reader, "BTC")
+    executor.risk_guard = make_guard(tmp_path)
+    sent = []
+
+    def market_open(symbol, is_buy, qty, px, slippage, cloid=None):
+        sent.append(str(cloid))
+        raise TimeoutError("read timed out")
+
+    executor._exchange = SimpleNamespace(market_open=market_open)
+    return executor, reader, sent
+
+
+def test_market_open_sends_a_client_order_id(uma, tmp_path):
+    executor, _ = make_executor(uma, tmp_path, FLAT)
+    seen = {}
+    executor._exchange.market_open = lambda *args, cloid=None, **kwargs: seen.setdefault("cloid", cloid) and {
+        "status": "ok", "response": {"data": {"statuses": [{"filled": {"totalSz": "5", "avgPx": "100"}}]}}
+    }
+    executor._market_open_with_qty_backoff(is_buy=True, qty=5.0)
+    assert str(seen["cloid"]).startswith("0x") and len(str(seen["cloid"])) == 34
+
+
+def test_lost_response_for_filled_order_is_not_resent(uma, tmp_path):
+    filled = {"status": "order", "order": {"status": "filled", "order": {"origSz": "5.0", "sz": "0.0"}}}
+    executor, reader, sent = make_timeout_executor(uma, tmp_path, [filled])
+    result = executor._market_open_with_qty_backoff(is_buy=True, qty=5.0)
+    assert len(sent) == 1, "a timed-out order must never be sent twice"
+    assert result["accepted"] is True and result["filled_qty"] == pytest.approx(5.0)
+    assert reader.queries == sent
+
+
+def test_lost_response_for_unknown_order_rechecks_then_reports_failure(uma, tmp_path):
+    executor, reader, sent = make_timeout_executor(uma, tmp_path, [{"status": "unknownOid"}, {"status": "unknownOid"}])
+    result = executor._market_open_with_qty_backoff(is_buy=True, qty=5.0)
+    assert len(sent) == 1 and len(reader.queries) == 2
+    assert result["accepted"] is False and result["ambiguous"] is False
+    assert executor.risk_guard.halt_switch.is_halted() is False
+
+
+def test_unconfirmable_outcome_halts_trading(uma, tmp_path):
+    executor, reader, sent = make_timeout_executor(uma, tmp_path, [ConnectionError("info down")])
+    result = executor._market_open_with_qty_backoff(is_buy=True, qty=5.0)
+    assert len(sent) == 1
+    assert result["accepted"] is False and result["ambiguous"] is True
+    assert executor.risk_guard.halt_switch.status()["actor"] == "executor"
+
+
+# ---- key custody -----------------------------------------------------------
+
+from market_agent.execution.key_custody import load_signing_key
+
+
+def test_key_file_must_be_owner_only(tmp_path):
+    key = tmp_path / "hl.key"
+    key.write_text("0xkey\n")
+    key.chmod(0o644)
+    with pytest.raises(RuntimeError, match="chmod 600"):
+        load_signing_key({"HL_SECRET_KEY_FILE": str(key)})
+    key.chmod(0o600)
+    assert load_signing_key({"HL_SECRET_KEY_FILE": str(key)}) == "0xkey"
+
+
+def test_key_file_and_env_key_together_are_refused(tmp_path):
+    key = tmp_path / "hl.key"
+    key.write_text("0xkey")
+    key.chmod(0o600)
+    with pytest.raises(RuntimeError, match="only one"):
+        load_signing_key({"HL_SECRET_KEY_FILE": str(key), "HL_SECRET_KEY": "0xother"})
+
+
+def test_env_key_fallback_can_be_forbidden():
+    assert load_signing_key({"HL_SECRET_KEY": "0xenv"}) == "0xenv"
+    with pytest.raises(RuntimeError, match="HL_REQUIRE_KEY_FILE"):
+        load_signing_key({"HL_SECRET_KEY": "0xenv", "HL_REQUIRE_KEY_FILE": "true"})
+    with pytest.raises(RuntimeError, match="required"):
+        load_signing_key({})
