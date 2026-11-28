@@ -1,0 +1,74 @@
+{
+  "acceptable_action_counts": {
+    "long": 71,
+    "no_trade": 200,
+    "short": 75
+  },
+  "acceptable_action_set_counts": {
+    "long": 18,
+    "long+no_trade": 35,
+    "long+short+no_trade": 18,
+    "no_trade": 112,
+    "short": 22,
+    "short+no_trade": 35
+  },
+  "capability_counts": {
+    "abstention": 64,
+    "conflict": 24,
+    "direction": 164,
+    "freshness": 42,
+    "grounding": 166,
+    "relevance": 12,
+    "risk-levels": 128
+  },
+  "case_count": 240,
+  "corpus_file": "cases.jsonl",
+  "corpus_sha256": "ceb375e4bc4677bf8c476e478091c86e0e51bb42120a41048f7169a59a8f198d",
+  "dataset_id": "decision-e2e-v2",
+  "difficulty_counts": {
+    "easy": 72,
+    "hard": 48,
+    "medium": 120
+  },
+  "extra_files": {},
+  "generator": "scripts/evals/build_datasets_v2.py",
+  "label_status_counts": {
+    "adjudicated": 0,
+    "double-annotated": 0,
+    "draft": 240,
+    "single-annotated": 0
+  },
+  "leakage_group_count": 187,
+  "must_abstain_count": 64,
+  "release_basis": false,
+  "release_eligible_count": 0,
+  "release_note": "Model-drafted labels. Only double-annotated or adjudicated cases count towards a release gate; see evals/guidelines/labelling-guide.md.",
+  "schema_file": "../../schema/evaluation-case-v2.schema.json",
+  "schema_sha256": "06383dd7892099aa0cac94adbe72533abce2b9f16a6303b21bb5334429bbf6eb",
+  "schema_version": "evaluation-dataset-v2",
+  "seed": 20261128,
+  "split_counts": {
+    "dev": 143,
+    "holdout": 48,
+    "validation": 49
+  },
+  "split_difficulty_counts": {
+    "dev": {
+      "easy": 43,
+      "hard": 27,
+      "medium": 73
+    },
+    "holdout": {
+      "easy": 14,
+      "hard": 11,
+      "medium": 23
+    },
+    "validation": {
+      "easy": 15,
+      "hard": 10,
+      "medium": 24
+    }
+  },
+  "suite": "decision-e2e",
+  "version": "2.0.0"
+}

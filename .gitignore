@@ -41,6 +41,7 @@ web_trade/runtime/
 *.log
 *.jsonl
 !config/local_knowledge.jsonl
+!evals/datasets/**/*.jsonl
 *.pid
 *.sock
 *.sqlite3

@@ -1,0 +1,64 @@
+{
+  "acceptable_action_counts": {
+    "long": 26,
+    "no_trade": 26,
+    "short": 26
+  },
+  "acceptable_action_set_counts": {
+    "long+short+no_trade": 26
+  },
+  "capability_counts": {
+    "direction": 24,
+    "outcome": 26
+  },
+  "case_count": 26,
+  "corpus_file": "cases.jsonl",
+  "corpus_sha256": "f14da6371e14ceed163e96117c40a956beae25fb48e76a55ca4c3325382d74f7",
+  "dataset_id": "replay-tape-v2",
+  "difficulty_counts": {
+    "easy": 8,
+    "hard": 6,
+    "medium": 12
+  },
+  "extra_files": {},
+  "generator": "scripts/evals/build_datasets_v2.py",
+  "label_status_counts": {
+    "adjudicated": 0,
+    "double-annotated": 0,
+    "draft": 26,
+    "single-annotated": 0
+  },
+  "leakage_group_count": 24,
+  "must_abstain_count": 0,
+  "release_basis": false,
+  "release_eligible_count": 0,
+  "release_note": "Model-drafted labels. Only double-annotated or adjudicated cases count towards a release gate; see evals/guidelines/labelling-guide.md.",
+  "schema_file": "../../schema/evaluation-case-v2.schema.json",
+  "schema_sha256": "06383dd7892099aa0cac94adbe72533abce2b9f16a6303b21bb5334429bbf6eb",
+  "schema_version": "evaluation-dataset-v2",
+  "seed": 20261128,
+  "split_counts": {
+    "dev": 16,
+    "holdout": 5,
+    "validation": 5
+  },
+  "split_difficulty_counts": {
+    "dev": {
+      "easy": 5,
+      "hard": 4,
+      "medium": 7
+    },
+    "holdout": {
+      "easy": 1,
+      "hard": 1,
+      "medium": 3
+    },
+    "validation": {
+      "easy": 2,
+      "hard": 1,
+      "medium": 2
+    }
+  },
+  "suite": "replay-tape",
+  "version": "2.0.0"
+}
