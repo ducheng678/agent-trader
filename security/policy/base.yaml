@@ -1,0 +1,75 @@
+# Shared security and risk policy (blueprint SEC-13, automation design 4.5).
+#
+# Presets (dev, testnet, shadow, live) extend this file. A process picks one
+# with SECURITY_POLICY_PRESET (default dev). The loader validates the merged
+# result against schema.json and computes a canonical hash; the live preset
+# refuses to start unless that hash is listed in releases.json.
+#
+# Change this file only by pull request. CI prints which changes are tighter
+# and which are looser; a loosening needs a second approver.
+#
+# Values here match the code defaults before the policy existed, so moving to
+# the policy changed no limit. Sections marked "data only" are read by later
+# work packages; nothing enforces them yet.
+schema_version: 1
+
+# Pre-trade guard (market_agent/execution/risk_guard.py). 0 disables a cap.
+risk:
+  max_leverage: 5
+  max_position_notional_to_equity: 3.0
+  max_order_notional_usd: 0
+  max_position_notional_usd: 0
+  daily_loss_limit_ratio: 0.03
+  max_drawdown_ratio: 0.10
+  max_risk_orders_per_minute: 6
+  # Empty means every symbol is allowed.
+  symbol_allowlist: []
+  # Planned loss per trade as a fraction of equity (stop-derived sizing).
+  max_planned_loss_ratio: 0.01
+  # RISK_* / MAX_PLANNED_LOSS_RATIO environment overrides. Only the dev
+  # preset may set this to true; the loader refuses it anywhere else.
+  allow_env_overrides: false
+
+# Ingest Sentinel (SEC-02, SEC-03). Data only.
+sentinel:
+  mode: "off"
+  max_event_chars: 20000
+  classifier_block_threshold: 0.90
+  adjudicate_low: 0.50
+  adjudicate_high: 0.90
+  block_on_detector_error: true
+
+# Source trust and corroboration (SEC-03). Data only.
+source_trust:
+  tiers_path: security/policy/source-trust.yaml
+  min_independent_sources_low_trust: 2
+
+# Action Guardian (SEC-04). Data only.
+guardian:
+  mode: "off"
+  veto_on_error: true
+
+# Rate limits and budgets (SEC-08). Data only; 0 means not limited, which is
+# the behaviour of the code today.
+rate_limits:
+  api_requests_per_minute_per_principal: 0
+  api_max_body_bytes: 0
+  watcher_events_per_minute: 0
+  llm_calls_per_minute: 0
+
+# Watcher fetches of URLs taken from source responses (SEC-09). Enforced by
+# watchers/safe_fetch.py.
+watcher_fetch:
+  media_max_bytes: 10485760
+  media_content_types:
+    - image/jpeg
+    - image/jpg
+    - image/png
+    - image/webp
+    - image/gif
+  max_redirects: 3
+  refuse_private_addresses: true
+  media_hosts:
+    truth_social:
+      - truthsocial.com
+      - "*.truthsocial.com"

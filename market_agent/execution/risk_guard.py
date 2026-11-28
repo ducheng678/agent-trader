@@ -24,26 +24,6 @@ DEFAULT_HALT_PATH = "runtime/trading_halt.json"
 DEFAULT_STATE_PATH = "runtime/risk_guard_state.json"
 
 
-def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
-    raw = str(env.get(name, "") or "").strip()
-    if not raw:
-        return default
-    value = float(raw)
-    if value != value or value < 0.0:
-        raise ValueError(f"{name} must be a non-negative number")
-    return value
-
-
-def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
-    raw = str(env.get(name, "") or "").strip()
-    if not raw:
-        return default
-    value = int(raw)
-    if value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
-    return value
-
-
 def _canonical_symbol(symbol: str) -> str:
     return str(symbol or "").strip().upper()
 
@@ -63,32 +43,46 @@ class RiskLimits:
     halt_path: str = DEFAULT_HALT_PATH
     state_path: str = DEFAULT_STATE_PATH
 
+    # Planned loss per trade (stop-derived sizing); carried here so every
+    # consumer reads the same policy. The guard itself does not use it.
+    max_planned_loss_ratio: float = 0.01
+    policy_preset: str = ""
+    policy_hash: str = ""
+
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "RiskLimits":
+        """Limits from the active security policy preset (``SECURITY_POLICY_PRESET``).
+
+        ``RISK_*`` and ``MAX_PLANNED_LOSS_RATIO`` overrides are honoured only in
+        the dev preset and refused otherwise (``PolicyError``). Live trading
+        needs an explicit non-dev preset; the live preset needs a released
+        policy hash. The halt and state paths stay environment settings.
+        """
+        from market_agent.security.policy import risk_settings
+
         source = os.environ if env is None else env
-        allowlist = frozenset(
-            _canonical_symbol(item)
-            for item in str(source.get("RISK_SYMBOL_ALLOWLIST", "") or "").split(",")
-            if item.strip()
-        )
+        policy, values = risk_settings(source)
         return cls(
-            max_leverage=_env_int(source, "RISK_MAX_LEVERAGE", cls.max_leverage),
-            max_position_notional_to_equity=_env_float(
-                source, "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY", cls.max_position_notional_to_equity
-            ),
-            max_order_notional_usd=_env_float(source, "RISK_MAX_ORDER_NOTIONAL_USD", cls.max_order_notional_usd),
-            max_position_notional_usd=_env_float(
-                source, "RISK_MAX_POSITION_NOTIONAL_USD", cls.max_position_notional_usd
-            ),
-            daily_loss_limit_ratio=_env_float(source, "RISK_DAILY_LOSS_LIMIT_RATIO", cls.daily_loss_limit_ratio),
-            max_drawdown_ratio=_env_float(source, "RISK_MAX_DRAWDOWN_RATIO", cls.max_drawdown_ratio),
-            max_risk_orders_per_minute=_env_int(
-                source, "RISK_MAX_RISK_ORDERS_PER_MINUTE", cls.max_risk_orders_per_minute
-            ),
-            symbol_allowlist=allowlist,
-            halt_path=str(source.get("TRADING_HALT_PATH", "") or DEFAULT_HALT_PATH),
+            max_leverage=int(values["max_leverage"]),
+            max_position_notional_to_equity=float(values["max_position_notional_to_equity"]),
+            max_order_notional_usd=float(values["max_order_notional_usd"]),
+            max_position_notional_usd=float(values["max_position_notional_usd"]),
+            daily_loss_limit_ratio=float(values["daily_loss_limit_ratio"]),
+            max_drawdown_ratio=float(values["max_drawdown_ratio"]),
+            max_risk_orders_per_minute=int(values["max_risk_orders_per_minute"]),
+            symbol_allowlist=frozenset(_canonical_symbol(item) for item in values["symbol_allowlist"] if str(item).strip()),
+            halt_path=halt_path_from_env(source),
             state_path=str(source.get("RISK_GUARD_STATE_PATH", "") or DEFAULT_STATE_PATH),
+            max_planned_loss_ratio=float(values["max_planned_loss_ratio"]),
+            policy_preset=policy.preset,
+            policy_hash=policy.hash,
         )
+
+
+def halt_path_from_env(env: Optional[Mapping[str, str]] = None) -> str:
+    """Halt file path without loading the policy, so halt and flatten work even when the policy refuses to load."""
+    source = os.environ if env is None else env
+    return str(source.get("TRADING_HALT_PATH", "") or DEFAULT_HALT_PATH)
 
 
 @dataclass(frozen=True)
@@ -279,7 +273,7 @@ class PreTradeGuard:
                 return GuardDecision(False, "trading_halted", f"Trading halted: {halt.get('reason', 'unspecified')}")
             canonical = _canonical_symbol(symbol)
             if self.limits.symbol_allowlist and canonical not in self.limits.symbol_allowlist:
-                return GuardDecision(False, "symbol_not_allowed", f"{canonical or '<empty>'} is not in RISK_SYMBOL_ALLOWLIST.")
+                return GuardDecision(False, "symbol_not_allowed", f"{canonical or '<empty>'} is not in the risk policy symbol allowlist.")
             try:
                 equity = float(account_equity_usd)
             except (TypeError, ValueError):

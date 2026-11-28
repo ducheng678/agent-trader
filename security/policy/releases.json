@@ -1,0 +1,32 @@
+{
+  "releases": [
+    {
+      "preset": "dev",
+      "hash": "2a5ae70c37662118380fb5414d5eb84643faf59083bf758aaaf39acbda2e58e8",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "testnet",
+      "hash": "15ada602e9682632529d53519095cc72a0e88c6eec7cc21d42dd4daa837d4681",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "shadow",
+      "hash": "2e1e8ddedc454ac6a2afc70151bcb304475e9db495c56e07e9b0bdbf50973ea9",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "live",
+      "hash": "e8341f6c9914f6127df5206b0b7ff1f5d0ce344917f2a60222330131b014d0b4",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28"
+    }
+  ]
+}

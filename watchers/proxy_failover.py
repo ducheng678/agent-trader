@@ -3,12 +3,27 @@ from __future__ import annotations
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
 import requests
 
 from .watcher_proxy_config import env_lookup, source_selector_group
+
+# Written owner-only by scripts/proxy/render_mihomo_config.py when no
+# MIHOMO_EXTERNAL_CONTROLLER_SECRET is configured (SEC-09).
+CONTROLLER_SECRET_PATH = Path(__file__).resolve().parents[1] / "runtime" / "proxy" / "mihomo" / "controller.secret"
+
+
+def mihomo_controller_secret() -> str:
+    secret = str(os.getenv("MIHOMO_EXTERNAL_CONTROLLER_SECRET", "") or "").strip()
+    if secret:
+        return secret
+    try:
+        return CONTROLLER_SECRET_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 @dataclass(frozen=True)
@@ -238,7 +253,7 @@ def build_source_proxy_failover(
     controller = str(os.getenv("MIHOMO_EXTERNAL_CONTROLLER", "") or "").strip()
     if not controller:
         return None
-    secret = str(os.getenv("MIHOMO_EXTERNAL_CONTROLLER_SECRET", "") or "").strip()
+    secret = mihomo_controller_secret()
     return MihomoProxyFailover(
         controller=controller,
         secret=secret,

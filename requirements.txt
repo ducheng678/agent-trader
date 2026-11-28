@@ -5,6 +5,7 @@
 requests==2.33.1
 python-dotenv==1.2.2
 beautifulsoup4==4.14.3
+defusedxml==0.7.1
 curl_cffi==0.15.0
 
 # Protected-source watchers

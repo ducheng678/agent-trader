@@ -1,0 +1,5 @@
+# Testnet preset: real orders against Hyperliquid testnet.
+#
+# Same limits as base; environment overrides are refused, so a testnet run
+# exercises exactly the limits a live run would use.
+extends: base

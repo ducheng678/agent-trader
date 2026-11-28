@@ -83,6 +83,14 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
     monkeypatch.delenv("TRADING_HALTED", raising=False)
     monkeypatch.setenv("RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS", "0")
     monkeypatch.setenv("HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS", "0")
+    # Legacy executor tests run with ENABLE_LIVE_TRADING=true against a mocked
+    # exchange and with the caps above switched off, which only the dev policy
+    # preset allows (SEC-13). The rule that live trading needs a non-dev preset
+    # is tested in test_sec_policy_loader.py, which switches it back on.
+    from market_agent.security import policy as security_policy
+
+    monkeypatch.delenv("SECURITY_POLICY_PRESET", raising=False)
+    monkeypatch.setattr(security_policy, "LIVE_TRADING_REQUIRES_NON_DEV_PRESET", False)
 
 
 _RUNTIME_PATH_ENV = {

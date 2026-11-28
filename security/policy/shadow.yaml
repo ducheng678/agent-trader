@@ -1,0 +1,9 @@
+# Shadow preset: production inputs, dry-run executor (go-live stages 1-2).
+#
+# The security agents run in shadow mode here: they record verdicts but do not
+# block, so false-positive rates are measured before enforcement.
+extends: base
+sentinel:
+  mode: shadow
+guardian:
+  mode: shadow

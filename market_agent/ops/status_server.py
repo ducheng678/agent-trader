@@ -73,11 +73,11 @@ def reset_heartbeats() -> None:
 
 
 def read_halt_status(env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
-    """Halt state from ``HaltSwitch(RiskLimits.from_env().halt_path)``; fails closed to halted."""
+    """Halt state from ``HaltSwitch(halt_path_from_env())``; fails closed to halted."""
     try:
-        from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+        from market_agent.execution.risk_guard import HaltSwitch, halt_path_from_env
 
-        return dict(HaltSwitch(RiskLimits.from_env(env).halt_path).status())
+        return dict(HaltSwitch(halt_path_from_env(env)).status())
     except Exception as exc:  # pragma: no cover - defensive
         return {"halted": True, "reason": f"halt state unavailable: {type(exc).__name__}", "source": "error"}
 

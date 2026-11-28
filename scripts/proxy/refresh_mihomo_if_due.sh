@@ -7,6 +7,7 @@ STAMP_PATH="$RUNTIME_DIR/provider_refresh_at"
 LOCK_PATH="$RUNTIME_DIR/provider_refresh.lock"
 ENV_PATH="$ROOT/.env"
 CONFIG_PATH="$RUNTIME_DIR/config.yaml"
+SECRET_PATH="$RUNTIME_DIR/controller.secret"
 
 env_value() {
   local key="$1"
@@ -32,6 +33,7 @@ if [[ "$provider_interval_seconds" -le 0 ]]; then
 fi
 
 mkdir -p "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR"
 exec 9>"$LOCK_PATH"
 flock -n 9 || exit 0
 
@@ -52,20 +54,27 @@ python3 "$ROOT/scripts/proxy/render_mihomo_config.py" >/dev/null
 
 controller="$(env_value MIHOMO_EXTERNAL_CONTROLLER)"
 controller="${controller:-127.0.0.1:9097}"
-secret="$(env_value MIHOMO_EXTERNAL_CONTROLLER_SECRET)"
-
-if python3 - "$controller" "$secret" "$CONFIG_PATH" <<'PY'
+# The secret is never put on a command line (visible in ps): render_mihomo_config.py
+# stores the effective secret owner-only in $SECRET_PATH and the reload reads it there.
+if python3 - "$controller" "$SECRET_PATH" "$CONFIG_PATH" <<'PY'
 import json
 import sys
 import urllib.error
 import urllib.request
 
-controller, secret, config_path = sys.argv[1:4]
+controller, secret_path, config_path = sys.argv[1:4]
+try:
+    with open(secret_path, encoding="utf-8") as handle:
+        secret = handle.read().strip()
+except OSError as exc:
+    print(f"controller secret unavailable: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not secret:
+    print("controller secret is empty", file=sys.stderr)
+    sys.exit(1)
 url = f"http://{controller.rstrip('/')}/configs?force=true"
 payload = json.dumps({"path": config_path}).encode("utf-8")
-headers = {"Content-Type": "application/json"}
-if secret:
-    headers["Authorization"] = f"Bearer {secret}"
+headers = {"Content-Type": "application/json", "Authorization": f"Bearer {secret}"}
 request = urllib.request.Request(url, data=payload, headers=headers, method="PUT")
 try:
     with urllib.request.urlopen(request, timeout=10) as response:

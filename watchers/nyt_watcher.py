@@ -7,6 +7,7 @@ from typing import Optional
 
 import requests
 
+from .safe_fetch import safe_xml_fromstring
 from .common import (
     BaseWatcher,
     Event,
@@ -61,7 +62,7 @@ class NytWatcher(BaseWatcher):
             feed_url,
             accept="application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
         )
-        root = ET.fromstring((resp.content or b"").lstrip(b"\xef\xbb\xbf\x00 \t\r\n"))
+        root = safe_xml_fromstring((resp.content or b"").lstrip(b"\xef\xbb\xbf\x00 \t\r\n"))
         entries: list[NytFeedEntry] = []
         for item in root.findall("./channel/item"):
             title = clean_text(item.findtext("title", default=""))

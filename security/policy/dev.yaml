@@ -1,0 +1,8 @@
+# Development preset: local runs and the test suite.
+#
+# The only preset that honours RISK_* and MAX_PLANNED_LOSS_RATIO environment
+# overrides (each one is logged as a warning). Live trading
+# (ENABLE_LIVE_TRADING=true) refuses to start with this preset.
+extends: base
+risk:
+  allow_env_overrides: true

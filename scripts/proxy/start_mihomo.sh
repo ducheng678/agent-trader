@@ -10,6 +10,7 @@ CONFIG_PATH="$RUNTIME_DIR/config.yaml"
 REFRESH_STAMP_PATH="$RUNTIME_DIR/provider_refresh_at"
 
 cd "$ROOT"
+umask 077
 
 if [[ ! -x "$BIN_PATH" ]]; then
   "$ROOT/scripts/proxy/download_mihomo.sh" >/dev/null

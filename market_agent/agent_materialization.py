@@ -541,7 +541,9 @@ class MaterializationMixin:
             getattr(self, "max_planned_loss_usd", None),
         )
         if max_planned_loss_ratio_raw is None and max_planned_loss_usd_fallback_raw is None:
-            max_planned_loss_ratio_raw = os.getenv("MAX_PLANNED_LOSS_RATIO", os.getenv("MAX_PLANNED_LOSS_FRACTION", "0.01"))
+            from market_agent.execution.risk_guard import RiskLimits
+
+            max_planned_loss_ratio_raw = RiskLimits.from_env().max_planned_loss_ratio
         if max_planned_loss_usd_fallback_raw is None:
             max_planned_loss_usd_fallback_raw = os.getenv(
                 "MAX_PLANNED_LOSS_USD",
