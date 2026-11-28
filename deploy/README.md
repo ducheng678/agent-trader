@@ -1,0 +1,172 @@
+# Deploying agent-trader
+
+This directory holds the two supported ways to run the stack (blueprint REL-02):
+
+| | Docker Compose (`deploy/docker/`) | systemd (`deploy/systemd/`) |
+|---|---|---|
+| Use for | Development, testnet dry runs | Production on one host |
+| Processes | `watchers`, `trader`, `backend`, `redis`, `postgres` | `agent-trader-watchers`, `agent-trader-trader`, `agent-trader-backend` (Redis and Postgres are managed separately) |
+| Restart | `restart:` policy with Docker's back-off | `Restart=on-failure` with exponential back-off (5 s to 2 min) |
+| Health | `GET /healthz` (trader on `TRADER_STATUS_PORT`, default 9310; watchers on `WATCHER_STATUS_PORT`, default 9311), backend `GET /health/live` on 8080 | Same endpoints, polled by your monitoring |
+| Signing key | Compose secret file mounted at `/run/secrets/hl_api_wallet_key` | `LoadCredential=` into the service's private credentials directory |
+
+`run_all.sh` and `kill_all.sh` are deprecated and only print a pointer here.
+
+## Rules that apply to both
+
+**One active trader per account.** The trader takes an exclusive `flock` on
+`TRADER_LOCK_DIR/trader-<network>-<account>.lock`
+(`market_agent/execution/process_guard.py`) and exits if another instance holds
+it. A second trader would place every decision twice. The lock is per host: it
+does not protect you from starting a trader for the same account on a second
+machine (see "Active host and standby" below).
+
+**The signing key is a file, never an environment variable.** `.env` is loaded
+by every watcher, and watchers parse untrusted web content. Both options force
+`HL_REQUIRE_KEY_FILE=true` and point `HL_SECRET_KEY_FILE` at a mounted file.
+The trader refuses a key file that is not a regular file, is readable by group
+or others, or is not owned by the user the trader runs as
+(`market_agent/execution/key_custody.py`). Use a Hyperliquid API wallet, not the
+account's own key.
+
+**Orders are dry runs unless `ENABLE_LIVE_TRADING=true`.** Compose pins it to
+`false` unless the shell that runs compose sets it; a value in `.env` is not
+enough.
+
+**Configuration is validated at start-up.** `market_agent/runtime_config.py`
+checks the safety-critical settings (live switch, network, account address, key
+source and file permissions, slippage, loss limits, every `RISK_*`, model names
+and timeouts, loop intervals) and fails with one error listing every problem.
+Every variable the code reads is listed, with its default, in the root
+`.env.example`; `python scripts/config/env_inventory.py --check` fails when code
+reads a variable that is not listed there.
+
+**Stopping is not flattening.** SIGTERM makes the trader stop at its next loop
+boundary: it finishes the current iteration (which can include a model call),
+runs its shutdown, and exits. A second SIGTERM forces exit. Stopping leaves open
+positions and resting stop orders on the exchange. To stop new risk, or to
+close everything, use the execution commands, which work while the trader runs:
+
+```bash
+python -m market_agent.execution halt --reason "investigating fills"   # blocks risk-increasing orders everywhere
+python -m market_agent.execution status
+python -m market_agent.execution flatten --reason "runaway agent" --yes  # halt, cancel all orders, close all positions
+python -m market_agent.execution resume                                 # a person clears the halt
+```
+
+In Compose, run them inside the trader container so they use the same halt file
+and key: `docker compose -f deploy/docker/compose.yaml exec trader python -m market_agent.execution status`.
+
+## Option 1: Docker Compose (development)
+
+```bash
+# Once: a key file. Empty is fine for dry runs; the key is only read when live.
+install -d -m 700 deploy/docker/secrets      # ignored by the repository's secrets* rule
+install -m 600 /dev/null deploy/docker/secrets/hl_api_wallet.key
+
+# Non-secret settings (watcher sources, TRADE_SYMBOL, HL_ACCOUNT_ADDRESS, models, risk limits)
+# and OPENAI_API_KEY go in the repository .env, which is git-ignored. Start from .env.example.
+
+docker compose -f deploy/docker/compose.yaml up -d --build
+docker compose -f deploy/docker/compose.yaml ps        # health column
+docker compose -f deploy/docker/compose.yaml logs -f trader
+```
+
+* One image (`deploy/docker/Dockerfile`, `python:3.11-slim`) serves every role.
+  It runs as uid 10001 with a read-only root filesystem. State is written to
+  the `runtime`, `logs` and `data` volumes (`/app/runtime`, `/app/logs`,
+  `/app/data`) and `/tmp` (tmpfs). The watchers and the trader share `data`
+  for the event file and `runtime` for the halt file, guard state and lock.
+* `.dockerignore` keeps `.env*`, key files, `runtime/`, `logs/`, `data/`,
+  `node_modules` and `.git` out of the build context, so no secret is baked into
+  the image.
+* Compose bind-mounts the secret file as is, keeping its owner and mode. The
+  trader must own it: `sudo chown 10001:10001 deploy/docker/secrets/hl_api_wallet.key`
+  (or build with `--build-arg APP_UID=$(id -u)`). Set `HL_SECRET_KEY_HOST_FILE`
+  to use a key file elsewhere.
+* Live on testnet: put a testnet API-wallet key in the file, then
+  `ENABLE_LIVE_TRADING=true HYPERLIQUID_NETWORK=testnet docker compose -f deploy/docker/compose.yaml up -d trader`.
+* The trader uses `restart: on-failure`, so a crash or `docker kill` restarts it
+  and a clean stop does not; `stop_grace_period` is 300 s. The other services use
+  `restart: unless-stopped`.
+* Ports are published on 127.0.0.1 only: 8080 (backend), 9310 (trader status),
+  9311 (watcher status). The container healthchecks call the endpoints from
+  inside the container, so they work even when a status server binds to
+  loopback only.
+* The Postgres password in `compose.yaml` is for the local container only.
+
+## Option 2: systemd (production)
+
+Layout assumed by the units (edit them if yours differs):
+
+```
+/opt/agent-trader/                 checkout, owned by root, read-only to the service
+/opt/agent-trader/.venv/           python -m venv .venv && .venv/bin/pip install -r requirements.txt
+/opt/agent-trader/{runtime,logs,data}/   owned by agent-trader, mode 0750 (the only writable paths)
+/etc/agent-trader/agent-trader.env        non-secret settings, root:agent-trader 0640
+/etc/agent-trader/backend.secrets.env     MARKET_AGENT_API_TOKEN, MARKET_AGENT_ADMIN_CAPABILITY_SECRET,
+                                          MARKET_AGENT_POSTGRES_DSN, root:root 0600
+/etc/agent-trader/credentials/hl_api_wallet.key   API-wallet key, root:root 0600
+```
+
+```bash
+sudo useradd --system --home-dir /opt/agent-trader --shell /usr/sbin/nologin agent-trader
+sudo install -d -o agent-trader -g agent-trader -m 0750 /opt/agent-trader/{runtime,logs,data}
+sudo install -m 0644 deploy/systemd/agent-trader-*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-trader-watchers agent-trader-backend
+sudo systemctl enable --now agent-trader-trader      # active host only
+journalctl -u agent-trader-trader -f
+```
+
+* `LoadCredential=` copies the key into a private credentials directory
+  (`$CREDENTIALS_DIRECTORY`, `%d` in the unit) that only this service can read,
+  and `HL_SECRET_KEY_FILE` points there. Do not set `HL_SECRET_KEY` or
+  `HL_SECRET_KEY_FILE` in `agent-trader.env`; `EnvironmentFile=` would override
+  the unit's value. The watchers and backend units unset both. The key-custody
+  check requires the file the trader opens to be a regular file owned by the
+  `agent-trader` user with no group or other permission bits; check this once on
+  your systemd version (for example with `systemd-run -p User=agent-trader
+  -p LoadCredential=...`) before relying on it, because the trader refuses to
+  sign otherwise.
+* Do not keep a `.env` in `/opt/agent-trader`: the processes still call
+  `load_dotenv()` and would read it.
+* Hardening: `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths`
+  for `runtime`, `logs` and `data` only, `PrivateTmp`, `ProtectHome`, no
+  capabilities, `UMask=0077` (`systemd-analyze security agent-trader-trader`
+  rates it 3.0, OK).
+* Restart: `Restart=on-failure`, `RestartSec=5s` rising to `RestartMaxDelaySec`
+  over `RestartSteps` (systemd 254 or later; older versions ignore those two
+  lines and restart every 5 s). After 5 failed starts in 10 minutes the trader
+  unit stops trying and needs an operator (`systemctl reset-failed`).
+* Stop: `KillSignal=SIGTERM`, `KillMode=mixed`, `TimeoutStopSec=300` for the
+  trader, then SIGKILL. 300 s covers one active model call at the default
+  180 s timeout. A call that retries can run up to `OPENAI_MAX_ATTEMPTS` x
+  the timeout; if that outlives `TimeoutStopSec` the trader is killed while
+  waiting for the model (no order is in flight then, but its shutdown hook does
+  not run). Raise `TimeoutStopSec` and `stop_grace_period` together with the
+  OpenAI timeouts.
+
+## Active host and standby
+
+The system trades one account, so it runs as **one active machine plus a warm
+standby**, not as several active replicas (blueprint section 3.5).
+
+* **Active host:** watchers, trader and backend enabled.
+* **Standby host:** same checkout, virtualenv, configuration and key, with
+  watchers and backend optionally running (they do not trade), and
+  `agent-trader-trader` installed but **disabled**.
+* **Failover is manual** until a cross-host leader lock exists (planned with
+  the shared Redis deployment, REL-02 / SAFE-07): the `flock` only stops two
+  traders on the same host.
+  1. `python -m market_agent.execution halt --reason "failover"` (from either host if
+     the halt file is shared; otherwise on the new active host before starting).
+  2. Make sure the old trader is stopped: `systemctl stop agent-trader-trader` and
+     `systemctl disable agent-trader-trader`, or power the old host off.
+  3. On the standby: `systemctl enable --now agent-trader-trader`, check
+     `/healthz` and `python -m market_agent.execution status`, then `resume`.
+* Copy `runtime/risk_guard_state.json` and `runtime/risk_session_state.json`
+  to the standby when you can; without them the daily-loss baseline restarts
+  from current equity and the risk session is rebuilt from exchange fills.
+* The stateless backend may run on both hosts behind a load balancer; only it
+  follows the multi-replica advice.

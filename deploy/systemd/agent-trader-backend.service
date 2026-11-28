@@ -1,0 +1,60 @@
+# agent-trader backend API (python -m market_agent.backend).
+# Stateless apart from its stores; it may run on both the active and the
+# standby host. Liveness: GET /health/live, readiness: GET /health/ready.
+
+[Unit]
+Description=agent-trader backend API (market_agent.backend)
+Documentation=file:///opt/agent-trader/deploy/README.md
+Wants=network-online.target
+After=network-online.target redis-server.service postgresql.service
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+# API token, admin secret and Postgres DSN (with its password): owner-only file.
+EnvironmentFile=/etc/agent-trader/backend.secrets.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MPLCONFIGDIR=/tmp/matplotlib
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+
+ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.backend
+
+Restart=on-failure
+RestartSec=3s
+RestartSteps=6
+RestartMaxDelaySec=60s
+
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+SendSIGKILL=yes
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
