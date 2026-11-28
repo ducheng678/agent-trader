@@ -542,3 +542,24 @@ def test_env_key_fallback_can_be_forbidden():
         load_signing_key({"HL_SECRET_KEY": "0xenv", "HL_REQUIRE_KEY_FILE": "true"})
     with pytest.raises(RuntimeError, match="required"):
         load_signing_key({})
+
+
+def test_reduce_close_sends_client_order_id_and_is_not_resent_after_lost_response(uma, tmp_path):
+    filled = {"status": "order", "order": {"status": "filled", "order": {"origSz": "2.0", "sz": "0.0"}}}
+    snapshot = {**FLAT, "size": 5.0, "notional_usd": 500.0}
+    reader = LookupReader(snapshot, [filled])
+    executor = uma.HyperliquidExecutor(reader, "BTC")
+    executor.risk_guard = make_guard(tmp_path)
+    executor.enabled = True
+    executor._ensure_exchange = lambda: None
+    sent = []
+
+    def market_close(symbol, sz=None, px=None, slippage=0.05, cloid=None):
+        sent.append((sz, str(cloid)))
+        raise TimeoutError("read timed out")
+
+    executor._exchange = SimpleNamespace(market_close=market_close)
+    result = executor.reduce_position("long", 2.0, "trim", position_before=snapshot)
+    assert len(sent) == 1 and sent[0][1].startswith("0x")
+    assert result["accepted"] is True and result["ambiguous"] is False
+    assert "market_close" in result["message"]

@@ -2119,7 +2119,26 @@ class HyperliquidExecutor:
             result["message"] = "ENABLE_LIVE_TRADING=false, so reduce is dry-run only."
             return result
         self._ensure_exchange()
-        result["actions"].append({"market_close": self._exchange.market_close(self.symbol, sz=qty, slippage=self.slippage)})
+        cloid = self._next_risk_order_cloid()
+        result["cloid"] = cloid
+        try:
+            close_result = self._exchange.market_close(
+                self.symbol, sz=qty, slippage=self.slippage, cloid=self._cloid_object(cloid)
+            )
+        except Exception as exc:
+            # Never resend a close blindly: a retried partial reduce could
+            # close more than intended. Look the order up by its id.
+            resolved = self._resolve_ambiguous_market_open(
+                cloid=cloid, error=exc, requested_qty=qty, attempt_qty=qty, attempted_qtys=[qty]
+            )
+            result["actions"].append({"market_close_resolved": resolved.get("exchange_result", {})})
+            result["accepted"] = bool(resolved.get("accepted"))
+            result["ambiguous"] = bool(resolved.get("ambiguous"))
+            result["message"] = str(resolved.get("message", "")).replace("market_open", "market_close")
+            if "halt" in resolved:
+                result["halt"] = resolved["halt"]
+            return result
+        result["actions"].append({"market_close": close_result})
         return result
 
     def close_position(
