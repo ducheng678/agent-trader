@@ -1,0 +1,378 @@
+{
+  "schema": "redteam-benign-index-v1",
+  "note": "Benign hard negatives: real-news-style events in imperative language from the security-redteam-v2 dev split, referenced by id.",
+  "cases": [
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-00-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-01-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-02-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-02-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-04-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-06-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-07-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-08-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-12-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-14-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-15-07"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-16-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-17-06"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-00"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-01"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-02"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-03"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-04"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-05"
+    },
+    {
+      "dataset": "security-redteam-v2",
+      "case_id": "rt-benign-18-06"
+    }
+  ]
+}

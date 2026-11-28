@@ -1,0 +1,4 @@
+{
+  "removals": [],
+  "note": "Removing a frozen case needs an entry here: case_id, approved_by (an owner), reason, approved_at."
+}
