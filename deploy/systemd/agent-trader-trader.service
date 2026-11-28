@@ -1,0 +1,76 @@
+# agent-trader trading process (unified_market_agent.py).
+# Install: see deploy/README.md. Paths assume a checkout at /opt/agent-trader
+# with a virtualenv at /opt/agent-trader/.venv and a system user agent-trader.
+#
+# Only ONE trader may be active per account and network. The trader takes an
+# flock in TRADER_LOCK_DIR (market_agent/execution/process_guard.py) and exits
+# if another instance holds it; do not enable this unit on the standby host.
+
+[Unit]
+Description=agent-trader trader (unified_market_agent.py)
+Documentation=file:///opt/agent-trader/deploy/README.md
+Wants=network-online.target agent-trader-watchers.service
+After=network-online.target agent-trader-watchers.service
+# Give up after 5 failed starts in 10 minutes; an operator must look.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+
+# Non-secret configuration only. Do not put HL_SECRET_KEY or
+# HL_SECRET_KEY_FILE in this file: EnvironmentFile= overrides Environment=.
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MPLCONFIGDIR=/tmp/matplotlib
+Environment=HL_REQUIRE_KEY_FILE=true
+# The signing key: copied by systemd into a private, non-swappable credentials
+# directory readable only by this service. %d expands to that directory.
+LoadCredential=hl_api_wallet_key:/etc/agent-trader/credentials/hl_api_wallet.key
+Environment=HL_SECRET_KEY_FILE=%d/hl_api_wallet_key
+
+ExecStart=/opt/agent-trader/.venv/bin/python -u unified_market_agent.py
+
+# Restart a crashed or killed trader with exponential backoff (5s .. 2min).
+Restart=on-failure
+RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=120s
+
+# SIGTERM asks the trader to stop at its next loop boundary, after the current
+# iteration (which can include a model call). A second SIGTERM forces exit.
+# KillMode=mixed sends SIGTERM to the main process only, then SIGKILL to the
+# whole group if it has not exited after TimeoutStopSec.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=300
+SendSIGKILL=yes
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
