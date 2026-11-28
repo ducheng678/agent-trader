@@ -80,8 +80,11 @@ class _Metric:
         self._registry = registry
         self._lock = threading.Lock()
         self._series: dict[LabelKey, Any] = {}
-        if not self.labelnames and not isinstance(self, Histogram):
-            # Unlabelled metrics export 0 from the start so rate() and absent() behave.
+        if not self.labelnames and isinstance(self, Counter):
+            # Unlabelled counters export 0 from the start so rate() behaves.
+            # Gauges stay absent until first set: a timestamp or state gauge
+            # reading 0 before anything happened is misleading (absent()
+            # alerts on it instead).
             self._series[()] = [0.0]
 
     def _key(self, labels: Optional[Mapping[str, Any]]) -> LabelKey:

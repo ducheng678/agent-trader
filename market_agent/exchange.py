@@ -21,7 +21,7 @@ from market_agent.constants import (
     MANAGEMENT_EXPOSURE_ACTION_VALUES,
 )
 from market_agent.execution.key_custody import load_signing_key
-from market_agent.ops import trader_metrics
+from market_agent.ops import structured_logging, trader_metrics
 from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
 from market_agent.models import ManagementDecision, StrategyDecision
 from market_agent.positions import normalize_spot_user_state, snapshot_has_open_position
@@ -1421,6 +1421,7 @@ class HyperliquidExecutor:
             return result
         self._ensure_exchange()
         is_buy = side == "long"
+        order_started = time.monotonic()
         open_attempt = self._market_open_with_qty_backoff(is_buy=is_buy, qty=qty)
         exchange_result = open_attempt.get("exchange_result", {})
         final_qty = float(open_attempt.get("final_qty", qty) or 0.0)
@@ -1447,7 +1448,7 @@ class HyperliquidExecutor:
                 "mid": mid,
             }
         )
-        trader_metrics.record_order("market", "accepted" if result["accepted"] else "rejected")
+        self._record_exchange_order("market", self._order_outcome(open_attempt), order_started)
         if result["accepted"]:
             result["message"] = str(open_attempt.get("message", "") or "Placed market order.")
         else:
@@ -1517,7 +1518,13 @@ class HyperliquidExecutor:
             return result
         self._ensure_exchange()
         is_buy = side == "long"
-        open_attempt = self._entry_limit_with_qty_backoff(is_buy=is_buy, qty=qty, limit_price=rounded_limit_price)
+        order_started = time.monotonic()
+        try:
+            open_attempt = self._entry_limit_with_qty_backoff(is_buy=is_buy, qty=qty, limit_price=rounded_limit_price)
+        except Exception:
+            self._record_exchange_order("entry_limit", "error", order_started)
+            raise
+        self._record_exchange_order("entry_limit", self._order_outcome(open_attempt), order_started)
         exchange_result = open_attempt.get("exchange_result", {})
         final_qty = float(open_attempt.get("final_qty", qty) or 0.0)
         result["requested_qty"] = float(open_attempt.get("requested_qty", qty) or 0.0)
@@ -1573,17 +1580,23 @@ class HyperliquidExecutor:
             return result
         self._ensure_exchange()
         actions = []
-        if oid is not None:
-            actions.append({"cancel_entry_order": self._exchange.cancel(self.symbol, int(oid))})
-        elif str(cloid or "").strip():
-            from hyperliquid.utils.types import Cloid
+        order_started = time.monotonic()
+        try:
+            if oid is not None:
+                actions.append({"cancel_entry_order": self._exchange.cancel(self.symbol, int(oid))})
+            elif str(cloid or "").strip():
+                from hyperliquid.utils.types import Cloid
 
-            cancel_result = self._exchange.bulk_cancel_by_cloid([
-                {"coin": self.symbol, "cloid": Cloid.from_str(str(cloid).strip())}
-            ])
-            actions.append({"cancel_entry_order_by_cloid": cancel_result})
+                cancel_result = self._exchange.bulk_cancel_by_cloid([
+                    {"coin": self.symbol, "cloid": Cloid.from_str(str(cloid).strip())}
+                ])
+                actions.append({"cancel_entry_order_by_cloid": cancel_result})
+        except Exception:
+            self._record_exchange_order("cancel", "error", order_started)
+            raise
         result["actions"] = actions
         result["accepted"] = not self._result_has_exchange_error(actions)
+        self._record_exchange_order("cancel", self._order_outcome(result), order_started)
         if result["accepted"]:
             result["message"] = "Cancelled pending entry order."
         elif not str(result.get("message", "") or "").strip():
@@ -1839,17 +1852,24 @@ class HyperliquidExecutor:
 
         is_buy = side == "short"
         order_type = {"trigger": {"triggerPx": rounded_trigger_price, "isMarket": True, "tpsl": str(tpsl or "sl")}}
-        exchange_result = self._exchange.order(
-            self.symbol,
-            is_buy,
-            qty,
-            rounded_trigger_price,
-            order_type,
-            reduce_only=True,
-            cloid=Cloid.from_str(cloid_raw),
-        )
+        order_kind = "take_profit" if str(tpsl or "sl") == "tp" else "stop"
+        order_started = time.monotonic()
+        try:
+            exchange_result = self._exchange.order(
+                self.symbol,
+                is_buy,
+                qty,
+                rounded_trigger_price,
+                order_type,
+                reduce_only=True,
+                cloid=Cloid.from_str(cloid_raw),
+            )
+        except Exception:
+            self._record_exchange_order(order_kind, "error", order_started)
+            raise
         result["actions"].append({"reduce_only_tpsl_order": exchange_result})
         result["accepted"] = not self._result_has_exchange_error(exchange_result)
+        self._record_exchange_order(order_kind, self._order_outcome(result), order_started)
         if result["accepted"]:
             try:
                 statuses = (((exchange_result or {}).get("response") or {}).get("data") or {}).get("statuses") or []
@@ -1912,17 +1932,23 @@ class HyperliquidExecutor:
 
         is_buy = side == "short"
         order_type = {"limit": {"tif": "Gtc"}}
-        exchange_result = self._exchange.order(
-            self.symbol,
-            is_buy,
-            qty,
-            rounded_limit_price,
-            order_type,
-            reduce_only=True,
-            cloid=Cloid.from_str(cloid_raw),
-        )
+        order_started = time.monotonic()
+        try:
+            exchange_result = self._exchange.order(
+                self.symbol,
+                is_buy,
+                qty,
+                rounded_limit_price,
+                order_type,
+                reduce_only=True,
+                cloid=Cloid.from_str(cloid_raw),
+            )
+        except Exception:
+            self._record_exchange_order("take_profit", "error", order_started)
+            raise
         result["actions"].append({"reduce_only_limit_order": exchange_result})
         result["accepted"] = not self._result_has_exchange_error(exchange_result)
+        self._record_exchange_order("take_profit", self._order_outcome(result), order_started)
         if result["accepted"]:
             try:
                 statuses = (((exchange_result or {}).get("response") or {}).get("data") or {}).get("statuses") or []
@@ -1972,13 +1998,20 @@ class HyperliquidExecutor:
                 from hyperliquid.utils.types import Cloid
 
                 cloid_cancel_requests.append({"coin": self.symbol, "cloid": Cloid.from_str(cloid_raw)})
-        if oid_cancel_requests:
-            exchange_result = self._exchange.bulk_cancel(oid_cancel_requests)
-            result["actions"].append({"cancel_reduce_only_tpsl_orders": exchange_result})
-        if cloid_cancel_requests:
-            cloid_cancel_result = self._exchange.bulk_cancel_by_cloid(cloid_cancel_requests)
-            result["actions"].append({"cancel_reduce_only_tpsl_orders_by_cloid": cloid_cancel_result})
+        order_started = time.monotonic()
+        try:
+            if oid_cancel_requests:
+                exchange_result = self._exchange.bulk_cancel(oid_cancel_requests)
+                result["actions"].append({"cancel_reduce_only_tpsl_orders": exchange_result})
+            if cloid_cancel_requests:
+                cloid_cancel_result = self._exchange.bulk_cancel_by_cloid(cloid_cancel_requests)
+                result["actions"].append({"cancel_reduce_only_tpsl_orders_by_cloid": cloid_cancel_result})
+        except Exception:
+            self._record_exchange_order("cancel", "error", order_started)
+            raise
         result["accepted"] = not self._result_has_exchange_error(result.get("actions", []))
+        if oid_cancel_requests or cloid_cancel_requests:
+            self._record_exchange_order("cancel", self._order_outcome(result), order_started)
         if not result["accepted"] and not str(result.get("message", "") or "").strip():
             result["message"] = "Exchange rejected risk order cancellation."
         return result
@@ -2062,9 +2095,15 @@ class HyperliquidExecutor:
             result["accepted"] = False
             result["updated_refs"] = []
             return result
-        exchange_result = self._exchange.bulk_modify_orders_new(modify_requests)
+        order_started = time.monotonic()
+        try:
+            exchange_result = self._exchange.bulk_modify_orders_new(modify_requests)
+        except Exception:
+            self._record_exchange_order("modify", "error", order_started)
+            raise
         result["actions"].append({"modify_reduce_only_tpsl_orders": exchange_result})
         result["accepted"] = not self._result_has_exchange_error(exchange_result)
+        self._record_exchange_order("modify", self._order_outcome(result), order_started)
         if result["accepted"]:
             try:
                 statuses = (((exchange_result or {}).get("response") or {}).get("data") or {}).get("statuses") or []
@@ -2087,7 +2126,7 @@ class HyperliquidExecutor:
         return result
 
     def _position_result(self, snapshot: dict, plan_name: Optional[str], reason: str) -> Dict[str, Any]:
-        return {
+        result: Dict[str, Any] = {
             "mode": "live" if self.enabled else "dry_run",
             "symbol": self.symbol,
             "plan_name": plan_name,
@@ -2095,6 +2134,25 @@ class HyperliquidExecutor:
             "position_before": snapshot,
             "actions": [],
         }
+        # OBS-01: orders placed while handling an event carry its trace ID.
+        trace_id = structured_logging.get_trace_id()
+        if trace_id:
+            result["trace_id"] = trace_id
+        return result
+
+    @staticmethod
+    def _order_outcome(result: Any) -> str:
+        if not isinstance(result, dict):
+            return "error"
+        if result.get("ambiguous"):
+            return "ambiguous"
+        return "accepted" if result.get("accepted") else "rejected"
+
+    @staticmethod
+    def _record_exchange_order(kind: str, outcome: str, started_monotonic: Optional[float] = None) -> None:
+        """One ``trader_orders_total`` sample per request sent to the exchange (never raises)."""
+        latency = None if started_monotonic is None else max(0.0, time.monotonic() - started_monotonic)
+        trader_metrics.record_order(kind, outcome, ack_latency_seconds=latency)
 
     def reduce_position(
         self,
@@ -2124,6 +2182,8 @@ class HyperliquidExecutor:
         self._ensure_exchange()
         cloid = self._next_risk_order_cloid()
         result["cloid"] = cloid
+        order_kind = "close" if qty >= self._round_size_to_precision(abs(current_sz)) else "reduce"
+        order_started = time.monotonic()
         try:
             close_result = self._exchange.market_close(
                 self.symbol, sz=qty, slippage=self.slippage, cloid=self._cloid_object(cloid)
@@ -2140,8 +2200,14 @@ class HyperliquidExecutor:
             result["message"] = str(resolved.get("message", "")).replace("market_open", "market_close")
             if "halt" in resolved:
                 result["halt"] = resolved["halt"]
+            self._record_exchange_order(order_kind, self._order_outcome(result), order_started)
             return result
         result["actions"].append({"market_close": close_result})
+        self._record_exchange_order(
+            order_kind,
+            "rejected" if self._result_has_exchange_error(close_result) else "accepted",
+            order_started,
+        )
         return result
 
     def close_position(
@@ -2232,7 +2298,9 @@ class HyperliquidExecutor:
                 result["message"] = "Target size rounded to 0 after precision handling; skipped."
                 return False
             is_buy = open_side == "long"
+            order_started = time.monotonic()
             open_attempt = self._market_open_with_qty_backoff(is_buy=is_buy, qty=qty)
+            self._record_exchange_order("position_target", self._order_outcome(open_attempt), order_started)
             final_qty = float(open_attempt.get("final_qty", qty) or 0.0)
             result["open_requested_qty"] = float(open_attempt.get("requested_qty", qty) or 0.0)
             result["open_qty"] = final_qty

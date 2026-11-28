@@ -1,5 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
-from market_agent.ops import trader_metrics
+import contextvars
+from market_agent.events import event_intake_key
+from market_agent.ops import structured_logging, trader_metrics
 import inspect
 import json
 from threading import Event
@@ -346,14 +348,143 @@ class ExecutionLoopMixin:
 
     def _wait_for_loop_wake(self, timeout_seconds: float) -> None:
         self._raise_if_shutdown_requested()
+        trader_metrics.record_loop_heartbeat()
         wake_event = self._passive_event_judge_wake_event()
         if wake_event.wait(max(0.0, float(timeout_seconds or 0.0))):
             wake_event.clear()
+        trader_metrics.record_loop_heartbeat()
         self._raise_if_shutdown_requested()
+
+    # -- event intake completion (review 1, finding 1) ----------------------
+    def _passive_event_judge_held_events(self) -> List[Dict[str, Any]]:
+        """Events the passive judge still owns: the running batch and the queued one."""
+        held: List[Dict[str, Any]] = []
+        request = getattr(self, "_passive_event_judge_request", None)
+        if isinstance(request, dict) and isinstance(getattr(self, "_passive_event_judge_future", None), Future):
+            if isinstance(request.get("trigger_event"), dict):
+                held.append(request["trigger_event"])
+            for item in list(request.get("event_requests") or []):
+                if isinstance(item, dict) and isinstance(item.get("trigger_event"), dict):
+                    held.append(item["trigger_event"])
+        held.extend(self._normalize_passive_event_judge_prefetch_events(getattr(self, "_passive_event_judge_queued_event", None)))
+        return held
+
+    def _mark_intake_events_done(self, events: Any, outcome: str) -> None:
+        mark_done = getattr(getattr(self, "events", None), "mark_done", None)
+        if not callable(mark_done):
+            return
+        try:
+            mark_done(events, outcome)
+        except Exception as exc:  # never let intake bookkeeping stop the loop
+            print_line(f"[warn] events_mark_done_failed outcome={outcome} error={exc!r}")
+
+    def _release_completed_intake_events(self, held: List[Any], outcome: str) -> None:
+        """Mark done every in-flight intake event the loop no longer holds anywhere."""
+        mark_done_except = getattr(getattr(self, "events", None), "mark_done_except", None)
+        if not callable(mark_done_except):
+            return
+        keep: List[Any] = []
+        for item in held:
+            if isinstance(item, list):
+                keep.extend(item)
+            elif item is not None:
+                keep.append(item)
+        keep.extend(self._passive_event_judge_held_events())
+        try:
+            mark_done_except(keep, outcome)
+        except Exception as exc:
+            print_line(f"[warn] events_mark_done_failed outcome={outcome} error={exc!r}")
+
+    def _remember_event_read_times(self, events: List[Dict[str, Any]]) -> None:
+        read_at = getattr(self, "_event_read_monotonic", None)
+        if not isinstance(read_at, dict):
+            read_at = {}
+            self._event_read_monotonic = read_at
+        now = time.monotonic()
+        for event in events or []:
+            key = event_intake_key(event)
+            if key:
+                read_at[key] = now
+        while len(read_at) > 2000:
+            read_at.pop(next(iter(read_at)))
+
+    def _pop_event_read_time(self, event: Optional[Dict[str, Any]]) -> Optional[float]:
+        read_at = getattr(self, "_event_read_monotonic", None)
+        key = event_intake_key(event)
+        if not isinstance(read_at, dict) or not key:
+            return None
+        return read_at.pop(key, None)
+
+    def _run_playbook_decision(
+        self,
+        reason: str,
+        event: Optional[Dict[str, Any]],
+        *,
+        recent_events: Optional[List[Dict[str, Any]]] = None,
+        prefetched_passive_event_judge: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """query_new_playbook under the event's trace ID, with a decision metric."""
+        kind = "passive" if reason == "passive_event_trigger" else "active"
+        read_at = self._pop_event_read_time(event) if isinstance(event, dict) else None
+        started = time.monotonic()
+        self._last_playbook_query_outcome = None
+        outcome = "failure"
+        trace_id = structured_logging.event_trace_id(event) if isinstance(event, dict) else None
+        try:
+            with structured_logging.bind_trace_id(trace_id):
+                self.query_new_playbook(
+                    reason,
+                    event,
+                    recent_events=recent_events,
+                    prefetched_passive_event_judge=prefetched_passive_event_judge,
+                )
+            outcome = str(getattr(self, "_last_playbook_query_outcome", None) or "success")
+        finally:
+            trader_metrics.record_decision(
+                outcome,
+                time.monotonic() - (read_at if read_at is not None else started),
+                kind=kind,
+            )
+
+    def _record_loop_position_mismatch(self, reason: str, rs: Any, exchange_size: float) -> None:
+        recorder = getattr(self, "_record_position_mismatch", None)
+        if callable(recorder):
+            recorder(
+                reason,
+                symbol=str(getattr(self, "symbol", "") or ""),
+                local={"side": getattr(rs, "side", None), "expected_size": getattr(rs, "expected_size", None)},
+                exchange={"size": exchange_size},
+            )
+
+    def _update_daily_loss_metric(self, snapshot: Any) -> None:
+        """trader_daily_loss_ratio from the risk guard's day-start equity (never raises)."""
+        try:
+            guard_getter = getattr(getattr(self, "executor", None), "_get_risk_guard", None)
+            if not callable(guard_getter) or not isinstance(snapshot, dict):
+                return
+            ratio = guard_getter().daily_loss_ratio(snapshot.get("account_equity_usd"))
+            if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+                trader_metrics.set_daily_loss_ratio(ratio)
+        except Exception:
+            return
 
     def _shutdown_passive_event_judge_prefetch(self) -> None:
         executor = getattr(self, "_passive_event_judge_executor", None)
         chart_executor = getattr(self, "_passive_chart_context_executor", None)
+        try:
+            pending_judge = self._passive_event_judge_held_events()
+        except Exception:
+            pending_judge = []
+        pending_keys = list(dict.fromkeys(event_intake_key(item) or "<unkeyed>" for item in pending_judge))
+        if pending_keys:
+            # Review 1, finding 1: never drop queued or running judge work silently.
+            print_line(f"[warn] passive_event_judge_work_abandoned count={len(pending_keys)} keys={pending_keys[:20]}")
+        abandon = getattr(getattr(self, "events", None), "abandon_in_flight", None)
+        if callable(abandon):
+            try:
+                abandon("shutdown")
+            except Exception as exc:
+                print_line(f"[warn] events_abandon_in_flight_failed error={exc!r}")
         self._passive_event_judge_executor = None
         self._passive_chart_context_executor = None
         self._passive_event_judge_future = None
@@ -737,7 +868,12 @@ class ExecutionLoopMixin:
         if not request:
             return False
         self._passive_event_judge_request = dict(request)
+        # Run the judge under the latest event's trace ID (contextvars do not
+        # cross into executor threads on their own).
+        with structured_logging.bind_trace_id(structured_logging.event_trace_id(events[-1])):
+            judge_context = contextvars.copy_context()
         self._passive_event_judge_future = self._passive_event_judge_prefetch_executor().submit(
+            judge_context.run,
             self._run_passive_event_judge_batch_prefetch,
             dict(request),
         )
@@ -1246,6 +1382,7 @@ class ExecutionLoopMixin:
             helper_context: Dict[str, Any] = {}
             helper_debug: Dict[str, Any] = {}
             if helper_query_invoked:
+                trader_metrics.record_loop_heartbeat()
                 helper_context, helper_debug = self.engine._build_market_news_context(
                     user_query=effective_query,
                     recent_events=event_tape,
@@ -1281,12 +1418,17 @@ class ExecutionLoopMixin:
                     "market_mainline_call_debug": helper_debug,
                 },
             )
+            trader_metrics.record_loop_heartbeat()
             self.current_playbook = None
             self.current_mode = None
             self.current_playbook_reason = reason
             self.last_playbook_query_at = time.time()
             self._schedule_next_active_query(symbol_position)
+            self._last_playbook_query_outcome = "skipped"
             return
+        # Liveness: the model call below can take timeout x attempts; beat on
+        # both sides so /healthz measures the loop, not one call (finding 4).
+        trader_metrics.record_loop_heartbeat()
         playbook, mode = self.engine.get_playbook(
             user_query=effective_query,
             event_tape=event_tape,
@@ -1298,6 +1440,7 @@ class ExecutionLoopMixin:
             has_live_position=had_open_position,
             prefetched_passive_event_judge=prefetched_passive_event_judge if reason == "passive_event_trigger" else None,
         )
+        trader_metrics.record_loop_heartbeat()
         playbook_trade_context = None
         if isinstance(self.engine.last_call_debug, dict):
             playbook_trade_context = self.engine.last_call_debug.get("trade_symbol_context")
@@ -1348,6 +1491,7 @@ class ExecutionLoopMixin:
             if engine_debug:
                 self._audit_event("llm_call_debug", engine_debug)
             self.last_playbook_query_at = time.time()
+            self._last_playbook_query_outcome = "skipped"
             return
         selected_symbol = self._normalize_selected_symbol(playbook, query_trade_symbol_context)
         if reason == "passive_event_trigger" and str(getattr(playbook, "trigger_event_relevance", "") or "").strip().lower() == "relevant":
@@ -1650,6 +1794,10 @@ class ExecutionLoopMixin:
             return False
         return True
     def step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+        update_protection = getattr(self, "_update_position_protection_metrics", None)
+        if callable(update_protection):
+            update_protection(snapshot, now)
+        self._update_daily_loss_metric(snapshot)
         if self.risk_session is None:
             return None
         if now - self.last_risk_tick_at < self.risk_poll_seconds:
@@ -1734,11 +1882,13 @@ class ExecutionLoopMixin:
             self._replace_risk_session(None)
             return None
         if expected_sign > 0 and size < 0:
+            self._record_loop_position_mismatch("risk_session_side_flipped", rs, size)
             rs.pending_fill_reconcile_since = None
             self._clear_position_basis_state(reason="risk_session_side_flipped", position_snapshot=snapshot)
             self._replace_risk_session(None)
             return None
         if expected_sign < 0 and size > 0:
+            self._record_loop_position_mismatch("risk_session_side_flipped", rs, size)
             rs.pending_fill_reconcile_since = None
             self._clear_position_basis_state(reason="risk_session_side_flipped", position_snapshot=snapshot)
             self._replace_risk_session(None)
@@ -1747,6 +1897,7 @@ class ExecutionLoopMixin:
         if rs.use_resting_exit_orders and size_changed:
             matched = self._match_risk_session_reduction(rs, size)
             if matched is None:
+                self._record_loop_position_mismatch("risk_session_unmatched_size_change", rs, size)
                 rs.pending_fill_reconcile_since = None
                 if size == 0.0:
                     self._clear_position_basis_state(reason="risk_session_unmatched_position_flat", position_snapshot=snapshot)
@@ -1786,6 +1937,7 @@ class ExecutionLoopMixin:
             return f"{leg_type}_hit"
 
         if size_changed:
+            self._record_loop_position_mismatch("risk_session_unexplained_size_change", rs, size)
             rs.pending_fill_reconcile_since = None
             if size == 0.0:
                 self._clear_position_basis_state(reason="risk_session_size_changed_flat", position_snapshot=snapshot)
@@ -2023,6 +2175,7 @@ class ExecutionLoopMixin:
         queued_fresh_after_stale_events: Optional[List[Dict[str, Any]]] = None
         while True:
             try:
+                trader_metrics.record_loop_heartbeat()
                 now = time.time()
                 now_utc = datetime.fromtimestamp(now, tz=timezone.utc)
                 passive_prefetch_started_this_loop = False
@@ -2092,6 +2245,10 @@ class ExecutionLoopMixin:
                 new_events = self.events.poll()
                 for _event in new_events or []:
                     trader_metrics.record_event_received(_event)
+                self._remember_event_read_times(list(new_events or []))
+                if new_events and not self.enable_passive_event_query:
+                    # Context only: nothing downstream will act on these.
+                    self._mark_intake_events_done(new_events, "context_only")
                 if new_events:
                     latest_event = new_events[-1]
                     print(f"[new_events] count={len(new_events)} latest={_status_event_brief(latest_event)}")
@@ -2103,25 +2260,26 @@ class ExecutionLoopMixin:
                         stale_events: List[Dict[str, Any]] = []
                         apply_relevance_filter = bool(getattr(self, "passive_event_relevance_filter", False))
                         for event in new_events:
-                            passive_allowed, passive_allow_debug = self._event_allows_passive_query(event)
-                            if not passive_allowed:
-                                ignored_events.append({"event": event, "relevance": passive_allow_debug})
-                                continue
-                            if apply_relevance_filter:
-                                relevant, relevance_debug = self._event_is_relevant_for_passive_query(event)
-                                if not relevant:
-                                    ignored_events.append({"event": event, "relevance": relevance_debug})
+                            with structured_logging.bind_trace_id(structured_logging.event_trace_id(event)):
+                                passive_allowed, passive_allow_debug = self._event_allows_passive_query(event)
+                                if not passive_allowed:
+                                    ignored_events.append({"event": event, "relevance": passive_allow_debug})
                                     continue
-                            realtime_allowed, realtime_debug = self._event_allows_passive_realtime_trigger(event)
-                            if not realtime_allowed:
-                                stale_events.append({"event": event, "realtime": realtime_debug})
-                            event_for_step1 = dict(event)
-                            event_for_step1["_passive_realtime_allowed"] = bool(realtime_allowed)
-                            event_for_step1["_passive_realtime_debug"] = dict(realtime_debug or {})
-                            if realtime_allowed:
-                                fresh_step1_events.append(event_for_step1)
-                            else:
-                                stale_step1_events.append(event_for_step1)
+                                if apply_relevance_filter:
+                                    relevant, relevance_debug = self._event_is_relevant_for_passive_query(event)
+                                    if not relevant:
+                                        ignored_events.append({"event": event, "relevance": relevance_debug})
+                                        continue
+                                realtime_allowed, realtime_debug = self._event_allows_passive_realtime_trigger(event)
+                                if not realtime_allowed:
+                                    stale_events.append({"event": event, "realtime": realtime_debug})
+                                event_for_step1 = dict(event)
+                                event_for_step1["_passive_realtime_allowed"] = bool(realtime_allowed)
+                                event_for_step1["_passive_realtime_debug"] = dict(realtime_debug or {})
+                                if realtime_allowed:
+                                    fresh_step1_events.append(event_for_step1)
+                                else:
+                                    stale_step1_events.append(event_for_step1)
                         if ignored_events:
                             ignored_preview = [
                                 {
@@ -2135,6 +2293,7 @@ class ExecutionLoopMixin:
                             print(f"[passive_events_ignored] count={len(ignored_events)} latest={ignored_titles}")
                             self._print_json_block("passive_events_ignored", ignored_preview)
                             self._audit_event("passive_events_ignored", {"count": len(ignored_events), "events": ignored_events})
+                            self._mark_intake_events_done([item.get("event") for item in ignored_events], "ignored")
                         if stale_events:
                             stale_preview = [
                                 {
@@ -2300,13 +2459,19 @@ class ExecutionLoopMixin:
                     pending_event = None
                     pending_recent_events = None
                     pending_prefetched_passive_event_judge = None
-                    self.query_new_playbook(
+                    self._run_playbook_decision(
                         reason,
                         event,
                         recent_events=event_batch,
                         prefetched_passive_event_judge=prefetched_passive_event_judge,
                     )
                     time.sleep(max(0.0, self.fast_replan_delay_seconds))
+                # Every intake event the loop no longer holds has been decided
+                # or skipped by now (finding 1).
+                self._release_completed_intake_events(
+                    [queued_passive_event, queued_fresh_after_stale_events, pending_event],
+                    "completed",
+                )
                 trader_metrics.record_loop_tick()
                 self._wait_for_loop_wake(self.loop_sleep_seconds)
             except KeyboardInterrupt:
@@ -2329,6 +2494,11 @@ class ExecutionLoopMixin:
                 pending_event = None
                 pending_recent_events = None
                 pending_prefetched_passive_event_judge = None
+                # The pending decision was dropped by the error: log and count it.
+                self._release_completed_intake_events(
+                    [queued_passive_event, queued_fresh_after_stale_events],
+                    "dropped_after_loop_error",
+                )
                 time.sleep(sleep_seconds)
     def run_once(
         self,

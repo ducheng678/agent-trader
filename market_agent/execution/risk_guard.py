@@ -235,6 +235,34 @@ class PreTradeGuard:
                 return GuardDecision(False, "max_drawdown", reason)
         return None
 
+    def daily_loss_ratio(self, equity: Any) -> Optional[float]:
+        """Read-only: today's loss as a fraction of the persisted day-start equity.
+
+        ``None`` when it cannot be known without writing state: equity unknown,
+        state unreadable, or no day-start recorded for today yet (the guard
+        records it on the first risk-increase check of the day). A gain is 0.
+        """
+        try:
+            value = float(equity)
+        except (TypeError, ValueError):
+            return None
+        if not value > 0.0:
+            return None
+        try:
+            state = self._load_state()
+        except (OSError, ValueError):
+            return None
+        day = datetime.fromtimestamp(self._clock(), tz=timezone.utc).date().isoformat()
+        if state.get("day") != day:
+            return None
+        try:
+            day_start = float(state.get("day_start_equity_usd", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if not day_start > 0.0:
+            return None
+        return max(0.0, (day_start - value) / day_start)
+
     # ---- main check -----------------------------------------------------
     def check_risk_increase(
         self,

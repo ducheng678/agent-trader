@@ -62,6 +62,10 @@ class TraderMetrics:
         self.last_tick = r.gauge(
             "trader_last_loop_tick_timestamp_seconds", "Unix time of the last completed trading-loop iteration"
         )
+        self.last_heartbeat = r.gauge(
+            "trader_last_loop_heartbeat_timestamp_seconds",
+            "Unix time the trading loop last proved it was alive (wait points and around blocking model calls)",
+        )
         # Events and decisions
         self.event_lag = r.histogram(
             "trader_event_lag_seconds", "Delay from event publication to the trader reading it", (), EVENT_LAG_BUCKETS
@@ -73,6 +77,16 @@ class TraderMetrics:
             "trader_decisions_total", "Decision workflows finished, by outcome (success, failure, skipped)", ("kind", "outcome")
         )
         self.errors = r.counter("trader_errors_total", "Unhandled errors in the trader, by component", ("component",))
+        self.events_dropped = r.counter(
+            "trader_events_dropped_total",
+            "Events read but never acted on, by reason (expired_in_flight, abandoned_on_shutdown, skipped_start_from_end, ...)",
+            ("reason",),
+        )
+        self.event_time_fallbacks = r.counter(
+            "trader_event_time_fallback_total",
+            "Events whose age was taken from seen_at because published_at was missing or unparsable",
+            ("reason",),
+        )
         # Orders and positions
         self.orders = r.counter("trader_orders_total", "Orders sent to the exchange, by kind and outcome", ("kind", "outcome"))
         self.order_ack_latency = r.histogram(
@@ -179,6 +193,30 @@ def record_loop_tick() -> None:
 
 
 @_never_raise
+def record_loop_heartbeat() -> None:
+    """Liveness beat from inside an iteration (wait points, around blocking model calls).
+
+    It feeds ``/healthz`` but not ``trader_loop_ticks_total``: a tick still
+    means a completed iteration.
+    """
+    metrics().last_heartbeat.set(time.time())
+    status_server.beat(LOOP_NAME)
+
+
+@_never_raise
+def record_events_dropped(reason: str, count: int = 1) -> None:
+    """Events read from the intake but never acted on (each one is also logged)."""
+    amount = int(count or 0)
+    if amount > 0:
+        metrics().events_dropped.inc(float(amount), {"reason": _label(reason)})
+
+
+@_never_raise
+def record_event_time_fallback(reason: str) -> None:
+    metrics().event_time_fallbacks.inc(labels={"reason": _label(reason)})
+
+
+@_never_raise
 def record_event_lag(seconds: float) -> None:
     m = metrics()
     m.event_lag.observe(max(0.0, float(seconds)))
@@ -225,7 +263,10 @@ def record_error(component: str) -> None:
 
 @_never_raise
 def record_order(kind: str, outcome: str, *, ack_latency_seconds: Optional[float] = None) -> None:
-    """``kind``: entry, stop, take_profit, close, cancel. ``outcome``: accepted, filled, rejected, error, ambiguous."""
+    """``kind``: market, entry_limit, position_target, stop, take_profit, reduce, close, cancel, modify.
+
+    ``outcome``: accepted, filled, rejected, error, ambiguous.
+    """
     m = metrics()
     m.orders.inc(labels={"kind": _label(kind), "outcome": _label(outcome)})
     if ack_latency_seconds is not None:

@@ -175,7 +175,12 @@ def build_recent_event_context(
 #   * malformed or oversized lines go to a dead-letter JSONL file with the
 #     reason and never reach the agent.
 # Delivery is at-most-once per (source, item_id): the offset and dedup keys
-# are committed when poll() returns events.
+# are committed when poll() returns events.  Every event handed out is also
+# recorded as "in flight" in the same state file until the agent calls
+# mark_done() (handed to the decision path, decided, or skipped).  After a
+# crash the leftover in-flight keys are expired on the next start -- logged
+# and counted, never reprocessed, so orders stay at-most-once -- and a clean
+# shutdown logs and counts every in-flight event it abandons.
 # ---------------------------------------------------------------------------
 
 DEFAULT_RESUME_MAX_AGE_SECONDS = 900.0
@@ -183,6 +188,7 @@ DEFAULT_MAX_LINE_BYTES = 1_048_576
 DEFAULT_MAX_TEXT_CHARS = 50_000
 DEFAULT_DEDUP_CAPACITY = 20_000
 DEFAULT_PERSISTED_DEDUP_KEYS = 5_000
+DEFAULT_MAX_IN_FLIGHT = 1_000
 EVENT_REQUIRED_FIELDS = ("source", "item_id")
 EVENT_TEXT_FIELDS = ("title", "summary")
 EVENT_OPTIONAL_STRING_FIELDS = ("title", "summary", "url", "event_id")
@@ -275,6 +281,38 @@ def _event_dedup_key(event: Dict[str, Any]) -> str:
     return f"{str(event.get('source', '')).strip()}\x1f{str(event.get('item_id', '')).strip()}"
 
 
+def event_intake_key(event: Any) -> str:
+    """The (source, item_id) key the intake uses for dedup and in-flight tracking; "" if unknown."""
+    if not isinstance(event, dict):
+        return ""
+    source = str(event.get("source", "") or "").strip()
+    item_id = str(event.get("item_id", "") or "").strip()
+    if not source or not item_id:
+        return ""
+    return f"{source}\x1f{item_id}"
+
+
+def consumer_offset_path(events_path: Path, consumer_name: str = "") -> Path:
+    """Default consumer offset path; ``consumer_name`` keys it per trader (account + network)."""
+    events_path = Path(events_path)
+    name = str(consumer_name or "").strip()
+    if name.endswith(".lock"):
+        name = name[: -len(".lock")]
+    if not name:
+        return events_path.with_name(events_path.name + ".consumer-offset.json")
+    return events_path.with_name(f"{events_path.name}.consumer-offset.{name}.json")
+
+
+def _metrics_hook(name: str, *args: Any) -> None:
+    # trader_metrics hooks never raise; import lazily and guard anyway.
+    try:
+        from market_agent.ops import trader_metrics
+
+        getattr(trader_metrics, name)(*args)
+    except Exception:
+        logger.debug("metrics hook %s failed", name, exc_info=True)
+
+
 class EventFileWatcher:
     """Tails the watcher events JSONL file with a persisted consumer offset."""
 
@@ -294,6 +332,7 @@ class EventFileWatcher:
         required_fields: Tuple[str, ...] = EVENT_REQUIRED_FIELDS,
         dedup_capacity: int = DEFAULT_DEDUP_CAPACITY,
         persisted_dedup_keys: int = DEFAULT_PERSISTED_DEDUP_KEYS,
+        consumer_name: str = "",
     ):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -302,11 +341,12 @@ class EventFileWatcher:
         self.recent_window_hours = max(0.0, float(recent_window_hours or 0.0))
         self.max_context_items = int(max_context_items or max_recent or 0)
         self.recent_events: Deque[Dict[str, Any]] = deque(maxlen=max_recent)
-        self.offset_path = Path(
-            offset_path
-            or os.getenv("EVENTS_CONSUMER_OFFSET_PATH", "")
-            or self.path.with_name(self.path.name + ".consumer-offset.json")
-        )
+        explicit_offset_path = offset_path or os.getenv("EVENTS_CONSUMER_OFFSET_PATH", "")
+        self.offset_path = Path(explicit_offset_path or consumer_offset_path(self.path, consumer_name))
+        # Before offsets were keyed per trader every consumer shared this file.
+        self._legacy_offset_path: Optional[Path] = None
+        if not explicit_offset_path and consumer_name:
+            self._legacy_offset_path = consumer_offset_path(self.path, "")
         self.dead_letter_path = Path(
             dead_letter_path
             or os.getenv("EVENTS_DEAD_LETTER_PATH", "")
@@ -329,6 +369,7 @@ class EventFileWatcher:
         self.persisted_dedup_keys = max(0, min(int(persisted_dedup_keys), self.dedup_capacity))
         self._lock = threading.RLock()
         self._processed_keys: "OrderedDict[str, None]" = OrderedDict()
+        self._in_flight: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._context_keys: Dict[str, int] = {}
         self._file_id: Optional[Tuple[int, int]] = None
         self._head_len = 0
@@ -343,7 +384,15 @@ class EventFileWatcher:
             "rotations": 0,
             "partial_line_waits": 0,
             "invalid_in_preload": 0,
+            "completed": 0,
+            "dropped": 0,
+            "expired_in_flight": 0,
+            "abandoned_on_shutdown": 0,
+            "abandoned_in_flight_overflow": 0,
+            "skipped_start_from_end": 0,
+            "skipped_start_from_end_bytes": 0,
         }
+        self.expired_in_flight_on_start: List[Dict[str, Any]] = []
         self.resume_mode = ""
         self.offset = 0
 
@@ -353,6 +402,13 @@ class EventFileWatcher:
             for key in state.get("processed_keys", []) or []:
                 if isinstance(key, str):
                     self._remember_processed(key)
+            persisted_stats = state.get("stats") if isinstance(state.get("stats"), dict) else {}
+            try:
+                # Nothing drains the dead-letter file, so its depth is cumulative.
+                self.stats["dead_lettered"] = max(0, int(persisted_stats.get("dead_lettered", 0) or 0))
+            except (TypeError, ValueError):
+                pass
+            self._expire_leftover_in_flight(state.get("in_flight"))
             if self._state_matches_file(state):
                 self.offset = int(state["offset"])
                 self.resume_mode = "resume"
@@ -369,19 +425,40 @@ class EventFileWatcher:
             self._backlog_end_offset = file_size
         elif str(start_from or "").strip().lower() == "end":
             # Never skip past a partial last line: resume at the last newline.
+            # Everything before it is skipped; _load_existing_events counts it.
             self.offset = self._last_complete_line_end(file_size)
             self.resume_mode = "start_from_end"
+            self.stats["skipped_start_from_end_bytes"] = self.offset
         else:
             self.offset = 0
             self.resume_mode = "start_from_beginning"
             self._backlog_end_offset = file_size
         self._set_file_identity()
         self._load_existing_events()
+        skipped_text = ""
+        if self.resume_mode == "start_from_end":
+            skipped_text = (
+                f" skipped_lines={self.stats['skipped_start_from_end']}"
+                f" skipped_bytes={self.stats['skipped_start_from_end_bytes']}"
+            )
         print(
             f"[events_consumer] mode={self.resume_mode} offset={self.offset} size={file_size} "
-            f"backlog_bytes={max(0, self._backlog_end_offset - self.offset)} "
+            f"backlog_bytes={max(0, self._backlog_end_offset - self.offset)}{skipped_text} "
             f"resume_max_age_seconds={self.resume_max_age_seconds:.0f} offset_path={self.offset_path}"
         )
+        if self.resume_mode == "start_from_end" and self.stats["skipped_start_from_end_bytes"]:
+            # No offset state: events written before this start (for example
+            # while the trader was down) are never acted on. Say so.
+            self._log_warning(
+                "events_consumer_start_from_end_skipped",
+                path=str(self.path),
+                skipped_lines=self.stats["skipped_start_from_end"],
+                skipped_bytes=self.stats["skipped_start_from_end_bytes"],
+                offset_path=str(self.offset_path),
+            )
+            _metrics_hook("record_events_dropped", "skipped_start_from_end", self.stats["skipped_start_from_end"])
+        _metrics_hook("set_dead_letter_depth", self.stats["dead_lettered"])
+        self._dirty = True
         self._commit()
 
     # -- logging -----------------------------------------------------------
@@ -396,7 +473,20 @@ class EventFileWatcher:
         try:
             raw = self.offset_path.read_bytes()
         except FileNotFoundError:
-            return None
+            legacy = self._legacy_offset_path
+            if legacy is None or not legacy.exists():
+                return None
+            # One-time migration from the shared (unkeyed) offset file; it is
+            # left in place for any other trader still to migrate.
+            try:
+                raw = legacy.read_bytes()
+            except OSError:
+                return None
+            self._log_warning(
+                "events_consumer_offset_migrated",
+                legacy_path=str(legacy),
+                offset_path=str(self.offset_path),
+            )
         except OSError as error:
             print(f"[error] events_consumer_offset_unreadable path={self.offset_path} error={error!r}")
             logger.error("events consumer offset %s unreadable: %r", self.offset_path, error)
@@ -478,6 +568,7 @@ class EventFileWatcher:
             "head_len": self._head_len,
             "head_sha256": self._head_sha,
             "processed_keys": keys,
+            "in_flight": list(self._in_flight.values()),
             "updated_at": current_utc_iso(),
             "stats": dict(self.stats),
         }
@@ -488,6 +579,146 @@ class EventFileWatcher:
             # Keep running on the in-memory offset, but loudly.
             print(f"[error] events_consumer_offset_write_failed path={self.offset_path} error={error!r}")
             logger.error("events consumer offset write failed: %r", error)
+
+    # -- in flight ---------------------------------------------------------
+    def _expire_leftover_in_flight(self, entries: Any) -> None:
+        """Events handed out before a crash and never completed: expire, never replay."""
+        expired: List[Dict[str, Any]] = []
+        for entry in entries or []:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("key", "") or "")
+            if not key:
+                continue
+            self._remember_processed(key)
+            expired.append(entry)
+        if not expired:
+            return
+        self.stats["expired_in_flight"] += len(expired)
+        self.expired_in_flight_on_start = expired
+        for entry in expired:
+            self._log_warning(
+                "events_in_flight_expired_on_restart",
+                source=entry.get("source"),
+                item_id=entry.get("item_id"),
+                trace_id=entry.get("trace_id"),
+                title=entry.get("title"),
+                delivered_at=entry.get("delivered_at"),
+            )
+        self._log_warning(
+            "events_in_flight_expired_on_restart_summary",
+            count=len(expired),
+            offset_path=str(self.offset_path),
+        )
+        _metrics_hook("record_events_dropped", "expired_in_flight", len(expired))
+        self._dirty = True
+
+    def _track_in_flight(self, key: str, normalized: Dict[str, Any]) -> None:
+        self._in_flight[key] = {
+            "key": key,
+            "source": normalized.get("source"),
+            "item_id": normalized.get("item_id"),
+            "trace_id": normalized.get("trace_id"),
+            "title": str(normalized.get("title", "") or "")[:120],
+            "delivered_at": current_utc_iso(),
+        }
+        while len(self._in_flight) > DEFAULT_MAX_IN_FLIGHT:
+            # A consumer that never calls mark_done() must not grow the state
+            # file without bound; the oldest entry is given up, loudly.
+            _key, entry = self._in_flight.popitem(last=False)
+            self.stats["abandoned_in_flight_overflow"] += 1
+            self._log_warning(
+                "events_in_flight_overflow",
+                source=entry.get("source"),
+                item_id=entry.get("item_id"),
+                trace_id=entry.get("trace_id"),
+                limit=DEFAULT_MAX_IN_FLIGHT,
+            )
+            _metrics_hook("record_events_dropped", "in_flight_overflow", 1)
+        self._dirty = True
+
+    @staticmethod
+    def _keys_of(items: Any) -> List[str]:
+        if items is None:
+            return []
+        if isinstance(items, (str, dict)):
+            items = [items]
+        keys: List[str] = []
+        for item in items:
+            key = item if isinstance(item, str) else event_intake_key(item)
+            if key:
+                keys.append(key)
+        return keys
+
+    def in_flight_keys(self) -> List[str]:
+        with self._lock:
+            return list(self._in_flight.keys())
+
+    def mark_done(self, events: Any, outcome: str = "completed") -> int:
+        """Mark events (dicts or intake keys) done: handed to the decision path, decided or skipped.
+
+        Returns how many were in flight. Unknown keys are ignored.
+        """
+        dropped = str(outcome or "").startswith("dropped")
+        removed: List[Dict[str, Any]] = []
+        with self._lock:
+            for key in self._keys_of(events):
+                entry = self._in_flight.pop(key, None)
+                if entry is not None:
+                    removed.append(entry)
+            if removed:
+                self.stats["dropped" if dropped else "completed"] += len(removed)
+                self._dirty = True
+                self._commit()
+        if removed and dropped:
+            # Read but never acted on (for example a loop error discarded the
+            # pending decision): log every one and count them.
+            for entry in removed:
+                self._log_warning(
+                    "events_in_flight_dropped",
+                    reason=outcome,
+                    source=entry.get("source"),
+                    item_id=entry.get("item_id"),
+                    trace_id=entry.get("trace_id"),
+                    title=entry.get("title"),
+                )
+            _metrics_hook("record_events_dropped", outcome, len(removed))
+        elif removed:
+            logger.debug("events marked done count=%s outcome=%s", len(removed), outcome)
+        return len(removed)
+
+    def mark_done_except(self, held: Any, outcome: str = "completed") -> int:
+        """Mark every in-flight event done except those the caller still ``held``s."""
+        held_keys = set(self._keys_of(held))
+        with self._lock:
+            release = [key for key in self._in_flight if key not in held_keys]
+        return self.mark_done(release, outcome) if release else 0
+
+    def abandon_in_flight(self, reason: str = "shutdown") -> List[Dict[str, Any]]:
+        """Log and count every in-flight event being abandoned (clean shutdown).
+
+        They stay in the dedup set, so a restart never reprocesses them.
+        """
+        with self._lock:
+            abandoned = list(self._in_flight.values())
+            if not abandoned:
+                return []
+            self._in_flight.clear()
+            self.stats["abandoned_on_shutdown"] += len(abandoned)
+            self._dirty = True
+            self._commit()
+        for entry in abandoned:
+            self._log_warning(
+                "events_in_flight_abandoned",
+                reason=reason,
+                source=entry.get("source"),
+                item_id=entry.get("item_id"),
+                trace_id=entry.get("trace_id"),
+                title=entry.get("title"),
+                delivered_at=entry.get("delivered_at"),
+            )
+        _metrics_hook("record_events_dropped", "abandoned_on_shutdown", len(abandoned))
+        return abandoned
 
     # -- dedup -------------------------------------------------------------
     def _remember_processed(self, key: str) -> None:
@@ -642,6 +873,8 @@ class EventFileWatcher:
                 key = _event_dedup_key(obj)
                 if position <= self.offset:
                     self._remember_processed(key)
+                    if self.resume_mode == "start_from_end":
+                        self.stats["skipped_start_from_end"] += 1
                 self._add_context(key, normalize_event_record(obj, seen_at=self.current_utc_iso()))
         if self.stats["invalid_in_preload"]:
             self._log_warning(
@@ -717,11 +950,16 @@ class EventFileWatcher:
                             continue
                     self._remember_processed(key)
                     self._add_context(key, normalized)
+                    self._track_in_flight(key, normalized)
                     new_events.append(normalized)
             if self._backlog_end_offset and self.offset >= self._backlog_end_offset:
                 self._backlog_end_offset = 0
             self.stats["delivered"] += len(new_events)
             self._commit()
+            dead_lettered = self.stats["dead_lettered"]
+        _metrics_hook("set_dead_letter_depth", dead_lettered)
+        if expired:
+            _metrics_hook("record_events_dropped", "expired_on_resume", len(expired))
         if expired:
             self._log_warning(
                 "events_expired_on_resume",

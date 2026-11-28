@@ -228,7 +228,8 @@ NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
         ({"published_at": _iso(NOW - timedelta(minutes=30)), "seen_at": _iso(NOW - timedelta(minutes=29, seconds=59))},
          False, "published_age_exceeds_threshold"),
         ({"title": "no timestamp at all"}, False, "missing_published_at_and_seen_at"),
-        ({"published_at": "yesterday-ish", "seen_at": _iso(NOW)}, False, "unparsable_published_at"),
+        # Unparsable publish time with no seen_at is still rejected (review 1, finding 2).
+        ({"published_at": "yesterday-ish"}, False, "unparsable_published_at_and_missing_seen_at"),
         ({"published_at": _iso(NOW + timedelta(minutes=10)), "seen_at": _iso(NOW)}, False, "published_at_in_future"),
         ({"published_at": _iso(NOW + timedelta(seconds=5)), "seen_at": _iso(NOW)}, True, "fresh"),
         ({"raw": {"published_at": _iso(NOW - timedelta(seconds=10))}}, True, "fresh"),
@@ -247,6 +248,26 @@ def test_staleness_gate_falls_back_to_seen_at_when_source_has_no_publish_time():
     ok, debug = gate._event_allows_passive_realtime_trigger({"seen_at": _iso(NOW - timedelta(seconds=30))})
     assert ok is True and debug["age_reference"] == "seen_at_wall_clock"
     ok, debug = gate._event_allows_passive_realtime_trigger({"seen_at": _iso(NOW - timedelta(hours=2))})
+    assert ok is False and debug["reason"] == "published_age_exceeds_threshold"
+
+
+@pytest.mark.parametrize(
+    "published_at",
+    ["October 2026", "Tuesday, November 17, 2026, 8:30 A.M. EST", "yesterday-ish"],
+)
+def test_staleness_gate_treats_unparsable_published_at_like_missing(published_at):
+    # Review 1, finding 2: ADP and Census Retail publish human-readable dates;
+    # failing closed on them meant those sources could never trigger.
+    gate = _Gate(NOW)
+    ok, debug = gate._event_allows_passive_realtime_trigger(
+        {"published_at": published_at, "seen_at": _iso(NOW - timedelta(seconds=30))}
+    )
+    assert ok is True
+    assert debug["age_reference"] == "seen_at_wall_clock"
+    assert debug["age_fallback_reason"] == "age_from_seen_at_unparsable_published_at"
+    ok, debug = gate._event_allows_passive_realtime_trigger(
+        {"published_at": published_at, "seen_at": _iso(NOW - timedelta(hours=2))}
+    )
     assert ok is False and debug["reason"] == "published_age_exceeds_threshold"
 
 

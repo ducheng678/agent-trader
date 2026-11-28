@@ -13,6 +13,7 @@ from market_agent.calibration import extract_raw_confidence_value
 from market_agent.constants import MANAGEMENT_EXPOSURE_ACTION_VALUES
 from market_agent.exchange import HyperliquidExecutor
 from market_agent.market_profiles import InstrumentMarketProfile
+from market_agent.ops import trader_metrics
 from market_agent.models import (
     SCENARIO_RUNTIME_KEY,
     Condition,
@@ -1226,6 +1227,47 @@ class RiskSessionMixin:
             rs.basis_profit_history.clear()
         self._audit_event("risk_session_basis_profit_observation_cleared", payload)
         self._persist_risk_session_state()
+
+    def _risk_session_has_resting_stop(self, symbol: str) -> bool:
+        """True when the risk session for ``symbol`` has a stop order resting on the exchange."""
+        rs = getattr(self, "risk_session", None)
+        if rs is None or not bool(getattr(rs, "use_resting_exit_orders", False)):
+            return False
+        session_symbol = canonicalize_execution_symbol(getattr(rs, "symbol", "") or getattr(self, "symbol", "") or "")
+        if session_symbol and symbol and session_symbol != symbol:
+            return False
+        for ref in list(getattr(rs, "resting_exit_orders", None) or []):
+            if not isinstance(ref, dict):
+                continue
+            if str(ref.get("tpsl", "") or "").lower() == "sl" or str(ref.get("leg_type", "") or "").lower() in {"stop", "stop_loss", "hard_stop"}:
+                return True
+        return False
+
+    def _update_position_protection_metrics(self, snapshot: Any, now: Optional[float] = None) -> None:
+        """Feed trader_position_notional_usd / trader_unprotected_position_seconds (never raises)."""
+        try:
+            if not isinstance(snapshot, dict):
+                return
+            symbol = canonicalize_execution_symbol(snapshot.get("symbol", "") or getattr(self, "symbol", "") or "")
+            if not symbol:
+                return
+            now_value = float(now if now is not None else time.time())
+            since: Dict[str, float] = getattr(self, "_unprotected_position_since", None) or {}
+            self._unprotected_position_since = since
+            if not snapshot_has_open_position(snapshot):
+                since.pop(symbol, None)
+                trader_metrics.clear_position(symbol)
+                return
+            notional = abs(float(snapshot.get("notional_usd", 0.0) or 0.0))
+            if self._risk_session_has_resting_stop(symbol):
+                since.pop(symbol, None)
+                unprotected_seconds = 0.0
+            else:
+                started = since.setdefault(symbol, now_value)
+                unprotected_seconds = max(0.0, now_value - started)
+            trader_metrics.set_position(symbol, notional, unprotected_seconds=unprotected_seconds)
+        except Exception:
+            return
 
     def _replace_risk_session(self, session: Optional[RiskSession]) -> None:
         previous = getattr(self, "risk_session", None)

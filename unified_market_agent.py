@@ -92,7 +92,7 @@ from market_agent.events import (
     parse_utc_iso,
     strip_item_id_for_llm,
 )
-from market_agent.execution.process_guard import GracefulShutdown, SingleInstanceLock
+from market_agent.execution.process_guard import GracefulShutdown, SingleInstanceLock, trader_lock_name
 from market_agent.ops import structured_logging, trader_metrics
 from market_agent.runtime_config import RuntimeConfigError, validate_live_runtime_config
 from market_agent.exchange import HyperliquidExecutor, HyperliquidRestReader
@@ -486,6 +486,11 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
             self.event_buffer_size,
             recent_window_hours=self.event_recent_window_hours,
             max_context_items=self.event_context_max_items,
+            # Two traders on one host (different account / network) must not
+            # share a consumer offset; same naming as the single-instance lock.
+            consumer_name=trader_lock_name(
+                os.getenv("HL_ACCOUNT_ADDRESS", ""), os.getenv("HYPERLIQUID_NETWORK", "mainnet")
+            ),
         )
         self.engine.event_recent_window_hours = self.event_recent_window_hours
         self.enable_audit_log = os.getenv("ENABLE_PLAYBOOK_AUDIT_LOG", "true").lower() == "true"

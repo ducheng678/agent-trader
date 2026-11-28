@@ -34,9 +34,13 @@ SERVICE_PORTS: dict[str, tuple[str, int]] = {
     "watcher": ("WATCHER_STATUS_PORT", 9311),
 }
 SERVICE_MAX_TICK_AGE: dict[str, tuple[str, float]] = {
+    # The trader default is raised at runtime above the model-call budget;
+    # see trader_model_call_budget_seconds().
     "trader": ("TRADER_MAX_LOOP_TICK_AGE_SECONDS", 120.0),
     "watcher": ("WATCHER_MAX_LOOP_TICK_AGE_SECONDS", 60.0),
 }
+# Slack on top of the model-call budget for the rest of one iteration.
+TRADER_TICK_AGE_SLACK_SECONDS = 60.0
 _DISABLED = {"off", "false", "no", "disabled", "none", "-1"}
 _PROCESS_STARTED = time.time()
 _PROCESS_STARTED_MONOTONIC = time.monotonic()
@@ -89,6 +93,39 @@ def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def trader_model_call_budget_seconds(env: Optional[Mapping[str, str]] = None) -> float:
+    """Worst-case wall time of the blocking model calls in one trader iteration.
+
+    The playbook call (``OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS``, default 180)
+    and a synchronous passive judge (``OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS``,
+    default 60), each retried ``OPENAI_MAX_ATTEMPTS`` times (default 3).
+    """
+    source = os.environ if env is None else env
+    active = _env_float(
+        source, "OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", _env_float(source, "OPENAI_REQUEST_TIMEOUT_SECONDS", 180.0)
+    )
+    passive = _env_float(
+        source, "OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", _env_float(source, "OPENAI_REQUEST_TIMEOUT_SECONDS", 60.0)
+    )
+    attempts = max(1, int(_env_float(source, "OPENAI_MAX_ATTEMPTS", 3.0)))
+    return (active + passive) * attempts
+
+
+def default_max_tick_age_seconds(service: str, env: Optional[Mapping[str, str]] = None) -> float:
+    """Stale limit for ``service``: its env override, else the built-in default.
+
+    For the trader the default is never below the model-call budget plus
+    slack, so a slow but live model call is not reported as a dead loop.
+    """
+    source = os.environ if env is None else env
+    age_env, age_default = SERVICE_MAX_TICK_AGE.get(service, (f"{service.upper()}_MAX_LOOP_TICK_AGE_SECONDS", 120.0))
+    if str(source.get(age_env, "") or "").strip():
+        return _env_float(source, age_env, age_default)
+    if service == "trader":
+        return max(age_default, trader_model_call_budget_seconds(source) + TRADER_TICK_AGE_SLACK_SECONDS)
+    return age_default
+
+
 def build_health(
     service: str,
     *,
@@ -99,16 +136,18 @@ def build_health(
 ) -> dict[str, Any]:
     """Health document for ``service``.
 
-    ``ok`` is false when the loop has not ticked within ``max_tick_age_seconds``,
-    or has never ticked once the start-up grace (the same duration) has passed.
+    ``ok`` is false when the loop has not ticked within ``max_tick_age_seconds``.
+    Before the first tick the service reports ``starting`` (ok) for a start-up
+    grace of ``<SERVICE>_STARTUP_GRACE_SECONDS`` (default: twice the stale
+    limit), then fails closed with ``loop has never ticked``.
     """
     source = os.environ if env is None else env
-    age_env, age_default = SERVICE_MAX_TICK_AGE.get(service, (f"{service.upper()}_MAX_LOOP_TICK_AGE_SECONDS", 120.0))
-    limit = float(max_tick_age_seconds) if max_tick_age_seconds else _env_float(source, age_env, age_default)
+    limit = float(max_tick_age_seconds) if max_tick_age_seconds else default_max_tick_age_seconds(service, source)
+    grace = _env_float(source, f"{service.upper()}_STARTUP_GRACE_SECONDS", 2.0 * limit)
     uptime = time.monotonic() - _PROCESS_STARTED_MONOTONIC
     age = heartbeat_age(loop_name or f"{service}_loop")
     if age is None:
-        ok = uptime <= limit
+        ok = uptime <= grace
         reason = "starting" if ok else "loop has never ticked"
     else:
         ok = age <= limit
@@ -124,6 +163,7 @@ def build_health(
         "uptime_seconds": round(uptime, 3),
         "last_loop_tick_age_seconds": None if age is None else round(age, 3),
         "max_loop_tick_age_seconds": limit,
+        "startup_grace_seconds": grace,
         "halted": bool(halt.get("halted")),
         "halt": halt,
     }
