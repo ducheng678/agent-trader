@@ -125,3 +125,52 @@ def verify_event(event: Mapping[str, Any], key: Optional[bytes], *, required: bo
     if not hmac.compare_digest(signature, compute_signature(event, key)):
         return False, "signature_mismatch"
     return True, ""
+
+
+# --------------------------------------------------------------------------
+# Verified-event registry.
+#
+# The event reader strips ``_sig`` after checking it, and then normalizes the
+# record, so the signature cannot be re-checked downstream. Instead the reader
+# records (source, item_id) of every event whose signature it verified, in
+# process memory. Event content cannot forge an entry, so corroboration can
+# trust it. Bounded to the most recent entries.
+
+import threading as _threading
+from collections import OrderedDict as _OrderedDict
+
+_VERIFIED_LIMIT = 20000
+_verified: "_OrderedDict[tuple[str, str], None]" = _OrderedDict()
+_verified_lock = _threading.Lock()
+
+
+def _event_identity(event: Mapping[str, Any]) -> Optional[tuple[str, str]]:
+    source = str(event.get("source", "") or "").strip()
+    item_id = str(event.get("item_id", "") or "").strip()
+    if not source or not item_id:
+        return None
+    return source, item_id
+
+
+def mark_verified(event: Mapping[str, Any]) -> None:
+    identity = _event_identity(event)
+    if identity is None:
+        return
+    with _verified_lock:
+        _verified[identity] = None
+        _verified.move_to_end(identity)
+        while len(_verified) > _VERIFIED_LIMIT:
+            _verified.popitem(last=False)
+
+
+def was_verified(event: Mapping[str, Any]) -> bool:
+    identity = _event_identity(event)
+    if identity is None:
+        return False
+    with _verified_lock:
+        return identity in _verified
+
+
+def clear_verified() -> None:
+    with _verified_lock:
+        _verified.clear()

@@ -848,6 +848,10 @@ class EventFileWatcher:
             self.stats["bad_signature"] = self.stats.get("bad_signature", 0) + 1
             logger.warning("events line rejected: bad_signature (%s)", signature_problem)
             return None, "bad_signature"
+        if obj.get(SIGNATURE_FIELD) is not None and self.signing_key is not None:
+            from market_agent.security.event_signing import mark_verified
+
+            mark_verified(obj)
         obj.pop(SIGNATURE_FIELD, None)
         return obj, ""
 

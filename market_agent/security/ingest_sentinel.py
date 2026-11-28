@@ -177,6 +177,12 @@ def watcher_corroborators(
             else:
                 dropped += 1
             continue
+        if event_signing.was_verified(item):
+            # The event reader verified this event's signature on the way in
+            # and stripped it; the in-process registry cannot be forged by
+            # event content.
+            kept.append(item)
+            continue
         if strict:
             dropped += 1
             continue
