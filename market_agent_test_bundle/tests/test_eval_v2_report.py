@@ -12,6 +12,14 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = ROOT / "evals" / "fixtures" / "scripted-smoke-v2"
 
 
+def _entries():
+    # Baselines are selected by dataset hash, not only by dataset id.
+    from market_agent.workflow_eval_v2_dataset import EvaluationDatasetV2
+
+    dataset = EvaluationDatasetV2.load(FIXTURE_DIR / "manifest.json")
+    return [{"dataset_id": dataset.dataset_id, "dataset_hash": dataset.dataset_hash}]
+
+
 def _argv(tmp_path, *extra):
     return ["run", "--datasets", str(FIXTURE_DIR / "manifest.json"),
             "--executor-factory", "market_agent.evaluation.factories:scripted_executor",
@@ -48,7 +56,7 @@ def test_executed_scripted_run_writes_bundle_trend_and_gate(tmp_path):
     code, summary = cli_run(_argv(tmp_path, "--runs", "1", "--baseline-dir", str(tmp_path / "baselines"),
                                   "--baseline", "none", "--write-baseline"))
     assert summary["baseline_written"]
-    assert find_baseline(tmp_path / "baselines", [{"dataset_id": "scripted-smoke-v2"}], executor_kind="scripted")
+    assert find_baseline(tmp_path / "baselines", _entries(), executor_kind="scripted")
     code, summary = cli_run(_argv(tmp_path, "--runs", "1", "--baseline-dir", str(tmp_path / "baselines")))
     assert code == 0 and summary["allowed"] is True, summary
     report = json.loads((Path(summary["bundle"]) / "report.json").read_text(encoding="utf-8"))
@@ -59,7 +67,7 @@ def test_executed_scripted_run_writes_bundle_trend_and_gate(tmp_path):
 
 
 def test_committed_fixture_baseline_is_found():
-    assert find_baseline(ROOT / "evals" / "baselines", [{"dataset_id": "scripted-smoke-v2"}], executor_kind="scripted")
+    assert find_baseline(ROOT / "evals" / "baselines", _entries(), executor_kind="scripted")
 
 
 def test_run_errors_exit_two(tmp_path):

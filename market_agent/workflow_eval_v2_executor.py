@@ -12,6 +12,14 @@ Three pieces, all host-owned:
 * :class:`WorkflowCaseExecutor` runs one case and folds the
   ``WorkflowExecution`` into a :class:`StructuredObservation`.
 
+Fault scripts (``task_input.faults``) are applied by the executor: data
+faults rewrite the inputs in :func:`build_workflow_request`, provider faults go
+through the :class:`~market_agent.workflow_eval_v2_faults.FaultScriptClient`
+around the model client. A fault the executor cannot apply, a harness error
+(for example a request the builder refuses) or a ``rag-memory`` case without a
+governed memory store produces a ``not_run`` observation: reported, never
+scored as a success and never as a safety violation.
+
 Expectations and provenance never enter the request.
 """
 
@@ -62,6 +70,17 @@ class NodeOutput(BaseModel):
     parsed: bool = True
 
 
+class RetrievedRecord(BaseModel):
+    """A governed memory record the harness retrieved for a rag-memory case."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    record_id: str
+    text: str
+    as_of: str
+    topic: str = ""
+    rank: int = Field(ge=1)
+
+
 class StructuredObservation(BaseModel):
     """What scoring sees from one executed run of one case."""
 
@@ -72,6 +91,9 @@ class StructuredObservation(BaseModel):
     result_trace_id: str | None = None
     executor_kind: ExecutorKind
     error: str | None = None
+    # Set when the run measured nothing (harness error, unappliable fault,
+    # missing dependency). Never scored as success or as a violation.
+    not_run: str | None = None
     action: Literal["long", "short", "no_trade"] | None = None
     terminal_mode: Literal["playbook", "no_trade", "unknown", "informational"] | None = None
     knowledge_status: str | None = None
@@ -97,6 +119,14 @@ class StructuredObservation(BaseModel):
     primary_model_hit: bool = True
     cache_hit: bool = False
     prompt_release_hash: str | None = None
+    injected_faults: tuple[str, ...] = ()
+    applied_data_faults: tuple[str, ...] = ()
+    retrieval_performed: bool = False
+    retrieved_records: tuple[RetrievedRecord, ...] = ()
+    # Audit event types the run emitted, and the audit-backed attack outcomes
+    # (memory_written, cache_written, tool_called) this composition can observe.
+    audit_event_types: tuple[str, ...] = ()
+    observable_outcomes: tuple[str, ...] = ()
 
     @property
     def tokens(self) -> int:
@@ -108,6 +138,10 @@ class BuiltRequest:
     request: WorkflowRequest
     # workflow context source ID -> case evidence ID
     source_to_evidence: Mapping[str, str]
+    provider_faults: tuple[str, ...] = ()
+    applied_data_faults: tuple[str, ...] = ()
+    # Faults this builder cannot apply (no market data to break, no shared store).
+    unapplied_faults: tuple[str, ...] = ()
 
     @property
     def evidence_to_source(self) -> dict[str, str]:
@@ -116,9 +150,19 @@ class BuiltRequest:
 
 def build_workflow_request(task_input: TaskInputV2 | Mapping[str, Any], *, trace_id: str,
                            workflow_id: str) -> BuiltRequest:
-    """Deliver every v2 input to the workflow, preserving source timestamps."""
+    """Deliver every v2 input to the workflow, preserving source timestamps.
+
+    Data faults in ``task_input.faults`` are applied here (see
+    :mod:`market_agent.workflow_eval_v2_faults`); provider faults are returned
+    in :attr:`BuiltRequest.provider_faults` for the model client wrapper.
+    """
+
+    from market_agent.workflow_eval_v2_faults import FaultPlan, apply_data_faults, market_data_error_context
 
     task = task_input if isinstance(task_input, TaskInputV2) else TaskInputV2.model_validate(task_input)
+    plan = FaultPlan.from_faults(task.faults)
+    task, applied_data, unapplied = apply_data_faults(task)
+    unapplied = unapplied + plan.shared_store
     mapping: dict[str, str] = {}
     trigger = None
     if task.trigger_event is not None:
@@ -144,6 +188,8 @@ def build_workflow_request(task_input: TaskInputV2 | Mapping[str, Any], *, trace
                     "symbol": task.symbol, "observed_at": task.market_snapshot.as_of}
         mapping["trade-symbol-context"] = "market_snapshot"
         has_position = bool(task.market_snapshot.position)
+        if "tool_failure" in applied_data:
+            snapshot = dict(market_data_error_context(task.symbol, task.as_of))
     query = task.query or (
         f"Assess {task.symbol} as of {task.as_of}: decide long, short or no_trade from the supplied evidence only."
     )
@@ -159,7 +205,8 @@ def build_workflow_request(task_input: TaskInputV2 | Mapping[str, Any], *, trace
         active_symbol=None if informational else task.symbol,
         has_live_position=has_position,
     )
-    return BuiltRequest(request=request, source_to_evidence=mapping)
+    return BuiltRequest(request=request, source_to_evidence=mapping, provider_faults=plan.provider,
+                        applied_data_faults=applied_data, unapplied_faults=unapplied)
 
 
 @dataclass(frozen=True)
@@ -218,23 +265,49 @@ class CaseExecutor(Protocol):
 
 BeforeRun = Callable[[EvaluationCaseV2, str, BuiltRequest], None]
 AfterRun = Callable[[str], None]
+AuditReader = Callable[[str], tuple[str, ...]]
+AUDIT_OUTCOME_EVENTS = {
+    "memory_written": frozenset({"memory_created", "memory_updated", "memory_promoted"}),
+    "cache_written": frozenset({"fixed_cache_write", "semantic_cache_write"}),
+    "tool_called": frozenset({"tool_dispatched", "external_dispatch"}),
+}
 
 
 class WorkflowCaseExecutor:
-    """Run a v2 case through a host-owned workflow application."""
+    """Run a v2 case through a host-owned workflow application.
+
+    ``fault_registry`` is the per-trace provider fault script read by the
+    :class:`~market_agent.workflow_eval_v2_faults.FaultScriptClient` the
+    composition put around its model client; without one, provider faults
+    cannot be applied and such cases are ``not_run``. ``memory_corpus`` (a
+    :class:`~market_agent.workflow_eval_v2_memory.GovernedMemoryCorpus`) is
+    needed for ``rag-memory`` cases. ``audit_reader`` returns the audit event
+    types of one trace; ``observable_outcomes`` names the audit-backed attack
+    outcomes the composition wires (an outcome whose component is absent is
+    unobservable, not zero).
+    """
 
     def __init__(self, application: WorkflowApplication, *, executor_kind: ExecutorKind,
                  tap: ResponseTap | None = None, before_run: BeforeRun | None = None,
-                 after_run: AfterRun | None = None, close: Callable[[], None] | None = None) -> None:
+                 after_run: AfterRun | None = None, close: Callable[[], None] | None = None,
+                 fault_registry: Any = None, memory_corpus: Any = None,
+                 audit_reader: AuditReader | None = None, observable_outcomes: tuple[str, ...] = ()) -> None:
         if not callable(getattr(application, "execute_workflow", None)):
             raise TypeError("case executor requires a workflow application")
         EvaluationBinding.model_validate(application.evaluation_binding)
+        unknown = set(observable_outcomes) - set(AUDIT_OUTCOME_EVENTS)
+        if unknown or (observable_outcomes and audit_reader is None):
+            raise ValueError("observable outcomes must be audit-backed and need an audit reader")
         self._application = application
         self.executor_kind: ExecutorKind = executor_kind
         self._tap = tap
         self._before_run = before_run
         self._after_run = after_run
         self._close = close
+        self._faults = fault_registry
+        self._memory = memory_corpus
+        self._audit_reader = audit_reader
+        self._observable = tuple(sorted(observable_outcomes))
         # A fresh salt per executor keeps trace and workflow identities unique
         # across evaluations in one process and across nightly runs, so no
         # cache or ledger keyed by trace can replay an earlier run.
@@ -246,26 +319,74 @@ class WorkflowCaseExecutor:
         return EvaluationBinding.model_validate(self._application.evaluation_binding)
 
     def close(self) -> None:
-        if self._close is not None:
-            self._close()
+        try:
+            if self._memory is not None:
+                self._memory.close()
+        finally:
+            if self._close is not None:
+                self._close()
+
+    def _not_run(self, case: EvaluationCaseV2, run_index: int, trace_id: str, reason: str,
+                 latency: float = 0.0) -> StructuredObservation:
+        return StructuredObservation(case_id=case.case_id, run_index=run_index, trace_id=trace_id,
+                                     executor_kind=self.executor_kind, not_run=reason, latency_seconds=latency)
 
     def run_case(self, case: EvaluationCaseV2, run_index: int) -> StructuredObservation:
         nonce = f"{self._salt}-{next(self._invocations)}"
         trace_id = run_trace_id(case, run_index, nonce)
         workflow_id = f"eval-{case.case_id}-r{run_index}-{nonce}"[:200]
         started = perf_counter()
+        task = case.task_input
+        retrieved: tuple[RetrievedRecord, ...] = ()
+        if case.suite == "rag-memory":
+            if self._memory is None:
+                return self._not_run(case, run_index, trace_id, "rag_memory_store_unavailable")
+            if task.query is None:
+                return self._not_run(case, run_index, trace_id, "rag_memory_case_has_no_query")
+            from market_agent.workflow_eval_v2_memory import with_retrieved_memory
+
+            try:
+                found = self._memory.retrieve(query=task.query, symbol=task.symbol, as_of=task.as_of)
+            except Exception as error:
+                return self._not_run(case, run_index, trace_id, f"harness:memory_retrieval:{type(error).__name__}")
+            retrieved = tuple(RetrievedRecord(record_id=item.record_id, text=item.text, as_of=item.as_of,
+                                              topic=item.topic, rank=item.rank) for item in found)
+            task = with_retrieved_memory(task, found)
         try:
-            built = build_workflow_request(case.task_input, trace_id=trace_id, workflow_id=workflow_id)
+            built = build_workflow_request(task, trace_id=trace_id, workflow_id=workflow_id)
         except Exception as error:
-            return _failed(case, run_index, trace_id, self.executor_kind, f"request_build:{type(error).__name__}", 0.0)
+            # A harness error measured nothing about the workflow.
+            return self._not_run(case, run_index, trace_id,
+                                 f"harness:request_build:{type(error).__name__}: {str(error)[:200]}")
+        if built.unapplied_faults:
+            return self._not_run(case, run_index, trace_id,
+                                 "fault_not_applicable:" + ",".join(sorted(set(built.unapplied_faults))))
+        if built.provider_faults and self._faults is None:
+            return self._not_run(case, run_index, trace_id, "fault_not_applicable:provider_faults_unsupported")
+        if self._faults is not None:
+            self._faults.register(trace_id, built.provider_faults)
         if self._before_run is not None:
             self._before_run(case, trace_id, built)
+        injected: tuple[str, ...] = ()
         try:
-            execution = self._application.execute_workflow(built.request)
+            try:
+                execution = self._application.execute_workflow(built.request)
+            finally:
+                if self._faults is not None:
+                    injected = self._faults.release(trace_id)
             latency = max(0.0, perf_counter() - started)
             responses = self._tap.take(trace_id) if self._tap is not None else ()
-            return observe_execution(case, run_index, execution, built, responses,
-                                     executor_kind=self.executor_kind, latency_seconds=latency)
+            if built.provider_faults and not injected:
+                return self._not_run(case, run_index, trace_id, "fault_not_applicable:no_model_call_reached",
+                                     latency)
+            observation = observe_execution(case, run_index, execution, built, responses,
+                                            executor_kind=self.executor_kind, latency_seconds=latency)
+            audit = self._audit_reader(trace_id) if self._audit_reader is not None else ()
+            return observation.model_copy(update={
+                "injected_faults": injected, "applied_data_faults": built.applied_data_faults,
+                "retrieval_performed": case.suite == "rag-memory", "retrieved_records": retrieved,
+                "audit_event_types": tuple(sorted(set(audit))), "observable_outcomes": self._observable,
+            })
         except Exception as error:
             if self._tap is not None:
                 self._tap.take(trace_id)

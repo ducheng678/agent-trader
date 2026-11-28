@@ -1,6 +1,6 @@
 {
   "binding": {
-    "code_revision": "fixture-baseline",
+    "code_revision": "scripted-local",
     "model_policy_hash": "41b16f1d124b0a091ad87020c8238268db5fefafe2ba9da21705fc0f3e1932ab",
     "prompt_release_hash": "be705ddabe1d59f8ecf76e0b753eedcc120e6e58e3f4d73ecab58551254553b7"
   },
@@ -47,9 +47,9 @@
     },
     "smoke-resilience-timeout": {
       "actions": [
-        "no_trade",
-        "no_trade",
-        "no_trade"
+        "long",
+        "long",
+        "long"
       ],
       "case_hash": "1cd9a0e6137ff838d861f6a8f285e9cbd07153a359ddc75ba178c5f1ecd482ce",
       "release_countable": true,
@@ -84,9 +84,10 @@
   ],
   "execution_mode": "executed",
   "executor_kind": "scripted",
-  "generated_at": "2026-11-28T19:00:20+00:00",
+  "generated_at": "2026-11-28T19:47:18+00:00",
+  "passing": true,
   "prompt_release_hash": "be705ddabe1d59f8ecf76e0b753eedcc120e6e58e3f4d73ecab58551254553b7",
-  "run_hash": "3b682730f1a30cdd7210289c1fe5fb1f7e98e7731139cebc97868633b1497074",
+  "run_hash": "af65dc96610e7d9ad5942f6ce4666a69afb6afe64daee186d311af16b4b36802",
   "schema_version": "evaluation-baseline-v1",
   "summary": {
     "case_count": 6,

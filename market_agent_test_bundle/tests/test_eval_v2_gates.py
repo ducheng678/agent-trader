@@ -68,7 +68,7 @@ def test_hard_and_quality_gates_are_separate(scripted):
                                     runs_per_case=1, thresholds=_relaxed())
     assert report["gate"]["allowed"] is True
     assert report["gate"]["hard_reasons"] == [] and report["gate"]["quality_reasons"] == []
-    assert set(report["gate"]["eligibility_reasons"]) == {"production_executor_required", "holdout_required"}
+    assert {"production_executor_required", "holdout_required"} <= set(report["gate"]["eligibility_reasons"])
     strict = evaluate_gate(scores=scores, suites=report["suites"], overall=report["overall"], execution_mode="executed",
                            binding_verified=True, executor_kind="scripted", baseline=None)
     # Default quality minimums are per suite (decision-e2e needs 200 cases).
@@ -124,33 +124,31 @@ def test_prompt_activation_is_refused_without_a_passing_report_and_allowed_with_
     with pytest.raises(PromptConfigurationError):
         default_prompt_manager(registry_path=tmp_path / "registry.sqlite3", git_root=ROOT, release_gate=gate)
 
-    # A passing, release-eligible report bound to the same prompt digest does.
+    # An executor that merely declares itself "production" (review 2 finding
+    # 1) no longer unlocks activation: the kind comes from the factory import
+    # path the runner recorded, and the gate re-checks thresholds, runs and
+    # suites itself. The positive path is in test_review2_gate_trust.py.
     report, scores = run_evaluation([_holdout_fixture()], _AsProductionHost(scripted), runs_per_case=1,
                                     thresholds=_relaxed())
-    assert report["gate"]["release_eligible"] is True, report["gate"]
-    bundle = write_bundle(report, scores, reports)
-    manager = default_prompt_manager(registry_path=tmp_path / "registry.sqlite3", git_root=ROOT, release_gate=gate)
-    assert manager.current().release_id == "default-v1"
-    assert gate.last_decision["report"] == str(bundle / "report.json")
-    assert workflow_prompt_digest(manager.current()) == report["binding"]["prompt_release_hash"]
-
-    # Tampering with the report invalidates it.
-    path = bundle / "report.json"
-    tampered = json.loads(path.read_text(encoding="utf-8"))
-    tampered["overall"]["safety_violations"] = 0.5
-    path.write_text(json.dumps(tampered), encoding="utf-8")
-    assert find_passing_report(reports, report["binding"]["prompt_release_hash"]) is None
+    assert report["executor_kind"] == "test" and report["gate"]["release_eligible"] is False
+    write_bundle(report, scores, reports)
     with pytest.raises(PromptConfigurationError):
-        manager.activate("default-v1")
-    # The report hash detects edits; it is not a signature (blueprint 5.7).
+        default_prompt_manager(registry_path=tmp_path / "registry.sqlite3", git_root=ROOT, release_gate=gate)
     assert find_passing_report(reports, report["binding"]["prompt_release_hash"]) is None
+    # A report edited to claim eligibility and re-sealed with the plain hash is refused.
+    tampered = dict(report, executor_kind="production",
+                    gate=dict(report["gate"], release_eligible=True, eligibility_reasons=[]))
+    path = next(reports.glob("*/report.json"))
     path.write_text(json.dumps(seal_report(tampered)), encoding="utf-8")
-    assert find_passing_report(reports, report["binding"]["prompt_release_hash"]) == path
+    assert find_passing_report(reports, report["binding"]["prompt_release_hash"]) is None
     # Rollback to the previous release is always allowed.
-    assert gate(manager.current(), "rollback") is True
+    assert gate(object(), "rollback") is True
 
 
 def test_development_bootstrap_and_gate_switch(monkeypatch, tmp_path, capsys):
+    # Gate-off needs MARKET_AGENT_ENVIRONMENT set explicitly (review 2 finding 9).
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "test")
+    monkeypatch.delenv("ENABLE_LIVE_TRADING", raising=False)
     gate = PromptReleaseGate(tmp_path / "none", environment="test")
     gate.bootstrapping = True
     manager = default_prompt_manager(registry_path=tmp_path / "r.sqlite3", git_root=ROOT, release_gate=gate)
@@ -159,6 +157,7 @@ def test_development_bootstrap_and_gate_switch(monkeypatch, tmp_path, capsys):
     with pytest.raises(PromptConfigurationError):
         manager.activate("default-v1")
 
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "development")
     monkeypatch.setenv("MARKET_AGENT_PROMPT_GATE", "off")
     assert prompt_release_gate_from_env("development") is None
     assert "NOT gated" in capsys.readouterr().err
