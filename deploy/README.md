@@ -54,6 +54,43 @@ for the trader, watchers and backend (`market_agent/ops/structured_logging.py`):
 one object per line with `ts`, `level`, `service`, `trace_id` and `message`,
 secrets redacted.
 
+**Strict mode.** Every production-only control asks one function,
+`market_agent/security/environment.py:is_strict()`. A process is strict when
+`MARKET_AGENT_ENVIRONMENT` names a production-like environment, is unset or
+unknown, or `ENABLE_LIVE_TRADING=true`. Only an explicit `development`/`dev`/
+`local`/`test`/`testing` with live trading off is relaxed. The systemd units
+set `MARKET_AGENT_ENVIRONMENT=production` for every service; Compose sets it
+for every service (default `development`). In strict mode:
+
+| Setting | Required | What it does |
+| --- | --- | --- |
+| `SECURITY_POLICY_PRESET` | `live` for real money (`testnet` only on `HYPERLIQUID_NETWORK=testnet`) | Policy preset in `security/policy/`. Strict processes load only a hash listed in `releases.json`, for every preset. Live trading refuses `dev` and `shadow` (shadow journals intents, it never executes); `testnet` refuses `HYPERLIQUID_NETWORK=mainnet`. A refused policy blocks risk increases only: cancels, reduces, closes, `flatten` and `halt` still work. |
+| `ORDER_JOURNAL_PATH` | yes (default `runtime/journal/orders.jsonl`) | Hash-chained order journal; cannot be turned off. |
+| `ORDER_JOURNAL_KEY_FILE` | yes | Owner-only file, >= 32 bytes, HMAC key for the journal. Without it every risk-increasing order is refused (exits continue); `journal verify` requires signed entries. |
+| `EVENTS_SIGNING_KEY_FILE` | yes (watchers and trader) | HMAC key for the event bus; signatures are required (`EVENTS_REQUIRE_SIGNATURE` defaults to true). Unsigned events are dead-lettered. |
+| `MARKET_AGENT_API_TOKENS_FILE` | yes (backend) | Per-principal scoped tokens; the single `MARKET_AGENT_API_TOKEN` is refused. Mutating admin calls need `X-Admin-Capability` and `X-Admin-Nonce`. |
+| `SECURITY_MEMORY_QUARANTINE_PATH` | recommended | Where quarantined memory writes go (default under `runtime/security/`). |
+| `SECURITY_DRILL_KEY_FILE` (or `SECURITY_DRILL_SIGNING_KEY`), `SECURITY_DRILL_REGISTRY_PATH`, `SECURITY_DRILL_GATEWAY_LOG` | for production drills | Drill key (>= 32 bytes), the registry of active drill traces the executor refuses, and the gateway rejection log. |
+| `SECURITY_INCIDENT_DB` | yes (maintenance timers) | SQLite incident database of the incident pipeline. |
+| `LOG_FORMAT` | optional | Defaults to `json` in strict mode. |
+
+`SECURITY_GUARDIAN_MODE` and `SECURITY_SOURCE_TRUST_PATH` are honoured only in
+relaxed mode; strict processes take the guardian mode and the source-trust
+tiers (`security/policy/source-trust.yaml`, hashed into the policy) from the
+policy. A risk-increasing order must carry the trace id of the event (or
+decision) that caused it: plans remember their originating trace, and strict
+processes refuse an untraced risk increase (journal entry
+`untraced_order_refused`, metric `risk_rejections_total{code="untraced_order"}`).
+A playbook triggered by a drill stays bound to the drill trace when it executes
+later, so the gateway refuses it.
+
+Policy changes: CODEOWNERS requires review of `security/**`,
+`market_agent/security/**`, `market_agent/execution/**` and `.github/**`.
+`python scripts/security/policy_diff.py release --preset P --author A --reason R
+--direction tighter|looser|neutral [--second-approver B]` records a release;
+the CI diff fails when a changed preset has no release, or a loosening's entry
+lacks `direction: looser` and a `second_approver` other than the author.
+
 **Orders are dry runs unless `ENABLE_LIVE_TRADING=true`.** Compose pins it to
 `false` unless the shell that runs compose sets it; a value in `.env` is not
 enough.

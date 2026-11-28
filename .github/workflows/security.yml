@@ -141,8 +141,9 @@ jobs:
       - run: python -m pip install pyyaml==6.0.4 python-dotenv==1.2.2
       - name: Every preset validates and releases.json is well formed
         run: python scripts/security/policy_diff.py validate
-      # Lists every loosening explicitly (a second approver is required) and
-      # fails when the live preset changed without a release entry.
+      # Lists every loosening explicitly and fails when a changed preset has no
+      # release entry, or a loosening's entry lacks direction: looser and a
+      # second_approver other than the author.
       - name: Policy diff against the base branch
         if: github.event_name == 'pull_request'
         env:

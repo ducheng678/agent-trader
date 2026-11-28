@@ -40,11 +40,11 @@ from market_agent.backend.api_security import (
     RedisNonceStore,
     RedisRateLimiter,
     SecurityAuditLog,
-    STRICT_ENVIRONMENTS,
     TokenBucketLimiter,
     TokenRegistry,
     TokenRegistryError,
     is_development,
+    strict_environment,
 )
 from market_agent.backend.container import BackendContainer
 from market_agent.backend.database import JobRecord
@@ -203,10 +203,11 @@ def _build_security(container: BackendContainer) -> ApiSecurity:
         registry = TokenRegistry.from_file(tokens_file) if tokens_file else TokenRegistry()
     except TokenRegistryError as error:
         raise ConfigurationError(str(error)) from None
-    if environment in STRICT_ENVIRONMENTS and not len(registry):
+    if strict_environment(environment) and not len(registry):
         raise ConfigurationError(
-            "MARKET_AGENT_API_TOKENS_FILE with per-principal scoped tokens is required in staging and production; "
-            "the single MARKET_AGENT_API_TOKEN is accepted only in development"
+            "MARKET_AGENT_API_TOKENS_FILE with per-principal scoped tokens is required in strict mode "
+            "(production-like or unset MARKET_AGENT_ENVIRONMENT, or live trading); "
+            "the single MARKET_AGENT_API_TOKEN is accepted only in an explicit development or test environment"
         )
     principal_rate = float(getattr(settings, "api_rate_limit_per_minute", 120.0))
     ip_rate = float(getattr(settings, "api_ip_rate_limit_per_minute", 240.0))
@@ -226,7 +227,7 @@ def _build_security(container: BackendContainer) -> ApiSecurity:
         except Exception:  # keep the in-process limiters
             _logger.error("redis-backed rate limits unavailable; using in-process limits")
     audit_path = str(getattr(settings, "security_audit_log_path", "") or "").strip()
-    if not audit_path and environment in STRICT_ENVIRONMENTS:
+    if not audit_path and strict_environment(environment):
         audit_path = DEFAULT_SECURITY_AUDIT_LOG_PATH
     return ApiSecurity(
         environment=environment,
@@ -389,7 +390,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         """
 
         trace_id = get_request_trace(request).trace_id
-        if resolved_container.settings.environment not in {"production", "prod", "staging"}:
+        if not strict_environment(resolved_container.settings.environment):
             security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id)
             return
         verifier = getattr(resolved_container, "admin_capability_verifier", None)

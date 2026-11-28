@@ -16,8 +16,9 @@ credentials-directory case) holding at least 32 characters of secret. The
 same file is given to the watchers (to sign) and the trader (to verify).
 
 Rollout: ``EVENTS_REQUIRE_SIGNATURE`` (``true``/``false``). When unset it is
-true when ``MARKET_AGENT_ENVIRONMENT`` is ``staging`` or ``production`` and
-false otherwise. When signatures are required, a missing key is a start-up
+true in strict mode (:func:`market_agent.security.environment.is_strict`:
+production-like or unset environment, or live trading on) and false only in
+an explicit dev/test environment. When signatures are required, a missing key is a start-up
 error for both writer and reader, and unsigned or badly signed lines are
 dead-lettered with reason ``bad_signature``. When not required, lines with a
 signature are still verified if a key is configured; unsigned lines pass.
@@ -34,11 +35,11 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from market_agent.execution.key_custody import key_file_permission_problems
+from market_agent.security.environment import is_strict
 
 SIGNATURE_FIELD = "_sig"
 SIGNATURE_VERSION = "v1"
 MIN_KEY_LENGTH = 32
-SIGNED_ENVIRONMENTS = frozenset({"staging", "production", "prod"})
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
@@ -56,8 +57,7 @@ def require_signature(env: Optional[Mapping[str, str]] = None) -> bool:
         return False
     if raw:
         raise EventSigningError(f"EVENTS_REQUIRE_SIGNATURE must be true or false, got {raw!r}")
-    environment = str(source.get("MARKET_AGENT_ENVIRONMENT", "") or "development").strip().lower()
-    return environment in SIGNED_ENVIRONMENTS
+    return is_strict(source)
 
 
 def load_signing_key(env: Optional[Mapping[str, str]] = None) -> Optional[bytes]:

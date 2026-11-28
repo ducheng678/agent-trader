@@ -2350,6 +2350,13 @@ class MaterializationMixin:
                 },
             )
             return False
+        if restore_source == "persisted_state":
+            # Keep the originating trace across a restart; an exchange rebuild has none,
+            # so strict mode refuses its risk increases (its exits never need a trace).
+            from market_agent.agent_risk_session import ORIGIN_TRACE_ATTR, stamp_origin_trace
+
+            persisted = self._load_risk_session_state_payload() if hasattr(self, "_load_risk_session_state_payload") else None
+            stamp_origin_trace(restored_session, str((persisted or {}).get(ORIGIN_TRACE_ATTR, "") or ""))
         self.risk_session = restored_session
         if hasattr(self, "_ensure_cross_asset_soft_stop_poller"):
             self._ensure_cross_asset_soft_stop_poller()

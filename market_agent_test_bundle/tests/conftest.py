@@ -75,7 +75,15 @@ _LEGACY_RISK_GUARD_ENV = {
 
 
 @pytest.fixture(autouse=True)
-def _isolated_risk_guard(tmp_path, monkeypatch):
+def _isolated_risk_guard(tmp_path, tmp_path_factory, monkeypatch):
+    # An unset environment is strict (market_agent.security.environment); the
+    # suite runs relaxed unless a test sets production or live trading itself.
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "test")
+    # Strict processes (ENABLE_LIVE_TRADING=true tests) need a signed journal.
+    key_file = tmp_path_factory.mktemp("journal-key") / "order_journal.key"
+    key_file.write_text("k" * 48, encoding="utf-8")
+    key_file.chmod(0o600)
+    monkeypatch.setenv("ORDER_JOURNAL_KEY_FILE", str(key_file))
     for name, value in _LEGACY_RISK_GUARD_ENV.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("TRADING_HALT_PATH", str(tmp_path / "trading_halt.json"))
@@ -91,6 +99,29 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
 
     monkeypatch.delenv("SECURITY_POLICY_PRESET", raising=False)
     monkeypatch.setattr(security_policy, "LIVE_TRADING_REQUIRES_NON_DEV_PRESET", False)
+
+
+@pytest.fixture(autouse=True)
+def _bound_test_trace():
+    # Strict processes refuse a risk increase with no trace bound (SEC-18). The
+    # legacy executor tests call the executor directly, outside any event, so
+    # each test runs under its own trace; test_review3_exec_trace.py covers the
+    # untraced refusal by clearing it.
+    from market_agent.ops import structured_logging
+
+    token = structured_logging.set_trace_id("pytest-" + structured_logging.new_trace_id())
+    yield
+    structured_logging.reset_trace_id(token)
+
+
+@pytest.fixture
+def no_bound_trace(_bound_test_trace):
+    """For tests about the unbound state: clears the suite's default trace."""
+    from market_agent.ops import structured_logging
+
+    token = structured_logging.set_trace_id("")
+    yield
+    structured_logging.reset_trace_id(token)
 
 
 _RUNTIME_PATH_ENV = {

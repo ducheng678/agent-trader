@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 
 from market_agent.ops.structured_logging import redact
+from market_agent.security.environment import is_strict
 from market_agent.workflow_capabilities import InMemoryNonceStore, NonceStore
 
 SCOPES = frozenset({
@@ -60,13 +61,25 @@ SCOPES = frozenset({
     "traces:read",
 })
 ALL_SCOPES = "*"
-DEVELOPMENT_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
-STRICT_ENVIRONMENTS = frozenset({"production", "prod", "staging", "live"})
 SERVICE_REPLAY_WINDOW_SECONDS = 300.0
 
 
+def strict_environment(environment: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether the backend runs strict (``is_strict``) for its configured ``environment``.
+
+    The settings default (``development`` while ``MARKET_AGENT_ENVIRONMENT``
+    is unset) is not an explicit choice, so it counts as unset: strict.
+    """
+    source = os.environ if env is None else env
+    name = str(environment or "").strip().lower()
+    if name == "development" and not str(source.get("MARKET_AGENT_ENVIRONMENT", "") or "").strip():
+        name = ""
+    return is_strict({"MARKET_AGENT_ENVIRONMENT": name, "ENABLE_LIVE_TRADING": str(source.get("ENABLE_LIVE_TRADING", "") or "")})
+
+
 def is_development(environment: str) -> bool:
-    return str(environment or "").strip().lower() in DEVELOPMENT_ENVIRONMENTS
+    """Relaxed backend: an explicit dev/test environment with live trading off."""
+    return not strict_environment(environment)
 
 
 def hash_token(token: str) -> str:

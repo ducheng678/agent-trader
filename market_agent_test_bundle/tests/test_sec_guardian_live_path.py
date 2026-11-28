@@ -55,9 +55,11 @@ def test_enforce_mode_blocks_a_vetoed_entry_and_counts_the_verdict(uma, monkeypa
                                            stop_loss_price=101000.0)
     result = agent.execute_management_decision(decision, "reverse_now", sm.make_management_plan(
         uma, stop_price=101000.0, stop_type="price_ge"))
-    assert result["accepted"] is False and result["local_blocked"] is True
+    # A vetoed reverse still closes the open long; only the new short is skipped.
+    assert result["reverse_entry_vetoed"] is True
     assert result["security_guardian"]["blocked"] is True
-    assert executor.management_executions == []
+    assert result["requested_decision"]["action"] == "reverse_to_short"
+    assert executor.management_executions == [("reverse_now", "close")]
     assert _verdicts(audits)[0]["blocked"] is True
     assert counted == [("action", "veto")]
 

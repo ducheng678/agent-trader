@@ -105,7 +105,7 @@ def test_non_dev_presets_refuse_env_overrides(clean_env, preset, name):
         PreTradeGuard.from_env(env)
 
 
-@pytest.mark.parametrize("preset", ["testnet", "shadow", "live"])
+@pytest.mark.parametrize("preset", ["testnet", "live"])  # shadow never executes: see test_review3_exec_policy
 def test_non_dev_presets_load_without_overrides(clean_env, preset):
     limits = RiskLimits.from_env({**clean_env, "SECURITY_POLICY_PRESET": preset, "ENABLE_LIVE_TRADING": "true"})
     assert limits.policy_preset == preset
@@ -239,7 +239,8 @@ def test_policy_diff_release_and_validate_cli(policy_copy, capsys):
     _edit(policy_copy / "base.yaml", lambda data: data["risk"].update(max_leverage=3))
     with pytest.raises(PolicyError):
         policy_mod.load_policy("live", policy_dir=policy_copy)
-    assert diff.main(["--policy-dir", str(policy_copy), "release", "--preset", "live", "--author", "a", "--reason", "tighten"]) == 0
+    assert diff.main(["--policy-dir", str(policy_copy), "release", "--preset", "live", "--author", "a", "--reason", "tighten",
+                      "--direction", "tighter"]) == 0
     assert policy_mod.load_policy("live", policy_dir=policy_copy).released
     releases = json.loads((policy_copy / "releases.json").read_text())["releases"]
     assert releases[-1]["author"] == "a" and releases[-1]["reason"] == "tighten"

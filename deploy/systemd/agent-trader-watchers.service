@@ -16,6 +16,9 @@ Group=agent-trader
 WorkingDirectory=/opt/agent-trader
 EnvironmentFile=/etc/agent-trader/agent-trader.env
 Environment=PYTHONUNBUFFERED=1
+# Strict mode for every production-only control (market_agent/security/environment.py).
+# Set here, not in the EnvironmentFile, so no service can run without it.
+Environment=MARKET_AGENT_ENVIRONMENT=production
 # JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
 Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib

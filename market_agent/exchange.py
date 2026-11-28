@@ -28,7 +28,14 @@ from market_agent.constants import (
 from market_agent.execution import order_journal
 from market_agent.execution.key_custody import load_signing_key
 from market_agent.ops import structured_logging, trader_metrics
-from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
+from market_agent.execution.risk_guard import (
+    HaltSwitch,
+    PreTradeGuard,
+    halt_path_from_env,
+    require_explicit_network,
+    verify_signer_is_not_account,
+)
+from market_agent.security.environment import is_strict
 from market_agent.models import ManagementDecision, StrategyDecision
 from market_agent.security import drills
 from market_agent.security.verdicts import SecurityVerdict
@@ -1171,14 +1178,43 @@ class HyperliquidExecutor:
         self._exchange = None
         self._wallet = None
         self._risk_order_nonce = 0
-        self.risk_guard = PreTradeGuard.from_env()
+        # Built lazily, on the first risk increase: the guard loads the security
+        # policy, and a policy that refuses to load must never stop this
+        # executor from cancelling, reducing, closing or flattening.
+        self.risk_guard: Optional[PreTradeGuard] = None
 
     def _get_risk_guard(self) -> PreTradeGuard:
+        """The pre-trade guard; loads the policy and raises when it refuses (risk increases only)."""
         guard = getattr(self, "risk_guard", None)
         if guard is None:
             guard = PreTradeGuard.from_env()
             self.risk_guard = guard
         return guard
+
+    def _halt_switch(self) -> HaltSwitch:
+        """The guard's halt switch, or one built from the environment when the policy does not load."""
+        guard = getattr(self, "risk_guard", None)
+        if guard is not None:
+            return guard.halt_switch
+        try:
+            return self._get_risk_guard().halt_switch
+        except Exception as exc:
+            _journal_logger.error("risk guard unavailable (%s); halting through the halt file directly", type(exc).__name__)
+            return HaltSwitch(halt_path_from_env())
+
+    def _refuse_untraced_order(self, result: Dict[str, Any], *, side: str, order_notional_usd: float) -> bool:
+        """Strict mode: a risk increase must carry the trace of the event that caused it."""
+        if structured_logging.get_trace_id() or not is_strict():
+            return False
+        trader_metrics.record_risk_rejection("untraced_order")
+        self._journal_write(
+            "untraced_order_refused",
+            {"symbol": self.symbol, "side": side, "order_notional_usd": order_notional_usd, "reason": result.get("reason")},
+        )
+        result["accepted"] = False
+        result["untraced_refused"] = True
+        result["message"] = "Order refused: a risk-increasing order needs the trace id of the event that caused it."
+        return True
 
     def _get_order_journal(self) -> Optional[order_journal.OrderJournal]:
         journal = getattr(self, "order_journal", None)
@@ -1254,10 +1290,26 @@ class HyperliquidExecutor:
     ) -> bool:
         if self._block_drill_order(result, side=side, order_notional_usd=order_notional_usd):
             return False
+        if self._refuse_untraced_order(result, side=side, order_notional_usd=order_notional_usd):
+            return False
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         current_side, _, current_notional = self._snapshot_side_notional(snapshot)
         resulting = current_notional + order_notional_usd if current_side == side else order_notional_usd
-        guard = self._get_risk_guard()
+        try:
+            guard = self._get_risk_guard()
+        except Exception as exc:
+            # Fail closed for risk increases only: no policy, no new exposure.
+            message = structured_logging.redact_text(str(exc))[:300]
+            trader_metrics.record_risk_rejection("policy_unavailable")
+            self._journal_write(
+                "risk_decision",
+                {"symbol": self.symbol, "side": side, "order_notional_usd": order_notional_usd,
+                 "decision": {"allowed": False, "code": "policy_unavailable", "message": message}},
+            )
+            result["accepted"] = False
+            result["risk_guard"] = {"allowed": False, "code": "policy_unavailable", "message": message}
+            result["message"] = f"Pre-trade guard rejected order: security policy unavailable ({type(exc).__name__})."
+            return False
         decision = guard.check_risk_increase(
             symbol=self.symbol,
             order_notional_usd=order_notional_usd,
@@ -1798,7 +1850,16 @@ class HyperliquidExecutor:
         allowed_max = int(spec.get("max_leverage", 0) or 0)
         if requested_leverage <= 0 or allowed_max <= 0:
             return {}
-        leverage = max(1, min(self._get_risk_guard().cap_leverage(int(requested_leverage)), allowed_max))
+        try:
+            guard = self._get_risk_guard()
+        except Exception as exc:
+            # No policy, no leverage change: the caller's reduce or close still runs.
+            return {
+                "requested_leverage": int(requested_leverage),
+                "skipped": True,
+                "message": f"Leverage update skipped: security policy unavailable ({type(exc).__name__}).",
+            }
+        leverage = max(1, min(guard.cap_leverage(int(requested_leverage)), allowed_max))
         is_cross = not bool(spec.get("only_isolated", False))
         result = {
             "requested_leverage": int(requested_leverage),
@@ -1969,7 +2030,7 @@ class HyperliquidExecutor:
                 f"market_open for {self.symbol} failed ({type(error).__name__}) and its outcome "
                 f"could not be confirmed ({type(lookup_error).__name__}); reconcile before trading"
             )
-            halt = self._get_risk_guard().halt_switch.halt(reason, actor="executor")
+            halt = self._halt_switch().halt(reason, actor="executor")
             return {
                 **base,
                 "exchange_result": {},

@@ -35,7 +35,6 @@ from typing import Any, Optional
 REDACTED = "***REDACTED***"
 LOG_FORMAT_ENV = "LOG_FORMAT"
 ENVIRONMENT_ENV = "MARKET_AGENT_ENVIRONMENT"
-_PRODUCTION_ENVIRONMENTS = {"production", "prod", "live"}
 _VALID_FORMATS = {"json", "text"}
 
 # --------------------------------------------------------------------------- trace IDs
@@ -346,13 +345,14 @@ _emit_lock = threading.Lock()
 
 
 def resolve_log_format(env: Optional[Mapping[str, str]] = None) -> str:
-    """``json`` or ``text`` from ``LOG_FORMAT``, else JSON only in production."""
+    """``json`` or ``text`` from ``LOG_FORMAT``, else JSON in strict mode (``is_strict``)."""
     source = os.environ if env is None else env
     explicit = str(source.get(LOG_FORMAT_ENV, "") or "").strip().lower()
     if explicit in _VALID_FORMATS:
         return explicit
-    environment = str(source.get(ENVIRONMENT_ENV, "") or "").strip().lower()
-    return "json" if environment in _PRODUCTION_ENVIRONMENTS else "text"
+    from market_agent.security.environment import is_strict
+
+    return "json" if is_strict(source) else "text"
 
 
 def current_log_format() -> str:

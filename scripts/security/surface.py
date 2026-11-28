@@ -369,6 +369,8 @@ def _child_env() -> Dict[str, str]:
         "PYTHONPATH": str(ROOT),
         "PYTHONHASHSEED": "0",
         "PYTHON_DOTENV_DISABLED": "1",
+        # Introspection runs relaxed; an unset environment is strict (security/environment.py).
+        "MARKET_AGENT_ENVIRONMENT": "development",
         # Placeholders so the env-gated Truth Social watcher is part of the surface.
         "TRUTHSOCIAL_HANDLE": "realDonaldTrump",
         "TRUTHSOCIAL_TOKEN": "surface-inventory-placeholder",

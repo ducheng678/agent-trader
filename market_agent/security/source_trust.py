@@ -1,7 +1,9 @@
 """Ingest Sentinel stage 6: source trust tiers and corroboration.
 
-The tiers live in a versioned policy file, ``security/source-trust.yaml``
-(override with ``SECURITY_SOURCE_TRUST_PATH``). A trade-triggering event from
+The tiers live in the tier file the active security policy names
+(``source_trust.tiers_path``, ``security/policy/source-trust.yaml``), which
+the policy hash covers. ``SECURITY_SOURCE_TRUST_PATH`` overrides it only in
+relaxed mode (explicit dev/test environment, live trading off). A trade-triggering event from
 a low-trust source needs a second, independent source reporting the same
 development within a window; otherwise it is downgraded to context-only (it
 may inform a decision, never trigger one).
@@ -29,9 +31,12 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
+from market_agent.security import policy as security_policy
+from market_agent.security.environment import is_strict
+
 TIERS = ("low", "medium", "high")
 _TIER_RANK = {name: index for index, name in enumerate(TIERS)}
-DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "security" / "source-trust.yaml"
+DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / security_policy.DEFAULT_TIERS_PATH
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9.%$-]*")
 _STOP = {
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "at", "by", "with", "from", "as",
@@ -200,14 +205,38 @@ def _parse_policy(data: Any, origin: str) -> SourceTrustPolicy:
                              corroboration=corroboration)
 
 
-def policy_path(env: Optional[Mapping[str, str]] = None) -> Path:
+def _override_path(env: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """``SECURITY_SOURCE_TRUST_PATH``, honoured only in relaxed mode (dev/test)."""
     source = os.environ if env is None else env
     configured = str(source.get("SECURITY_SOURCE_TRUST_PATH", "") or "").strip()
-    return Path(configured).expanduser() if configured else DEFAULT_POLICY_PATH
+    if not configured or is_strict(env):
+        return None
+    return Path(configured).expanduser()
 
 
-def load_policy(path: Optional[Path] = None) -> SourceTrustPolicy:
-    target = Path(path) if path is not None else policy_path()
+def policy_path(env: Optional[Mapping[str, str]] = None) -> Path:
+    """The tier file in use: the one the active security policy names (and hashes)."""
+    override = _override_path(env)
+    if override is not None:
+        return override
+    try:
+        return security_policy.trust_tiers_path(env)
+    except security_policy.PolicyError as exc:
+        raise SourceTrustError(f"source trust tiers unavailable: {exc}") from exc
+
+
+def load_policy(path: Optional[Path] = None, *, env: Optional[Mapping[str, str]] = None) -> SourceTrustPolicy:
+    """Tiers from ``path``, or else from the tier file named by the active security policy."""
+    if path is None:
+        override = _override_path(env)
+        if override is None:
+            try:
+                data = security_policy.trust_tiers(env)
+            except security_policy.PolicyError as exc:
+                raise SourceTrustError(f"source trust tiers unavailable: {exc}") from exc
+            return _parse_policy(data, str(DEFAULT_POLICY_PATH))
+        path = override
+    target = Path(path)
     try:
         data = yaml.safe_load(target.read_text(encoding="utf-8"))
     except OSError as exc:

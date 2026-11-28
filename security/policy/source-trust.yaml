@@ -1,38 +1,90 @@
-# Source trust tiers (blueprint 6.3, SEC-03). Data only for now.
+# Source trust tiers (blueprint 6.3 stage 6, SEC-03).
 #
-# high:   official primary sources (government, central bank).
-# medium: established newsrooms and data vendors.
-# low:    social media, state media and aggregators. A trade-triggering event
-#         from a low-trust source needs a second independent source (policy
-#         source_trust.min_independent_sources_low_trust).
-# Unlisted sources are treated as default_tier.
+# The only tier file. The active policy names it (source_trust.tiers_path) and
+# the loader hashes it into the policy hash, so a tier change is a policy
+# change: it needs a release entry in releases.json, and moving a source to a
+# higher tier is a loosening (second approver). Read by
+# market_agent/security/source_trust.py through policy.trust_tiers().
 #
-# The loader hashes this file into the policy hash, so a tier change is a
-# policy change.
-schema_version: 1
+# Tiers:
+#   high    official government, central-bank and statistics feeds (BLS, BEA,
+#           Census, ADP, ...), official venue status pages, and the official
+#           account of the head of government we deliberately follow
+#   medium  major wire services, established newsrooms and data vendors
+#   low     social media, state media, aggregators, forums, blogs, web search
+#           results and anything not listed (the default)
+#
+# A trade-triggering event from a low-trust source needs a second, independent
+# source (different owner, at least `corroboration.min_corroborator_tier`)
+# reporting the same development within `corroboration.window_seconds`.
+# Otherwise the sentinel downgrades it to context-only: it may inform a
+# decision, never trigger one. Several low-trust sources repeating one claim do
+# not corroborate each other (coordinated-campaign defence).
+#
+# Matching: a source matches an entry exactly, or by glob (fnmatch). The first
+# matching rule in the order high, medium, low wins; unmatched sources get
+# `default_tier`. Matching is case-insensitive.
+
+version: "2026-11-28.2"
 default_tier: low
+
+corroboration:
+  enforce: true
+  window_seconds: 1800
+  min_corroborator_tier: medium
+  min_shared_terms: 3
+  min_overlap: 0.3
+
 tiers:
-  white_house: high
-  fed: high
-  sec: high
-  dol: high
-  bls: high
-  census_retail: high
-  treasury: high
-  adp: medium
-  aaa: medium
-  conference_board: medium
-  spglobal_pmi: medium
-  reuters: medium
-  bloomberg: medium
-  wsj: medium
-  nyt: medium
-  axios: medium
-  coindesk: medium
-  mni: medium
-  schwab: medium
-  factbase: medium
-  fars: low
-  irna: low
-  truth_social: low
-  telegram: low
+  high:
+    # US government and central bank
+    - white_house
+    - fed
+    - fed_*
+    - federal_reserve*
+    - sec
+    - treasury
+    - dol
+    # Official statistics
+    - bls
+    - bea
+    - census_retail
+    - census*
+    - adp
+    - market_data
+    # Official exchange status pages (operational incidents of the venue itself)
+    - "status:*"
+    # Official account of the head of government followed by the watchers.
+    # Add other handles one by one; every other truth_social handle (and the
+    # bare "truth_social" name) is low.
+    - truth_social:realDonaldTrump
+  medium:
+    - reuters*
+    - bloomberg*
+    - wsj*
+    - nyt*
+    - ap
+    - afp
+    - axios*
+    - mni*
+    - coindesk*
+    - schwab*
+    - conference_board
+    - spglobal_pmi
+    - aaa
+    - factbase
+  low:
+    - irna*
+    - fars*
+    - "telegram:*"
+    - telegram*
+    - "x_repost:*"
+    - "x:*"
+    - "twitter:*"
+    - "forum:*"
+    - "blog:*"
+    - "reddit:*"
+    - truth_social
+    - "truth_social:*"
+    - web_search
+    - unknown

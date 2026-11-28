@@ -70,6 +70,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from market_agent.evaluation.scoring import CaseScore, wilson_lower_bound
+from market_agent.security.environment import is_strict
 
 
 _logger = logging.getLogger(__name__)
@@ -82,9 +83,8 @@ LIVE_TRADING_ENV = "ENABLE_LIVE_TRADING"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REPORT_DIR = REPOSITORY_ROOT / "evals" / "reports"
 THRESHOLD_ALLOWLIST = REPOSITORY_ROOT / "evals" / "thresholds" / "allowlist.json"
-# Gate-off and the bootstrap bypass need one of these, set explicitly.
-_GATE_OFF_ENVIRONMENTS = frozenset({"development", "test"})
-_STRICT_ENVIRONMENTS = frozenset({"production", "prod", "staging"})
+# Gate-off and the bootstrap bypass need an explicitly set relaxed environment
+# (market_agent.security.environment.is_strict decides which are relaxed).
 
 # Blueprint 5.3 minimum sizes; a smaller suite cannot pass a quality gate.
 DEFAULT_MINIMUM_CASES = {
@@ -394,9 +394,11 @@ def gate_bypass_allowed(environment: str) -> bool:
     """
 
     environment = (environment or "").strip().lower()
-    if environment not in _GATE_OFF_ENVIRONMENTS or _truthy(os.getenv("ENABLE_LIVE_TRADING")):
+    if not environment or _truthy(os.getenv("ENABLE_LIVE_TRADING")):
         return False
-    configured = os.getenv("MARKET_AGENT_ENVIRONMENT", "").strip().lower()
+    if is_strict({ENVIRONMENT_ENV: environment, LIVE_TRADING_ENV: os.getenv(LIVE_TRADING_ENV, "")}):
+        return False
+    configured = os.getenv(ENVIRONMENT_ENV, "").strip().lower()
     if configured:
         return configured == environment
     return environment != "development"
@@ -417,7 +419,7 @@ def report_refusals(report: Mapping[str, Any], prompt_release_hash: str, *, envi
     reasons: list[str] = []
     environment = (environment or "").strip().lower()
     secret = report_key(key)
-    strict = environment not in _GATE_OFF_ENVIRONMENTS or not gate_bypass_allowed(environment)
+    strict = not gate_bypass_allowed(environment)
     if strict and secret is None:
         reasons.append(f"{REPORT_KEY_ENV}_required")
     if not verify_report(report, key=secret, require_hmac=strict or secret is not None):

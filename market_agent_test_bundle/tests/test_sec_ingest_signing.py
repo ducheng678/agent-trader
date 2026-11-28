@@ -92,7 +92,7 @@ def test_signature_optional_in_development_accepts_unsigned_but_rejects_bad(tmp_
 
 @pytest.mark.parametrize("environment,explicit,expected", [
     ("development", "", False),
-    ("", "", False),
+    ("", "", True),  # unset is strict (security.environment.is_strict)
     ("staging", "", True),
     ("production", "", True),
     ("production", "false", False),

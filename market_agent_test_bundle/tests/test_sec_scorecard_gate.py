@@ -161,6 +161,9 @@ def _write_runtime(root: Path, evidence: scorecard.Evidence) -> Path:
 
 def test_gate_cli_exit_codes_outputs_and_heartbeat(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SECURITY_HEARTBEAT_DIR", str(tmp_path / "hb"))
+    # The fixture evidence is the whole input: the repository's own releases.json
+    # (whose loosenings reset the clock in a real run) is not part of it.
+    monkeypatch.setattr(scorecard, "policy_loosenings", lambda releases_path: [])
     good = tmp_path / "good"
     incidents = _write_runtime(good, fixture())
     args = ["gate", "--weeks", "3", "--preset", "shadow", "--as-of", AS_OF.isoformat(), "--runtime-dir", str(good),

@@ -5,27 +5,63 @@
       "hash": "2a5ae70c37662118380fb5414d5eb84643faf59083bf758aaaf39acbda2e58e8",
       "author": "trading-security (SEC-13 initial import)",
       "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
-      "approved_at": "2026-11-28"
+      "approved_at": "2026-11-28",
+      "direction": "initial"
     },
     {
       "preset": "testnet",
       "hash": "15ada602e9682632529d53519095cc72a0e88c6eec7cc21d42dd4daa837d4681",
       "author": "trading-security (SEC-13 initial import)",
       "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
-      "approved_at": "2026-11-28"
+      "approved_at": "2026-11-28",
+      "direction": "initial"
     },
     {
       "preset": "shadow",
       "hash": "2e1e8ddedc454ac6a2afc70151bcb304475e9db495c56e07e9b0bdbf50973ea9",
       "author": "trading-security (SEC-13 initial import)",
       "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
-      "approved_at": "2026-11-28"
+      "approved_at": "2026-11-28",
+      "direction": "initial"
     },
     {
       "preset": "live",
       "hash": "e8341f6c9914f6127df5206b0b7ff1f5d0ce344917f2a60222330131b014d0b4",
       "author": "trading-security (SEC-13 initial import)",
       "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28",
+      "direction": "initial"
+    },
+    {
+      "preset": "dev",
+      "hash": "56b196af6908ef252ae2a5f777aeafe163c7b14e7113697e3f81c89a43caf052",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "testnet",
+      "hash": "fcc02a6dbc59f009de7ccf94daa270860a7b051fca4f770fe470fbb67f1f26da",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "shadow",
+      "hash": "fa4987c8d88ea80c94878a8f674e04e62ff68744f8a7bbed420e376f8ec523be",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "live",
+      "hash": "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
       "approved_at": "2026-11-28"
     }
   ]
