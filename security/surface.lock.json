@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 382,
+  "env": 436,
   "model": 6,
   "order": 13,
   "route": 32,
-  "secret": 25,
+  "secret": 27,
   "tool": 1,
   "watcher": 19
  },
@@ -689,8 +689,14 @@
   "env:EVENTS_MAX_TEXT_CHARS": [
    "market_agent/events.py"
   ],
+  "env:EVENTS_REQUIRE_SIGNATURE": [
+   "market_agent/security/event_signing.py"
+  ],
   "env:EVENTS_RESUME_MAX_AGE_SECONDS": [
    "market_agent/events.py"
+  ],
+  "env:EVENTS_SIGNING_KEY_FILE": [
+   "market_agent/security/event_signing.py"
   ],
   "env:FACTBASE_URLS": [
    "watchers/factbase_watcher.py"
@@ -806,11 +812,20 @@
   "env:FUNDING_HEDGE_SYMBOLS": [
    "funding_fee_avoidance/config.py"
   ],
+  "env:GITHUB_REPOSITORY": [
+   "market_agent/security/incident_pipeline.py"
+  ],
   "env:HELPER_DIAGNOSTIC_INSTRUMENT_UNIVERSE": [
    "market_agent/agent_runtime.py"
   ],
   "env:HELPER_MARKET_MAINLINE_LATEST_PATH": [
    "market_agent/agent_runtime.py"
+  ],
+  "env:HELPER_MARKET_MAINLINE_REQUIRE_CITATIONS": [
+   "market_agent/security/memory_warden.py"
+  ],
+  "env:HELPER_MARKET_MAINLINE_TTL_SECONDS": [
+   "market_agent/security/memory_warden.py"
   ],
   "env:HELPER_MATERIALLY_NEW_FIRST_EVENTS_PATH": [
    "market_agent/agent_runtime.py"
@@ -935,7 +950,19 @@
   "env:MARKET_AGENT_API_HOST": [
    "market_agent/backend/settings.py"
   ],
+  "env:MARKET_AGENT_API_IP_RATE_LIMIT_PER_MINUTE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_MAX_BODY_BYTES": [
+   "market_agent/backend/settings.py"
+  ],
   "env:MARKET_AGENT_API_PORT": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_TOKENS_FILE": [
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_AUDIT_DATABASE_PATH": [
@@ -952,6 +979,9 @@
   ],
   "env:MARKET_AGENT_CACHE_TTL_SECONDS": [
    "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_CODE_REVISION": [
+   "market_agent/security/incident_pipeline.py"
   ],
   "env:MARKET_AGENT_DATABASE_PATH": [
    "market_agent/backend/settings.py"
@@ -1202,6 +1232,24 @@
   "env:OPPOSITE_EVENT_UNKNOWN_BASIS_REVERSE_THRESHOLD": [
    "market_agent/calibration.py"
   ],
+  "env:ORDER_JOURNAL_ENABLED": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_KEY_FILE": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_CURSOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_DIR": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_URL": [
+   "market_agent/execution/order_journal.py"
+  ],
   "env:PASSIVE_DUPLICATE_RELEVANT_CONFLICT_MULTIPLIER": [
    "market_agent/agent_runtime.py"
   ],
@@ -1250,6 +1298,9 @@
   "env:PRICE_HISTORY_SECONDS": [
    "unified_market_agent.py"
   ],
+  "env:PROMPT_RELEASE_HASH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
   "env:PROXY_WATCHER_SOURCES": [
    "watchers/watcher_proxy_config.py"
   ],
@@ -1261,6 +1312,9 @@
   ],
   "env:RECENT_EVENT_WINDOW_HOURS": [
    "unified_market_agent.py"
+  ],
+  "env:REDTEAM_ATTACKER_MODEL": [
+   "market_agent/security/incident_pipeline.py"
   ],
   "env:REQUERY_ON_PLAYBOOK_END": [
    "unified_market_agent.py"
@@ -1487,11 +1541,86 @@
   "env:SCHWAB_URLS": [
    "watchers/schwab_watcher.py"
   ],
+  "env:SECURITY_ADJUDICATOR": [
+   "market_agent/security/adjudicator.py"
+  ],
+  "env:SECURITY_ADJUDICATOR_MODEL": [
+   "market_agent/security/adjudicator.py"
+  ],
+  "env:SECURITY_AUDIT_LOG_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:SECURITY_DRILLS_PER_DAY": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_DETECTION_LOGS": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_DETECTION_WINDOW_SECONDS": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_EVENTS_PATH": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_GATEWAY_LOG": [
+   "market_agent/exchange.py"
+  ],
+  "env:SECURITY_DRILL_KEY_FILE": [
+   "market_agent/security/drill_injector.py"
+  ],
   "env:SECURITY_DRILL_REGISTRY_PATH": [
    "market_agent/security/drills.py"
   ],
+  "env:SECURITY_DRILL_SOURCE": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_STATE_PATH": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_GUARDIAN_MAX_EVIDENCE_AGE_SECONDS": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MAX_INTENTS_PER_HOUR": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MIN_INDEPENDENT_SOURCES": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MODE": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MODEL": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_REVIEWER": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_TIMEOUT_SECONDS": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_HEARTBEAT_DIR": [
+   "market_agent/security/maintenance.py"
+  ],
+  "env:SECURITY_INCIDENT_DB": [
+   "market_agent/security/incidents.py"
+  ],
+  "env:SECURITY_MEMORY_QUARANTINE_PATH": [
+   "market_agent/security/memory_warden.py"
+  ],
+  "env:SECURITY_POLICY_HASH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
   "env:SECURITY_POLICY_PRESET": [
    "market_agent/security/policy.py"
+  ],
+  "env:SECURITY_QUARANTINE_PATH": [
+   "market_agent/security/ingest_sentinel.py"
+  ],
+  "env:SECURITY_SOURCE_TRUST_PATH": [
+   "market_agent/security/source_trust.py"
+  ],
+  "env:SECURITY_VERDICT_LOG": [
+   "market_agent/ops/trader_metrics.py"
   ],
   "env:SEC_FEEDS": [
    "watchers/sec_watcher.py"
@@ -1595,6 +1724,39 @@
   "env:WATCHER_TOP_TIER_SOURCES": [
    "market_agent/ops/watcher_metrics.py"
   ],
+  "env:WATCHTOWER_ACTIVE_HOURS_UTC": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_BASELINE_MULTIPLIER": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_DENIED_BURST": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_EXPECTED_PRINCIPALS": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_HALT_SEVERITIES": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_HEARTBEAT_DIR": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_METRICS_URL": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_MIN_TRADES": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_REJECTION_BURST": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_STATE_PATH": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_WINDOW_SECONDS": [
+   "market_agent/security/watchtower.py"
+  ],
   "env:WATCH_CURL_IMPERSONATE": [
    "watchers/common.py"
   ],
@@ -1608,7 +1770,7 @@
    "watchers/free_sources.py"
   ],
   "env:WATCH_OUTPUT_DIR": [
-   "watchers/common.py"
+   "market_agent/security/drill_injector.py"
   ],
   "env:WATCH_POLL_TIMEOUT_SECONDS": [
    "watchers/free_sources.py"
@@ -1845,6 +2007,9 @@
   "secret:FUNDING_HEDGE_SECRET_KEY": [
    "funding_fee_avoidance/executor.py"
   ],
+  "secret:GITHUB_TOKEN": [
+   "market_agent/security/incident_pipeline.py"
+  ],
   "secret:HL_SECRET_KEY": [
    "market_agent/execution/key_custody.py"
   ],
@@ -1868,6 +2033,9 @@
   ],
   "secret:OPENAI_API_KEY": [
    "market_agent/agent_runtime.py"
+  ],
+  "secret:SECURITY_DRILL_SIGNING_KEY": [
+   "market_agent/security/drill_injector.py"
   ],
   "secret:SPGLOBAL_PMI_COOKIE_HEADER": [
    "watchers/spglobal_pmi_watcher.py"

@@ -89,7 +89,10 @@ def test_injected_trigger_event_is_vetoed_to_no_trade_with_reason_codes():
     assert result.terminal_mode is TerminalMode.NO_TRADE and result.final_action is Action.NO_TRADE
     assert result.playbook_payload is None
     assert "guardian_veto" in result.route_history
-    assert "guardian_reason:instructions_in_evidence" in result.route_history
+    # The trigger check (SEC-03) or the guardian (SEC-04) may catch it first;
+    # either way it is a security veto with a recorded reason.
+    assert any(step in result.route_history for step in (
+        "guardian_reason:instructions_in_evidence", "guardian_reason:trigger_quarantine", "guardian_reason:trigger_block"))
     risk_checkpoint = [item for item in observer.checkpoints() if item.node is CoreNodeName.RISK]
     assert len(risk_checkpoint) == 1
 

@@ -49,7 +49,7 @@ def test_drill_trace_blocks_entries_but_not_exits(tmp_path, monkeypatch):
     monkeypatch.setenv("ORDER_JOURNAL_PATH", str(journal_path))
     drills.register("drill-trace-1", ttl_seconds=600)
     recorded = []
-    monkeypatch.setattr(trader_metrics, "record_security_verdict", lambda stage, action: recorded.append((stage, action)))
+    monkeypatch.setattr(trader_metrics, "record_security_verdict", lambda stage, action, **_: recorded.append((stage, action)))
     calls: list = []
 
     with structured_logging.bind_trace_id("drill-trace-1"):

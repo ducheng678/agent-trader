@@ -278,13 +278,22 @@ def _risk(state: GraphState) -> dict[str, object]:
     # corroboration, may inform the decision but never trigger a trade.
     trigger_refusal = _trigger_refusal(state["request"])
     if trigger_refusal is not None:
-        return {"risk": RiskAssessment(
-            knowledge_status=KnowledgeStatus.KNOWN,
-            uncertainty_reason=None,
-            accepted=False,
-            reason_codes=("security_trigger_not_eligible", trigger_refusal[:200]),
-            requires_escalation=False,
-        )}
+        refusal = SecurityVerdict(
+            subject_id=_intent_subject_id(state["request"], decision), stage="action", action="veto",
+            risk_score=1.0, labels=("trigger_not_eligible", trigger_refusal[:120]),
+            detector_versions=("governed-trigger-check-v1",),
+            reason="trigger is blocked, or low-trust without independent corroboration",
+        )
+        return {
+            "risk": RiskAssessment(
+                knowledge_status=KnowledgeStatus.KNOWN,
+                uncertainty_reason=None,
+                accepted=False,
+                reason_codes=("security_trigger_not_eligible", trigger_refusal[:200]),
+                requires_escalation=False,
+            ),
+            "guardian_verdict": refusal.as_dict(),
+        }
     # SEC-04 Action Guardian: reviews the accepted intent before assembly. It
     # runs inside the risk node so the Harness checkpoint sequence is unchanged.
     verdict = _guardian_verdict(state, decision)

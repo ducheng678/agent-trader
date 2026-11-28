@@ -98,13 +98,33 @@ def _rel(path: Path) -> str:
 # --------------------------------------------------------------------------- collectors
 
 
+class _IntrospectionContainer:
+    """Just enough of a BackendContainer to build the app and list its routes.
+
+    No route handler is ever called; the security layer only reads settings.
+    """
+
+    def __init__(self) -> None:
+        import dataclasses
+
+        from market_agent.backend.settings import BackendSettings
+
+        settings = BackendSettings.from_env()
+        # Introspection is environment-independent: always the development
+        # shape with no external services, whatever the host's env says.
+        replacements = {name: value for name, value in (
+            ("environment", "development"), ("api_tokens_file", ""), ("redis_url", ""), ("postgres_dsn", ""),
+        ) if hasattr(settings, name)}
+        self.settings = dataclasses.replace(settings, **replacements) if dataclasses.is_dataclass(settings) else settings
+
+
 def collect_routes() -> List[Tuple[str, str]]:
     from market_agent.backend.api import create_app as create_backend
     from web_trade.backend.web_trade.api import create_app as create_web_trade
 
     elements: List[Tuple[str, str]] = []
     for app_name, app, source in (
-        ("backend", create_backend(container=object()), "market_agent/backend/api.py"),  # type: ignore[arg-type]
+        ("backend", create_backend(container=_IntrospectionContainer()), "market_agent/backend/api.py"),  # type: ignore[arg-type]
         ("web_trade", create_web_trade(service=object(), token_auth=object()), "web_trade/backend/web_trade/api.py"),  # type: ignore[arg-type]
     ):
         for route in app.routes:
