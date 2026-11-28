@@ -607,7 +607,8 @@ def test_engine_loads_passive_recent_events_from_helper_materiality_tail(tmp_pat
         "Brent five",
         "Brent six",
     ]
-    assert all("source" not in item and "event_timestamp" not in item and "item_id" not in item for item in recent)
+    # SEC-05/SEC-02: source and event_timestamp now reach the judge; item_id is still stripped.
+    assert all("source" in item and "event_timestamp" in item and "item_id" not in item for item in recent)
 
 
 def test_compute_next_helper_reset_at_skips_sunday_and_monday(uma):
@@ -928,7 +929,8 @@ def test_refresh_passive_llm_recent_events_from_helper_uses_latest_helper_contex
 
     assert agent.passive_llm_recent_events_symbol == "BRENTOIL-USDC"
     assert [item["title"] for item in agent.passive_llm_recent_events] == ["Brent one", "Brent two"]
-    assert all("source" not in item and "event_timestamp" not in item and "item_id" not in item for item in agent.passive_llm_recent_events)
+    # SEC-05/SEC-02: source and event_timestamp now reach the judge; item_id is still stripped.
+    assert all("source" in item and "event_timestamp" in item and "item_id" not in item for item in agent.passive_llm_recent_events)
 
 
 def test_passive_llm_recent_events_state_round_trips_snapshot(tmp_path, uma):

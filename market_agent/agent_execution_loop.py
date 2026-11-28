@@ -36,6 +36,7 @@ from market_agent.runtime_views import (
 )
 from market_agent.symbols import canonicalize_execution_symbol
 from market_agent.utils import format_display_price, safe_float
+from market_agent.security import action_guardian
 
 
 class ExecutionLoopMixin:
@@ -265,6 +266,131 @@ class ExecutionLoopMixin:
                 f"(oracle {format_display_price(oracle_px)}, mid {format_display_price(mid_px)})."
             ),
         }
+
+    def _remember_security_guardian_context(
+        self,
+        reason: str,
+        trigger_event: Optional[Dict[str, Any]],
+        recent_events: Optional[List[Dict[str, Any]]],
+    ) -> None:
+        """Keep the evidence behind the current playbook for the Action Guardian."""
+        self._security_guardian_context = {
+            "reason": str(reason or ""),
+            "trigger_event": dict(trigger_event) if isinstance(trigger_event, dict) else None,
+            "recent_events": [dict(item) for item in list(recent_events or [])[-20:] if isinstance(item, dict)],
+        }
+
+    def _security_guardian_gate(
+        self,
+        decision: ManagementDecision,
+        *,
+        plan_name: str,
+        position_before: dict,
+        playbook_reason: str,
+    ) -> Optional[dict]:
+        """SEC-04 on the live path: review a risk-increasing management decision.
+
+        ``SECURITY_GUARDIAN_MODE``: ``off`` skips review; ``shadow`` (default)
+        computes, audits and counts the verdict but never blocks; ``enforce``
+        blocks a vetoed entry. Exits, stops, trims and closes are never reviewed,
+        so they can never be blocked. Returns a blocked execution result, or None.
+        """
+        entry = action_guardian.entry_direction(str(getattr(decision, "action", "") or ""))
+        if entry is None:
+            return None
+        mode = action_guardian.guardian_mode()
+        if mode == "off":
+            return None
+        direction, kind = entry
+        try:
+            verdict = self._security_guardian_review(decision, direction, kind, position_before, playbook_reason)
+        except Exception as exc:  # a crashed guardian fails closed (blocks only in enforce)
+            verdict = action_guardian.fail_closed(
+                f"live-intent:{plan_name}", "action", f"guardian unavailable: {type(exc).__name__}"
+            )
+        blocked = mode == "enforce" and not verdict.proceeds
+        trader_metrics.record_security_verdict("action", verdict.action)
+        self._audit_event(
+            "security_guardian_verdict",
+            {
+                "mode": mode,
+                "plan_name": plan_name,
+                "playbook_reason": playbook_reason,
+                "action": str(getattr(decision, "action", "") or ""),
+                "direction": direction,
+                "kind": kind,
+                "blocked": blocked,
+                "verdict": verdict.as_dict(),
+            },
+        )
+        if not blocked:
+            if not verdict.proceeds:
+                print_line(f"[security_guardian] shadow veto (not enforced) {plan_name} {direction}: {verdict.reason}")
+            return None
+        print_line(f"[security_guardian] entry vetoed {plan_name} {direction}: {verdict.reason}")
+        return {
+            "mode": "live" if bool(getattr(self.executor, "enabled", False)) else "dry_run",
+            "symbol": self.symbol,
+            "plan_name": plan_name,
+            "position_before": position_before,
+            "decision": decision.to_dict(),
+            "actions": [],
+            "local_blocked": True,
+            "security_guardian": {"blocked": True, "verdict": verdict.as_dict()},
+            "message": f"Action Guardian vetoed the entry: {verdict.reason}",
+        }
+
+    def _security_guardian_review(
+        self,
+        decision: ManagementDecision,
+        direction: str,
+        kind: str,
+        position_before: dict,
+        playbook_reason: str,
+    ) -> Any:
+        context = dict(getattr(self, "_security_guardian_context", None) or {})
+        trigger = context.get("trigger_event")
+        evidence = []
+        if isinstance(trigger, dict):
+            item = action_guardian.evidence_from_event(trigger, primary=True)
+            if item is not None:
+                evidence.append(item)
+        evidence.extend(action_guardian.evidence_from_events(context.get("recent_events") or []))
+        now_epoch = time.time()
+        now = datetime.fromtimestamp(now_epoch, tz=timezone.utc)
+        history = list(getattr(self, "_security_guardian_intent_history", []) or [])
+        history = [item for item in history if (now - item.at).total_seconds() <= 3600]
+        side = ""
+        if snapshot_has_open_position(position_before):
+            side = str((position_before or {}).get("side", "") or "").strip().lower()
+        symbol = canonicalize_execution_symbol(str(getattr(self, "symbol", "") or ""))
+        intent = action_guardian.TradeIntentReview(
+            subject_id=f"live-intent:{symbol}:{direction}:{int(now_epoch)}",
+            symbol=symbol,
+            direction=direction,
+            evidence=tuple(evidence),
+            entry_price=safe_float(getattr(decision, "entry_price", None), None),
+            stop_price=safe_float(getattr(decision, "stop_loss_price", None), None),
+            # A reverse is itself the reversal under review; adds keep the side.
+            open_position_side="" if kind == "add" else side,
+            recent_intents=tuple(history),
+            now=now,
+            # Only event-triggered playbooks cite events; scheduled reviews still
+            # get the instruction and behaviour checks on whatever is attached.
+            require_event_evidence=playbook_reason == "passive_event_trigger",
+            action_kind=kind,
+        )
+        guardian = getattr(self, "_security_guardian", None)
+        if guardian is None:
+            guardian = action_guardian.ActionGuardian(
+                policy=action_guardian.GuardianPolicy.from_env(),
+                reviewer=action_guardian.reviewer_from_env(),
+            )
+            self._security_guardian = guardian
+        verdict = guardian.review(intent)
+        history.append(action_guardian.PriorIntent(at=now, symbol=symbol, direction=direction))
+        self._security_guardian_intent_history = history[-50:]
+        return verdict
 
     def _build_prefetched_passive_query_trade_symbol_context(self, prefetched_context: Dict[str, Any]) -> Dict[str, Any]:
         context = dict(prefetched_context or {}) if isinstance(prefetched_context, dict) else {}
@@ -1321,6 +1447,7 @@ class ExecutionLoopMixin:
         effective_query = self.render_user_query(all_positions, query_trade_symbol_context)
         had_open_position = bool(open_positions)
         self.current_playbook_reason = reason
+        self._remember_security_guardian_context(reason, trigger_event, passive_recent_events)
         if not passive_prefetch_available:
             print(f"[query_reason] {reason}")
         default_search_mode = str(getattr(self.engine, "default_search_mode", "off") or "off")
@@ -1687,15 +1814,23 @@ class ExecutionLoopMixin:
             management_playbook_reason = str(
                 getattr(current_pm_session, "playbook_reason", "") or management_playbook_reason
             )
+        guardian_blocked = self._security_guardian_gate(
+            decision,
+            plan_name=plan_name,
+            position_before=position_before,
+            playbook_reason=management_playbook_reason,
+        )
         guard_result = None
-        if management_playbook_reason == "passive_event_trigger":
+        if guardian_blocked is None and management_playbook_reason == "passive_event_trigger":
             guard_result = self._passive_entry_deviation_guard(
                 decision,
                 plan_name=plan_name,
                 position_before=position_before,
                 execution_mid_price=execution_mid_price,
             )
-        if guard_result is not None:
+        if guardian_blocked is not None:
+            result = guardian_blocked
+        elif guard_result is not None:
             result = guard_result
         elif management_playbook_reason == "passive_event_trigger":
             guard_result = self._passive_basis_chase_guard(

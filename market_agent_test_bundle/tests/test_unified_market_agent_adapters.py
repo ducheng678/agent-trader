@@ -1388,7 +1388,15 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
                         output_tokens_details=SimpleNamespace(reasoning_tokens=10),
                         total_tokens=150,
                     ),
-                    output=[SimpleNamespace(type="web_search_call")],
+                    # SEC-05: the mainline is persisted only with citations; the
+                    # web search result's url citation provides one.
+                    output=[
+                        SimpleNamespace(type="web_search_call"),
+                        SimpleNamespace(type="message", content=[SimpleNamespace(
+                            type="output_text",
+                            annotations=[SimpleNamespace(type="url_citation", url="https://www.reuters.com/markets/btc-etf", title="ETF demand")],
+                        )]),
+                    ],
                 )
             return SimpleNamespace(
                 id="resp_playbook_2",
@@ -1497,10 +1505,15 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
     assert "market_mainline_context" not in json.loads(request_log[-1]["input"][1]["content"][0]["text"])
     persisted_lines = [line for line in engine.helper_market_mainline_latest_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     persisted_payload = json.loads(persisted_lines[-1])
-    assert "selected_instrument" not in persisted_payload["market_mainline_context"]
-    assert persisted_payload["market_mainline_context"]["current_move_logic_mainline"] == "ETF-led crypto risk-on tone is supporting BTC."
-    assert persisted_payload["market_mainline_context"]["diagnostic_instruments"] == ["NDX", "DXY"]
+    # SEC-05: a structured, expiring record with citations replaces the free text.
+    assert "market_mainline_context" not in persisted_payload
+    record = persisted_payload["market_mainline_record"]
+    assert record["summary"] == "ETF-led crypto risk-on tone is supporting BTC."
+    assert record["citations"] == [{"domain": "reuters.com", "url": "https://www.reuters.com/markets/btc-etf", "title": "ETF demand"}]
+    assert record["symbol"] == "BTC-USDC" and record["expires_at"] > record["created_at"]
+    assert persisted_payload["diagnostic_instruments"] == ["NDX", "DXY"]
     assert persisted_payload["market_mainline_call_debug"]["winner_display_name"] == "BTC-USDC"
+    assert "raw_output_text" not in persisted_payload["market_mainline_call_debug"]
     materiality_lines = [line for line in engine.helper_materially_new_first_events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     materiality_payload = json.loads(materiality_lines[-1])
     assert materiality_payload["materially_new_first_events"][0] == {
