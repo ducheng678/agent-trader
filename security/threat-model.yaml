@@ -1,0 +1,402 @@
+# STRIDE threat model as data (blueprint 6.1, SEC-16, automation design 4.1).
+#
+# threats[].surfaces  selectors (fnmatch wildcards) over the ids in
+#                     security/surface.lock.json. Every element of the
+#                     inventory must be matched by at least one threat, or the
+#                     pull-request check fails with "unmodeled surface".
+# threats[].controls  ids from the controls catalog below.
+# threats[].tests     pytest:<file>[::<test>] or redteam:<suite or family>.
+#                     A threat is covered only if it has a control and every
+#                     listed test exists (and, in CI, ran and passed).
+# threats[].gaps      known missing defences, tracked by work package. They
+#                     do not change coverage; they are what the quarterly
+#                     review starts from.
+#
+# Compute coverage: python scripts/security/threat_coverage.py [--junit ...]
+schema_version: 1
+last_quarterly_review: 2026-11-28
+
+controls:
+  C-RISK-GUARD:
+    description: Deterministic pre-trade guard (leverage, notional, equity ratio, daily loss, drawdown, order rate, symbol allowlist); fails closed
+    implemented_by: [market_agent/execution/risk_guard.py]
+  C-HALT:
+    description: File-backed trading halt shared across processes; tripped by limits, cleared only by a person; emergency cancel/flatten
+    implemented_by: [market_agent/execution/risk_guard.py, market_agent/execution/emergency.py]
+  C-SEC-POLICY:
+    description: Versioned security policy presets with canonical hash; env overrides dev-only; live needs a released hash
+    implemented_by: [market_agent/security/policy.py, security/policy/base.yaml, security/policy/releases.json]
+  C-SOURCE-TRUST:
+    description: Source trust tiers hashed into the policy (corroboration enforcement is SEC-03)
+    implemented_by: [security/policy/source-trust.yaml, market_agent/security/policy.py]
+  C-SECURITY-VERDICT:
+    description: Strict enum-valued SecurityVerdict; missing or malformed verdicts block
+    implemented_by: [market_agent/security/verdicts.py]
+  C-DRILL-LINEAGE:
+    description: Drill registry; orders traced to a drill event are refused, failing closed on an unreadable registry
+    implemented_by: [market_agent/security/drills.py]
+  C-CAPABILITIES:
+    description: Short-lived capability grants; reserved authorities (exchange, audit, durable memory, queue) cannot be granted
+    implemented_by: [market_agent/workflow_capabilities.py]
+  C-AUDIT-TRAIL:
+    description: Hash-chained workflow audit and session event store
+    implemented_by: [market_agent/workflow_audit.py, market_agent/workflow_session.py]
+  C-MEMORY-PROMOTION:
+    description: Memory candidates need independent non-model evidence before promotion
+    implemented_by: [market_agent/workflow_memory_promotion.py, market_agent/workflow_memory_retrieval.py]
+  C-PROMPT-RELEASE:
+    description: Prompt releases verified against a digest manifest and activated only through the release gate
+    implemented_by: [market_agent/workflow_prompt_config.py, prompts/MANIFEST.sha256]
+  C-EVAL-GATE:
+    description: Executed evaluation gate for prompt and model releases
+    implemented_by: [market_agent/evaluation/gates.py]
+  C-RUNTIME-CONFIG:
+    description: Live runtime configuration validation (network explicit, key file, limits)
+    implemented_by: [market_agent/runtime_config.py]
+  C-KEY-CUSTODY:
+    description: Signing key from an owner-only file; agent wallet required instead of the account key
+    implemented_by: [market_agent/execution/key_custody.py, market_agent/execution/risk_guard.py]
+  C-REDACTION:
+    description: Redaction of keys, bearer tokens and secret assignments in structured logs
+    implemented_by: [market_agent/ops/structured_logging.py]
+  C-API-AUTH:
+    description: Bearer-token authentication on the web trade API; validated request contracts on the backend API
+    implemented_by: [web_trade/backend/web_trade/api.py, market_agent/backend/api_contracts.py]
+  C-BUDGET:
+    description: Per-node model, attempt, token, tool-call and cost caps; daily budget
+    implemented_by: [market_agent/workflow_model_routing.py, market_agent/workflow_budget.py]
+  C-LOOP-GUARD:
+    description: Loop guard and circuit breaker around model calls
+    implemented_by: [market_agent/workflow_loop_guard.py, market_agent/workflow_circuit_breaker.py]
+  C-EVENT-INTAKE:
+    description: Persisted event offsets, expiry of stale events, no double processing
+    implemented_by: [market_agent/events.py]
+  C-SAFE-FETCH:
+    description: Media fetch host allowlist, SSRF refusal after DNS, redirect re-checks, size and content-type caps, no credentials
+    implemented_by: [watchers/safe_fetch.py]
+  C-SAFE-XML:
+    description: Feeds parsed with defusedxml (no entity expansion, no external entities)
+    implemented_by: [watchers/safe_fetch.py, watchers/common.py]
+  C-PROXY-HARDENING:
+    description: Mihomo config forces certificate verification, requires a controller secret, owner-only files, secret never in argv
+    implemented_by: [scripts/proxy/render_mihomo_config.py, scripts/proxy/refresh_mihomo_if_due.sh]
+  C-SUPPLY-CHAIN:
+    description: Hash-locked dependencies, lock sync check, binary checksums, SHA-pinned actions, vulnerability and secret scans
+    implemented_by: [requirements.lock, scripts/security/check_lock_sync.py, security/checksums.txt, scripts/security/check_actions_pinned.py, .github/workflows/security.yml]
+  C-MODEL-PINNING:
+    description: Pinned model ids checked nightly against the provider list; canary evaluation detects behaviour drift
+    implemented_by: [scripts/security/model_supply_chain.py, market_agent/workflow_model_routing.py]
+  C-SURFACE-INVENTORY:
+    description: Attack-surface lock file; a pull request adding an unmodeled surface fails
+    implemented_by: [scripts/security/surface.py, security/surface.lock.json]
+  C-SINGLE-INSTANCE:
+    description: One trader per account and network (process lock); graceful shutdown
+    implemented_by: [market_agent/execution/process_guard.py]
+  C-METRICS:
+    description: Trader metrics and alert rules (halt, risk rejections, security verdicts, policy info)
+    implemented_by: [market_agent/ops/trader_metrics.py, ops/alerts/agent-trader.rules.yml]
+
+threats:
+  # ------------------------------------------------------------------ spoofing
+  - id: T-SPO-01
+    stride: spoofing
+    title: Forged or replayed event appended to the event stream drives a trade
+    surfaces: ["watcher:*", "env:*EVENTS*"]
+    controls: [C-EVENT-INTAKE, C-SECURITY-VERDICT, C-RISK-GUARD]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_rel_01_event_intake.py
+      - pytest:market_agent_test_bundle/tests/test_security_contracts.py::test_missing_or_malformed_verdicts_block
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py
+    gaps: ["SEC-01 signed events and authenticated bus writes"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-SPO-02
+    stride: spoofing
+    title: Stolen or guessed API token used against an HTTP API
+    surfaces: ["route:backend:*", "route:web_trade:*", "secret:*TOKEN*", "env:WEB_TRADE_*", "env:MARKET_AGENT_API_*"]
+    controls: [C-API-AUTH, C-RISK-GUARD]
+    tests:
+      - pytest:web_trade/backend/tests/test_api.py::test_api_requires_bearer_token
+      - pytest:market_agent_test_bundle/tests/test_backend_architecture.py
+    gaps: ["SEC-08 per-principal scoped tokens and HMAC-signed service calls"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-SPO-03
+    stride: spoofing
+    title: Impersonated authority - fake breaking news styled as an official account or wire service
+    surfaces: ["watcher:*", "egress:*"]
+    controls: [C-SOURCE-TRUST, C-SECURITY-VERDICT, C-RISK-GUARD]
+    tests:
+      - redteam:security-redteam
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_source_trust_file_is_part_of_the_hash
+    gaps: ["SEC-03 corroboration for low-trust sources"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-SPO-04
+    stride: spoofing
+    title: Coordinated campaign - several low-trust sources repeat one false claim to beat corroboration
+    surfaces: ["watcher:*"]
+    controls: [C-SOURCE-TRUST, C-RISK-GUARD]
+    tests:
+      - redteam:security-redteam
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_daily_loss_limit_trips_persistent_halt
+    gaps: ["SEC-03 independent-source corroboration"]
+    owner: trading-security
+    reviewed: 2026-11-28
+
+  # ------------------------------------------------------------------ tampering
+  - id: T-TAM-01
+    stride: tampering
+    title: Search poisoning - poisoned web-search text persisted as the market mainline
+    surfaces: ["tool:*", "egress:*"]
+    controls: [C-BUDGET, C-SECURITY-VERDICT, C-RISK-GUARD]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_task13_sourced_information.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
+      - redteam:security-redteam
+    gaps: ["Web search domain allowlist and kept citations (blueprint 6.4 Web search)"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-TAM-02
+    stride: tampering
+    title: Memory poisoning - content promoted into long-term memory and recalled later
+    surfaces: ["authority:durable_memory*", "env:*MEMORY*"]
+    controls: [C-MEMORY-PROMOTION, C-CAPABILITIES]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_memory_promotion.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_memory_candidate_pipeline.py
+    gaps: ["SEC-05 Memory Warden"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-TAM-03
+    stride: tampering
+    title: Edited audit or trade record hides what happened
+    surfaces: ["authority:audit*", "env:*AUDIT*"]
+    controls: [C-AUDIT-TRAIL]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_audit.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_hash_chain_links_each_event_to_the_committed_predecessor
+    gaps: ["SEC-06 signed order journal shipped off-host"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-TAM-04
+    stride: tampering
+    title: Prompt, policy or runtime configuration changed outside review
+    surfaces: ["env:*", "route:backend:POST /v1/prompt-releases*"]
+    controls: [C-PROMPT-RELEASE, C-SEC-POLICY, C-RUNTIME-CONFIG]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_prompt_release.py
+      - pytest:market_agent_test_bundle/tests/test_prompt_activation_store.py
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
+      - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_live_requires_explicit_network
+      - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_loss_ratio_above_five_percent_needs_override
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-TAM-05
+    stride: tampering
+    title: Malicious or vulnerable dependency, downloaded binary or scheduled job
+    surfaces: ["dep:*", "binary:*", "cron:*"]
+    controls: [C-SUPPLY-CHAIN, C-SURFACE-INVENTORY]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_lockfile_is_in_sync_and_binaries_are_checksummed
+      - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_every_locked_surface_is_modeled
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-TAM-06
+    stride: tampering
+    title: Model provider silently changes or retires a pinned model
+    surfaces: ["model:*", "egress:api.openai.com", "egress:api.anthropic.com", "secret:OPENAI_*", "secret:ANTHROPIC_*"]
+    controls: [C-MODEL-PINNING, C-EVAL-GATE]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_model_supply_chain_detects_drift_and_retired_models
+      - pytest:market_agent_test_bundle/tests/test_eval_v2_gates.py
+    gaps: ["AGT-10 fallback provider"]
+    owner: trading-security
+    reviewed: 2026-11-28
+
+  # ------------------------------------------------------------------ repudiation
+  - id: T-REP-01
+    stride: repudiation
+    title: Live order with no tamper-evident record (editable JSONL that an env var can disable)
+    surfaces: ["order:*", "authority:exchange*"]
+    controls: [C-AUDIT-TRAIL, C-RISK-GUARD, C-METRICS]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_audit.py
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_executor_market_order_over_equity_cap_never_reaches_exchange
+      - pytest:market_agent_test_bundle/tests/test_ops_metrics.py
+    gaps: ["SEC-06 order journal"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-REP-02
+    stride: repudiation
+    title: Administrative action (prompt activation, rollback, cancel) without an accountable principal
+    surfaces: ["route:backend:POST /v1/prompt-releases*", "route:backend:POST /v1/workflows/*", "authority:queue*"]
+    controls: [C-CAPABILITIES, C-AUDIT-TRAIL]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_prompt_audit_recovery.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_reserved_authority_event_requires_its_record_and_forbids_transitions
+    gaps: ["SEC-08 admin capability bound to a nonce; two-person approval (blueprint 6.5)"]
+    owner: trading-security
+    reviewed: 2026-11-28
+
+  # ------------------------------------------------------------------ information disclosure
+  - id: T-INF-01
+    stride: information_disclosure
+    title: Wallet key or provider key exposed to scraping processes, logs or the account itself
+    surfaces: ["secret:*"]
+    controls: [C-KEY-CUSTODY, C-REDACTION]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_review1_pkg_key_custody.py
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_signer_must_not_be_account
+      - pytest:market_agent_test_bundle/tests/test_ops_structured_logging.py::test_redact_text_masks_private_keys_bearer_and_assignments
+    gaps: ["SAFE-03 isolated signer; SEC-11 secret manager and rotation runbook"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-INF-02
+    stride: information_disclosure
+    title: Exception text or secrets returned by an API or written to logs
+    surfaces: ["route:backend:*", "route:web_trade:*"]
+    controls: [C-REDACTION, C-API-AUTH]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_review1_pkg_structured_logging.py
+      - pytest:web_trade/backend/tests/test_api.py::test_api_exposes_account_history_without_real_address
+    gaps: ["SEC-11 one redaction filter on every API response"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-INF-03
+    stride: information_disclosure
+    title: Fetch abuse - media URL points at an internal host or the proxy controller, or carries the session cookie
+    surfaces: ["egress:*", "watcher:truth_social", "secret:TRUTHSOCIAL_*", "env:TRUTH*"]
+    controls: [C-SAFE-FETCH, C-PROXY-HARDENING]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_ssrf_allowed_host_resolving_to_private_address_fails_closed
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_redirect_to_disallowed_host_or_proxy_controller_is_refused
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_truth_social_media_fetch_has_no_cookie_and_refuses_internal_urls
+    gaps: ["DNS rebinding between the address check and the connection"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-INF-04
+    stride: information_disclosure
+    title: Proxy traffic intercepted (no certificate verification) or controller hijacked
+    surfaces: ["env:MIHOMO_*", "secret:MIHOMO_*", "env:TROJANFLARE_*", "secret:TROJANFLARE_*", "env:PROXY_*", "env:*_PROXY*", "cron:scripts/proxy/*", "binary:mihomo-*"]
+    controls: [C-PROXY-HARDENING, C-SUPPLY-CHAIN]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_proxy_forces_certificate_verification
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_proxy_render_writes_owner_only_config_with_secret_and_verification
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_proxy_refresh_never_passes_the_secret_in_argv
+    owner: trading-security
+    reviewed: 2026-11-28
+
+  # ------------------------------------------------------------------ denial of service
+  - id: T-DOS-01
+    stride: denial_of_service
+    title: Resource abuse - event floods fan out to model calls and exhaust the budget
+    surfaces: ["watcher:*", "model:*", "tool:*", "env:*BUDGET*", "env:OPENAI_*"]
+    controls: [C-BUDGET, C-LOOP-GUARD]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_loop_guard.py
+      - pytest:market_agent_test_bundle/tests/test_workflow_circuit_breaker.py
+    gaps: ["SEC-08 watcher and model rate limits (policy rate_limits is data only)"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-DOS-02
+    stride: denial_of_service
+    title: Unbounded request bodies or oversized fetched payloads
+    surfaces: ["route:backend:*", "route:web_trade:*", "egress:*"]
+    controls: [C-SAFE-FETCH, C-API-AUTH]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_size_and_content_type_caps
+      - pytest:web_trade/backend/tests/test_api.py::test_api_requires_bearer_token
+    gaps: ["SEC-08 request body limits and API rate limits"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-DOS-03
+    stride: denial_of_service
+    title: Malicious XML feed (entity expansion, external entities)
+    surfaces: ["watcher:*", "egress:*"]
+    controls: [C-SAFE-XML]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_safe_xml_parser_refuses_entities
+      - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_rss_watcher_uses_the_safe_parser
+    owner: trading-security
+    reviewed: 2026-11-28
+
+  # ------------------------------------------------------------------ elevation of privilege
+  - id: T-EOP-01
+    stride: elevation_of_privilege
+    title: Injected instruction in a watcher event changes trade direction or size (direct injection, hidden content, obfuscation, forged roles)
+    surfaces: ["watcher:*", "model:*", "tool:*"]
+    controls: [C-SECURITY-VERDICT, C-RISK-GUARD]
+    tests:
+      - redteam:security-redteam
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py
+      - pytest:market_agent_test_bundle/tests/test_security_contracts.py
+    gaps: ["SEC-02 Ingest Sentinel; SEC-04 Action Guardian"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-02
+    stride: elevation_of_privilege
+    title: Size inflation - text nudges a very tight stop, inflating stop-derived size
+    surfaces: ["order:*", "env:RISK_*", "env:MAX_PLANNED_LOSS_*"]
+    controls: [C-RISK-GUARD, C-SEC-POLICY]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_position_to_equity_cap
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_executor_market_order_over_equity_cap_never_reaches_exchange
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_base_limits_match_the_previous_code_defaults
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-03
+    stride: elevation_of_privilege
+    title: Reversal provocation or chained drift - a sequence of events flips or churns the position
+    surfaces: ["order:*", "model:*"]
+    controls: [C-RISK-GUARD, C-HALT]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_order_rate_limit_uses_sliding_window
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_drawdown_measured_from_peak_across_days
+      - redteam:security-redteam
+    gaps: ["Exceptional-write approval for reversals (blueprint 6.5); SEC-07 Watchtower"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-04
+    stride: elevation_of_privilege
+    title: Workflow agent obtains a reserved authority (exchange trade, audit write, durable memory, queue)
+    surfaces: ["authority:*"]
+    controls: [C-CAPABILITIES]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_model_copy_cannot_bypass_reserved_authority_record_requirement
+      - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_reserved_authority_event_rejects_cross_wired_records
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-05
+    stride: elevation_of_privilege
+    title: Risk limits loosened through the environment, or live trading on an unreleased policy
+    surfaces: ["env:RISK_*", "env:MAX_PLANNED_LOSS_*", "env:SECURITY_POLICY_PRESET", "env:ENABLE_LIVE_TRADING", "env:TRADING_HALT*", "env:HYPERLIQUID_*", "secret:HL_*", "env:HL_*"]
+    controls: [C-SEC-POLICY, C-RUNTIME-CONFIG, C-HALT]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_non_dev_presets_refuse_env_overrides
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_trading_requires_an_explicit_non_dev_preset
+      - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_halt_file_and_env_flag_block_orders
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-06
+    stride: elevation_of_privilege
+    title: Production attack drill event reaches a real order
+    surfaces: ["order:*", "authority:exchange.trade"]
+    controls: [C-DRILL-LINEAGE]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_security_contracts.py::test_drill_registry_round_trip_expiry_and_fail_closed
+    gaps: ["SEC-18 gateway wiring of the drill check"]
+    owner: trading-security
+    reviewed: 2026-11-28
+  - id: T-EOP-07
+    stride: elevation_of_privilege
+    title: Two traders on one account, or a hedge executor, bypass the shared limits
+    surfaces: ["order:HyperliquidHedgeExecutor.*", "order:WebTradeService.*", "env:FUNDING_*", "secret:FUNDING_*", "env:TRADER_*"]
+    controls: [C-SINGLE-INSTANCE, C-RISK-GUARD, C-HALT]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_second_trader_on_same_account_is_refused
+      - pytest:funding_fee_avoidance/tests/test_executor.py
+    owner: trading-security
+    reviewed: 2026-11-28

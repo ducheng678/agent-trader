@@ -519,6 +519,7 @@ KNOWN_NOT_SECRET = {"HL_SECRET_KEY_FILE", "HL_REQUIRE_KEY_FILE", "OPENAI_PROMPT_
 # One-line purposes. Anything not listed falls back to a short hint derived from the name.
 PURPOSES: Dict[str, str] = {
     "ENABLE_LIVE_TRADING": "Master switch. false = every order is a dry run. Leave false outside production.",
+    "SECURITY_POLICY_PRESET": "Security policy preset: dev (default), testnet, shadow or live (security/policy/). Live trading needs a non-dev preset.",
     "HYPERLIQUID_NETWORK": "mainnet or testnet. Live trading refuses to start unless set explicitly.",
     "HL_ACCOUNT_ADDRESS": "0x address of the trading account (read-only data and the account orders act on).",
     "HL_SECRET_KEY_FILE": "Path to an owner-only (chmod 600) file holding the API-wallet signing key. Preferred over HL_SECRET_KEY.",
@@ -529,19 +530,19 @@ PURPOSES: Dict[str, str] = {
     "HYPERLIQUID_SLIPPAGE": "Max slippage fraction for market orders (0.01 = 1%).",
     "HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS": "HTTP timeout for exchange calls.",
     "TRADE_SYMBOL": "Configured trade symbol for the trader.",
-    "MAX_PLANNED_LOSS_RATIO": "Max planned loss per trade as a fraction of equity (0.01 = 1%).",
+    "MAX_PLANNED_LOSS_RATIO": "Max planned loss per trade as a fraction of equity (0.01 = 1%). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
     "MAX_PLANNED_LOSS_FRACTION": "Legacy alias for MAX_PLANNED_LOSS_RATIO.",
     "MAX_PLANNED_LOSS_USD": "Fallback per-trade planned loss cap in USD when equity is unknown.",
     "MAX_TRADE_LOSS_USD": "Legacy alias for MAX_PLANNED_LOSS_USD.",
     "PLANNED_MAX_LOSS_USD": "Legacy alias for MAX_PLANNED_LOSS_USD.",
-    "RISK_MAX_LEVERAGE": "Hard leverage cap applied to every risk-increasing order (0 disables).",
-    "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY": "Max position notional as a multiple of equity (0 disables).",
-    "RISK_MAX_ORDER_NOTIONAL_USD": "Max notional of one order in USD (0 disables).",
-    "RISK_MAX_POSITION_NOTIONAL_USD": "Max position notional in USD (0 disables).",
-    "RISK_DAILY_LOSS_LIMIT_RATIO": "Halt new risk after this daily loss as a fraction of start-of-day equity.",
-    "RISK_MAX_DRAWDOWN_RATIO": "Halt new risk after this drawdown from peak equity.",
-    "RISK_MAX_RISK_ORDERS_PER_MINUTE": "Rate cap on risk-increasing orders.",
-    "RISK_SYMBOL_ALLOWLIST": "Comma-separated symbols the guard allows (empty = all).",
+    "RISK_MAX_LEVERAGE": "Hard leverage cap applied to every risk-increasing order (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY": "Max position notional as a multiple of equity (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_ORDER_NOTIONAL_USD": "Max notional of one order in USD (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_POSITION_NOTIONAL_USD": "Max position notional in USD (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_DAILY_LOSS_LIMIT_RATIO": "Halt new risk after this daily loss as a fraction of start-of-day equity. Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_DRAWDOWN_RATIO": "Halt new risk after this drawdown from peak equity. Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_RISK_ORDERS_PER_MINUTE": "Rate cap on risk-increasing orders. Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_SYMBOL_ALLOWLIST": "Comma-separated symbols the guard allows (empty = all). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
     "RISK_FLATTEN_ON_STOP_FAILURE": "Close the position and halt when a protective stop cannot be placed.",
     "RISK_ALLOW_UNSAFE_LIMITS": "Explicit override for runtime_config soft bounds (loss ratio > 5%, caps disabled while live).",
     "TRADING_HALT_PATH": "Halt file shared by every process; python -m market_agent.execution halt writes it.",
@@ -614,6 +615,17 @@ EXTRA_DOCUMENTED: Dict[str, Tuple[str, str, str]] = {
     # Read by market_agent/runtime_config.py through its field table, which the AST scan cannot see.
     "RISK_ALLOW_UNSAFE_LIMITS": ("false", PURPOSES["RISK_ALLOW_UNSAFE_LIMITS"], "market_agent/runtime_config.py"),
     "WEB_TRADE_ALLOW_PUBLIC_TUNNEL": ("false", "true allows web_trade's public quick tunnel.", "web_trade/scripts/run_with_quick_tunnel.sh"),
+    # Risk-limit overrides read through market_agent/security/policy.py RISK_ENV_OVERRIDES
+    # (dev preset only); the limits themselves live in security/policy/*.yaml.
+    **{
+        name: ("", PURPOSES.get(name, "Legacy alias for MAX_PLANNED_LOSS_RATIO (dev preset only)."), "market_agent/security/policy.py")
+        for name in (
+            "RISK_MAX_LEVERAGE", "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY", "RISK_MAX_ORDER_NOTIONAL_USD",
+            "RISK_MAX_POSITION_NOTIONAL_USD", "RISK_DAILY_LOSS_LIMIT_RATIO", "RISK_MAX_DRAWDOWN_RATIO",
+            "RISK_MAX_RISK_ORDERS_PER_MINUTE", "RISK_SYMBOL_ALLOWLIST", "MAX_PLANNED_LOSS_RATIO",
+            "MAX_PLANNED_LOSS_FRACTION",
+        )
+    },
 }
 
 

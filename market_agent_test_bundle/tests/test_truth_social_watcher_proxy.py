@@ -83,6 +83,8 @@ def test_truth_social_watcher_falls_back_to_preview_image_after_403(monkeypatch,
         return DummyResponse(url, 200, b"preview-image")
 
     monkeypatch.setattr(watcher.media_session, "get", fake_get)
+    # No DNS in the sandbox; SafeFetcher checks the resolved address (SEC-09).
+    monkeypatch.setattr(watcher.media_fetcher, "resolver", lambda host, port: ["93.184.216.34"])
 
     saved = watcher._download_images_for_post(
         {

@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-trader.local/security/policy/schema.json",
+  "title": "Security and risk policy (merged preset)",
+  "description": "Validates a preset after it is merged onto base.yaml. x-looser says which direction of change widens exposure; scripts/security/policy_diff.py uses it to label changes tighter or looser. x-zero-disables marks caps where 0 means no limit (the loosest value).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "risk", "sentinel", "source_trust", "guardian", "rate_limits", "watcher_fetch"],
+  "properties": {
+    "schema_version": {"type": "integer", "enum": [1]},
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_leverage", "max_position_notional_to_equity", "max_order_notional_usd",
+        "max_position_notional_usd", "daily_loss_limit_ratio", "max_drawdown_ratio",
+        "max_risk_orders_per_minute", "symbol_allowlist", "max_planned_loss_ratio",
+        "allow_env_overrides"
+      ],
+      "properties": {
+        "max_leverage": {"type": "integer", "minimum": 0, "maximum": 50, "x-looser": "higher", "x-zero-disables": true},
+        "max_position_notional_to_equity": {"type": "number", "minimum": 0, "maximum": 50, "x-looser": "higher", "x-zero-disables": true},
+        "max_order_notional_usd": {"type": "number", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "max_position_notional_usd": {"type": "number", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "daily_loss_limit_ratio": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher", "x-zero-disables": true},
+        "max_drawdown_ratio": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher", "x-zero-disables": true},
+        "max_risk_orders_per_minute": {"type": "integer", "minimum": 0, "maximum": 600, "x-looser": "higher", "x-zero-disables": true},
+        "symbol_allowlist": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[A-Z0-9:_./-]{1,32}$"},
+          "x-looser": "allowlist"
+        },
+        "max_planned_loss_ratio": {"type": "number", "minimum": 0, "maximum": 0.5, "x-looser": "higher", "x-zero-disables": true},
+        "allow_env_overrides": {"type": "boolean", "x-looser": true}
+      }
+    },
+    "sentinel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "max_event_chars", "classifier_block_threshold", "adjudicate_low", "adjudicate_high", "block_on_detector_error"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["off", "shadow", "enforce"], "x-order": ["enforce", "shadow", "off"]},
+        "max_event_chars": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "classifier_block_threshold": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher"},
+        "adjudicate_low": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher"},
+        "adjudicate_high": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher"},
+        "block_on_detector_error": {"type": "boolean", "x-looser": false}
+      }
+    },
+    "source_trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tiers_path", "min_independent_sources_low_trust"],
+      "properties": {
+        "tiers_path": {"type": "string", "pattern": "^[A-Za-z0-9_./-]+$", "x-looser": "review"},
+        "tiers_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "x-looser": "review"},
+        "min_independent_sources_low_trust": {"type": "integer", "minimum": 1, "maximum": 10, "x-looser": "lower"}
+      }
+    },
+    "guardian": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "veto_on_error"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["off", "shadow", "enforce"], "x-order": ["enforce", "shadow", "off"]},
+        "veto_on_error": {"type": "boolean", "x-looser": false}
+      }
+    },
+    "rate_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api_requests_per_minute_per_principal", "api_max_body_bytes", "watcher_events_per_minute", "llm_calls_per_minute"],
+      "properties": {
+        "api_requests_per_minute_per_principal": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "api_max_body_bytes": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "watcher_events_per_minute": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "llm_calls_per_minute": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true}
+      }
+    },
+    "watcher_fetch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["media_max_bytes", "media_content_types", "max_redirects", "refuse_private_addresses", "media_hosts"],
+      "properties": {
+        "media_max_bytes": {"type": "integer", "minimum": 1, "maximum": 104857600, "x-looser": "higher"},
+        "media_content_types": {
+          "type": "array", "uniqueItems": true, "minItems": 1,
+          "items": {"type": "string", "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$"},
+          "x-looser": "more"
+        },
+        "max_redirects": {"type": "integer", "minimum": 0, "maximum": 10, "x-looser": "higher"},
+        "refuse_private_addresses": {"type": "boolean", "x-looser": false},
+        "media_hosts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array", "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^(\\*\\.)?[a-z0-9.-]+$"},
+            "x-looser": "more"
+          }
+        }
+      }
+    }
+  }
+}

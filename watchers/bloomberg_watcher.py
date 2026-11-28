@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from .safe_fetch import safe_xml_fromstring
 from .common import (
     Event,
     USER_AGENT,
@@ -167,7 +168,7 @@ class BloombergWatcher:
         raw = (resp.content or b"").lstrip(b"\xef\xbb\xbf\x00 \t\r\n")
         if not raw:
             raise ValueError(f"empty XML from {self.endpoint_url}")
-        return ET.fromstring(raw)
+        return safe_xml_fromstring(raw)
 
     def _iter_sitemap_entries(self, root: ET.Element) -> list[BloombergSitemapEntry]:
         entries: list[BloombergSitemapEntry] = []

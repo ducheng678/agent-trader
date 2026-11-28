@@ -34,7 +34,7 @@ import json
 import sys
 from typing import TYPE_CHECKING
 
-from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+from market_agent.execution.risk_guard import HaltSwitch, halt_path_from_env
 
 if TYPE_CHECKING:
     from market_agent.exchange import HyperliquidRestReader
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "journal":
         return _journal_command(args)
-    switch = HaltSwitch(RiskLimits.from_env().halt_path)
+    switch = HaltSwitch(halt_path_from_env())
     if args.command in {"cancel-all", "flatten"} and not args.yes:
         print(f"Refusing to run {args.command} without --yes.", file=sys.stderr)
         return 2

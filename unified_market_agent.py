@@ -239,15 +239,13 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         self.engine.chart_context_builder = self._build_chart_context_for_trade_symbol
         self.executor = HyperliquidExecutor(self.reader, "")
         self.user_query_template = (user_query or "").strip()
-        self.max_planned_loss_ratio = max(
-            0.0,
-            float(
-                os.getenv(
-                    "MAX_PLANNED_LOSS_RATIO",
-                    os.getenv("MAX_PLANNED_LOSS_FRACTION", "0.01"),
-                )
-            ),
-        )
+        # From the security policy preset (SEC-13); MAX_PLANNED_LOSS_RATIO is an
+        # override honoured only in the dev preset.
+        from market_agent.execution.risk_guard import RiskLimits
+
+        guard = getattr(self.executor, "risk_guard", None)
+        limits = getattr(guard, "limits", None) or RiskLimits.from_env()
+        self.max_planned_loss_ratio = max(0.0, float(limits.max_planned_loss_ratio))
         self.max_planned_loss_usd_fallback = max(
             0.0,
             float(

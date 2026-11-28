@@ -22,6 +22,7 @@ from .common import (
     html_to_text,
     parse_csv_env,
 )
+from .safe_fetch import FetchRefused, SafeFetcher, credential_free_session, media_limits_for
 from .proxy_failover import build_source_proxy_failover, load_source_proxy_config
 
 
@@ -76,9 +77,9 @@ class TruthSocialWatcher(BaseWatcher):
                 "Referer": f"{TRUTH_BASE_URL}/",
             }
         )
-        cookie_header = clean_text(os.getenv("TRUTHSOCIAL_COOKIE_HEADER", ""))
-        if cookie_header:
-            self.media_session.headers.update({"Cookie": cookie_header})
+        # Media URLs come from the API response, so the session cookie and the
+        # bearer token never go with them (SEC-09); SafeFetcher enforces the
+        # host allowlist, SSRF, redirect, size and content-type limits.
         if proxy_config.http_proxy or proxy_config.https_proxy:
             self.media_session.proxies.update(
                 {
@@ -86,6 +87,7 @@ class TruthSocialWatcher(BaseWatcher):
                     "https": proxy_config.https_proxy or proxy_config.http_proxy,
                 }
             )
+        self.media_fetcher = SafeFetcher(credential_free_session(self.media_session), media_limits_for("truth_social"))
         self.proxy_failover = build_source_proxy_failover(
             self.source_name,
             proxy_config,
@@ -305,7 +307,7 @@ class TruthSocialWatcher(BaseWatcher):
                     saved_paths.append(self._download_binary_file(media_url, dest_path))
                     last_error = None
                     break
-                except requests.RequestException as exc:
+                except (requests.RequestException, FetchRefused) as exc:
                     last_error = exc
                     continue
             if last_error is not None:
@@ -322,20 +324,12 @@ class TruthSocialWatcher(BaseWatcher):
         return urls
 
     def _download_binary_file(self, url: str, dest_path: Path, timeout: int = TRUTH_MEDIA_TIMEOUT) -> Path:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.media_session.get(url, stream=True, timeout=bounded_timeout_seconds(timeout)) as response:
-            response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "")
-            inferred_ext = self._infer_extension_from_content_type(content_type)
-            final_path = dest_path
-            if not final_path.suffix and inferred_ext:
-                final_path = final_path.with_suffix(inferred_ext)
-            with open(final_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-        return final_path
+        return self.media_fetcher.download(
+            url,
+            dest_path,
+            timeout=bounded_timeout_seconds(timeout),
+            suffix_for=self._infer_extension_from_content_type,
+        )
 
     @staticmethod
     def _summarize_post_line(post: dict[str, Any]) -> str:

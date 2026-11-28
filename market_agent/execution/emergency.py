@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional
 
-from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+from market_agent.execution.risk_guard import HaltSwitch, halt_path_from_env
 from market_agent.symbols import canonicalize_execution_symbol
 
 
@@ -83,7 +83,7 @@ def flatten(
     halt_switch: Optional[HaltSwitch] = None,
     executor_for: Optional[Callable[[str], Any]] = None,
 ) -> Dict[str, Any]:
-    halt_switch = halt_switch or HaltSwitch(RiskLimits.from_env().halt_path)
+    halt_switch = halt_switch or HaltSwitch(halt_path_from_env())
     halt = halt_switch.halt(f"flatten: {reason}", actor="emergency_flatten")
     executor_for = executor_for or _executor_factory(reader)
     cancel_result = cancel_all(reader, executor_for=executor_for, reason="emergency_flatten")

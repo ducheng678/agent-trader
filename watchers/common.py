@@ -17,6 +17,8 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 from xml.etree.ElementTree import ParseError
 
+from .safe_fetch import safe_xml_fromstring
+
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
@@ -437,7 +439,7 @@ class RssWatcher(BaseWatcher):
         raw = resp.content or b""
         raw = raw.lstrip(b"\xef\xbb\xbf\x00 \t\r\n")
         try:
-            return ET.fromstring(raw)
+            return safe_xml_fromstring(raw)
         except ParseError:
             text = resp.text or ""
             text = text.lstrip("\ufeff\x00 \t\r\n")
@@ -447,7 +449,7 @@ class RssWatcher(BaseWatcher):
             starts = [i for i in [xml_start, rss_start, feed_start] if i >= 0]
             if starts:
                 text = text[min(starts):]
-            return ET.fromstring(text.encode("utf-8"))
+            return safe_xml_fromstring(text.encode("utf-8"))
 
     def _iter_items(self, root: ET.Element):
         items = root.findall("./channel/item")

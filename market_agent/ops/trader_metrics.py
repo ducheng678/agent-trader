@@ -116,6 +116,10 @@ class TraderMetrics:
             "security_verdicts_total", "Security verdicts by stage and action", ("stage", "action")
         )
         self.dead_letter_depth = r.gauge("event_dead_letter_depth", "Events waiting in the dead-letter stream")
+        self.security_policy_info = r.gauge(
+            "security_policy_info", "1 for the security policy preset and hash this process runs with", ("preset", "hash")
+        )
+        self._policy_labels: Optional[dict[str, str]] = None
         # Models
         self.llm_calls = r.counter("llm_calls_total", "Model calls by model and outcome", ("model", "outcome"))
         self.llm_call_duration = r.histogram(
@@ -130,6 +134,16 @@ class TraderMetrics:
         self._cost_today = 0.0
         self.set_llm_daily_budget(_budget_from_env())
         self.daily_loss_limit.set(_daily_loss_limit_from_env())
+        info = _policy_info_from_env()
+        if info is not None:
+            self.set_security_policy(info["preset"], info["hash"])
+
+    def set_security_policy(self, preset: str, policy_hash: str) -> None:
+        labels = {"preset": _label(preset), "hash": _label(policy_hash)}
+        if self._policy_labels is not None and self._policy_labels != labels:
+            self.security_policy_info.remove(self._policy_labels)
+        self._policy_labels = labels
+        self.security_policy_info.set(1.0, labels)
 
     def set_llm_daily_budget(self, usd: float) -> None:
         self.llm_daily_budget.set(max(0.0, float(usd or 0.0)))
@@ -162,6 +176,16 @@ def _daily_loss_limit_from_env() -> float:
         return 0.0
 
 
+def _policy_info_from_env() -> Optional[dict[str, str]]:
+    try:
+        from market_agent.security.policy import policy_info
+
+        return policy_info()
+    except Exception:
+        _logger.debug("security policy info unavailable", exc_info=True)
+        return None
+
+
 _metrics_lock = threading.Lock()
 _metrics: Optional[TraderMetrics] = None
 
@@ -183,6 +207,12 @@ def use_registry(registry: MetricsRegistry) -> TraderMetrics:
 
 
 # --------------------------------------------------------------------------- hooks
+
+
+@_never_raise
+def record_security_policy(preset: str, policy_hash: str) -> None:
+    """Export ``security_policy_info{preset, hash} 1`` (set once at start-up; Watchtower compares it with releases)."""
+    metrics().set_security_policy(preset, policy_hash)
 
 
 @_never_raise

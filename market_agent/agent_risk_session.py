@@ -4095,9 +4095,9 @@ class RiskSessionMixin:
         if callable(guard_getter):
             halt_status = guard_getter().halt_switch.halt(reason, actor="risk_session")
         else:
-            from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+            from market_agent.execution.risk_guard import HaltSwitch, halt_path_from_env
 
-            halt_status = HaltSwitch(RiskLimits.from_env().halt_path).halt(reason, actor="risk_session")
+            halt_status = HaltSwitch(halt_path_from_env()).halt(reason, actor="risk_session")
         self._audit_event(
             "risk_session_stop_placement_failed_flattened",
             {
