@@ -146,6 +146,8 @@ _TOKEN_SEGMENTS = {"token", "accesstoken", "refreshtoken", "authtoken", "apitoke
 _SEGMENT_SPLIT = re.compile(r"[_\-\s.:]+|(?<=[a-z0-9])(?=[A-Z])")
 _PRIVATE_KEY_RE = re.compile(r"(?<![0-9A-Za-z])0x[0-9a-fA-F]{64}(?![0-9A-Za-z])")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
+# Provider API keys that appear bare in exception text (OpenAI ``sk-...``/``sk-proj-...``, Anthropic ``sk-ant-...``).
+_PROVIDER_KEY_RE = re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}")
 _CREDENTIAL_NAME = (
     r"(?:[a-z0-9]+[_\-.])*"
     r"(?:(?:api|private|secret|access|signing|encryption|auth|client|wallet)[_\-]?key"
@@ -205,6 +207,7 @@ def redact_text(text: str) -> str:
         return text
     masked = _PRIVATE_KEY_RE.sub(REDACTED, text)
     masked = _BEARER_RE.sub("Bearer " + REDACTED, masked)
+    masked = _PROVIDER_KEY_RE.sub(REDACTED, masked)
     masked = _URL_CREDENTIALS_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}:{REDACTED}@", masked)
     masked = _QUOTED_ASSIGNMENT_RE.sub(_mask_quoted, masked)
     masked = _ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", masked)
@@ -243,6 +246,29 @@ class RedactingFilter(logging.Filter):
                 continue
             record.__dict__[key] = REDACTED if is_sensitive_key(key) and value not in (None, "") else redact(value)
         return True
+
+
+class RedactingFormatter(logging.Formatter):
+    """Wrap another formatter and redact its whole output (message, extras and traceback)."""
+
+    def __init__(self, inner: Optional[logging.Formatter] = None) -> None:
+        super().__init__()
+        self.inner = inner or logging.Formatter()
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_text(self.inner.format(record))
+
+
+def redact_logger_handlers(logger: logging.Logger) -> logging.Logger:
+    """Make every handler on ``logger`` redact its output (idempotent).
+
+    Used for loggers that keep their own formatter, such as the backend's JSON
+    logger (SEC-11), so that one redaction applies to every log line.
+    """
+    for handler in logger.handlers:
+        if not isinstance(handler.formatter, RedactingFormatter):
+            handler.setFormatter(RedactingFormatter(handler.formatter))
+    return logger
 
 
 # --------------------------------------------------------------------------- formatting

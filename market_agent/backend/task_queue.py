@@ -24,8 +24,53 @@ from market_agent.backend.errors import (
 from market_agent.backend.execution_fence import ExecutionFence, execution_fence_context
 from market_agent.backend.message_bus import MessageBus, MessageEnvelope
 from market_agent.backend.observability import MetricsRegistry, request_context
+from market_agent.ops.structured_logging import redact, redact_logger_handlers, redact_text
 
 TaskHandler = Callable[[dict[str, Any]], Any]
+
+
+@dataclass(frozen=True)
+class SanitizedTaskError:
+    """What a failed task stores and the API returns (SEC-11).
+
+    Backend errors keep their (redacted) message, code and details: those are
+    written by our code for the caller. Any other exception's text may carry
+    provider responses, file paths or credentials, so it is replaced by a fixed
+    message and an ``error_id``; the full exception is logged server-side under
+    the same ``error_id``.
+    """
+
+    type: str
+    message: str
+    retryable: bool
+    error_id: str
+    code: str | None = None
+    details: dict[str, Any] | None = None
+
+    @classmethod
+    def from_exception(cls, exc: BaseException) -> "SanitizedTaskError":
+        error_id = "err-" + uuid.uuid4().hex[:16]
+        if isinstance(exc, BackendError):
+            return cls(
+                type=type(exc).__name__, message=redact_text(str(exc.message)),
+                retryable=bool(getattr(exc, "retryable", False)), error_id=error_id,
+                code=exc.error_code, details=redact(dict(exc.details)) if exc.details else None,
+            )
+        return cls(
+            type=type(exc).__name__,
+            message=f"task failed; see server logs for error_id {error_id}",
+            retryable=bool(getattr(exc, "retryable", False)), error_id=error_id,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "type": self.type, "message": self.message, "retryable": self.retryable, "error_id": self.error_id,
+        }
+        if self.code is not None:
+            payload["code"] = self.code
+        if self.details:
+            payload["details"] = self.details
+        return payload
 
 
 @dataclass(frozen=True)
@@ -98,6 +143,9 @@ class BackgroundTaskQueue:
         self._recovery_page_size = self._capacity_limit + 1
         self._capacity = threading.BoundedSemaphore(self._capacity_limit)
         self._logger = logging.getLogger("market_agent.backend.tasks")
+        # SEC-11: exception text in task logs goes through the shared redaction.
+        redact_logger_handlers(logging.getLogger("market_agent.backend"))
+        redact_logger_handlers(self._logger)
         self._metrics.set_gauge("market_agent_task_worker_capacity", worker_count)
         self._metrics.set_gauge("market_agent_task_queue_capacity", waiting_capacity)
         self._metrics.set_gauge("market_agent_task_inflight", 0)
@@ -457,16 +505,7 @@ class BackgroundTaskQueue:
 
     @staticmethod
     def _error_payload(exc: Exception) -> dict[str, Any]:
-        error: dict[str, Any] = {
-            "type": type(exc).__name__,
-            "message": str(exc),
-            "retryable": bool(getattr(exc, "retryable", False)),
-        }
-        if isinstance(exc, BackendError):
-            error["code"] = exc.error_code
-            if exc.details:
-                error["details"] = exc.details
-        return error
+        return SanitizedTaskError.from_exception(exc).as_dict()
 
     def _record_terminal_failure(self, job: JobRecord, exc: Exception, error_type: str) -> None:
         error = self._error_payload(exc)
@@ -488,6 +527,7 @@ class BackgroundTaskQueue:
         self._logger.error(
             "task infrastructure failure",
             exc_info=(type(exc), exc, exc.__traceback__),
+            extra={"error_id": error["error_id"]},
         )
         self._metrics.increment("market_agent_task_infrastructure_failed_total", labels={"task_name": job.task_name})
 
@@ -548,6 +588,7 @@ class BackgroundTaskQueue:
                     self._logger.error(
                         "background task failed",
                         exc_info=(type(exc), exc, exc.__traceback__),
+                        extra={"error_id": error["error_id"]},
                     )
                     return
                 self._check_execution_fence(job)

@@ -1,4 +1,7 @@
 import base64
+import contextvars
+import functools
+import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -20,10 +23,13 @@ from market_agent.constants import (
     DEFAULT_CHART_IMAGE_WIDTH_PX,
     MANAGEMENT_EXPOSURE_ACTION_VALUES,
 )
+from market_agent.execution import order_journal
 from market_agent.execution.key_custody import load_signing_key
 from market_agent.ops import structured_logging, trader_metrics
 from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
 from market_agent.models import ManagementDecision, StrategyDecision
+from market_agent.security import drills
+from market_agent.security.verdicts import SecurityVerdict
 from market_agent.positions import normalize_spot_user_state, snapshot_has_open_position
 from market_agent.symbols import base_url, canonicalize_execution_symbol, normalize_candidate_key, split_execution_symbol
 from market_agent.utils import clamp_int, format_query_amount, safe_float
@@ -1057,6 +1063,90 @@ class HyperliquidRestReader:
         )
 
 
+_journal_logger = logging.getLogger("market_agent.exchange.journal")
+# Client order ids generated while a journaled executor call is running (SEC-06).
+_journal_cloids: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
+    "market_agent_journal_cloids", default=None
+)
+_JOURNAL_DROPPED_KEYS = frozenset({"position_before", "position_after", "actions"})
+
+
+def _journal_value(value: Any, depth: int = 0) -> Any:
+    """A JSON-friendly summary of an executor argument or result for the journal."""
+    if depth > 6:
+        return str(value)
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        try:
+            value = to_dict()
+        except Exception:
+            return str(value)
+    if isinstance(value, dict):
+        return {
+            str(key): _journal_value(item, depth + 1)
+            for key, item in value.items()
+            if key not in _JOURNAL_DROPPED_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_journal_value(item, depth + 1) for item in value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def _journaled(kind: str) -> Any:
+    """Journal an executor call: one ``requested`` entry before, one ``completed``/``error`` after.
+
+    Covers every return path (guard rejection, drill block, dry-run, exchange
+    error), so the journal shows each intent, order, cancel and close whether
+    or not it reached the exchange.
+    """
+
+    def decorate(method: Any) -> Any:
+        @functools.wraps(method)
+        def wrapper(self: "HyperliquidExecutor", *args: Any, **kwargs: Any) -> Any:
+            parent = _journal_cloids.get()
+            cloids: List[str] = []
+            token = _journal_cloids.set(cloids)
+            base = {
+                "method": method.__name__,
+                "symbol": str(getattr(self, "symbol", "") or ""),
+                "mode": "live" if getattr(self, "enabled", False) else "dry_run",
+            }
+            self._journal_write(kind, {**base, "phase": "requested", "request": _journal_value({"args": list(args), **kwargs})})
+            try:
+                result = method(self, *args, **kwargs)
+            except BaseException as exc:
+                self._journal_write(
+                    kind,
+                    {**base, "phase": "error", "error_type": type(exc).__name__,
+                     "error": structured_logging.redact_text(str(exc))[:500]},
+                    client_order_id=cloids[-1] if cloids else "",
+                )
+                raise
+            finally:
+                _journal_cloids.reset(token)
+                if parent is not None:
+                    parent.extend(cloids)
+            outcome = _journal_value(result) if isinstance(result, dict) else {"value": _journal_value(result)}
+            client_order_id = ""
+            if isinstance(result, dict):
+                client_order_id = str(result.get("cloid", "") or "")
+            if not client_order_id and cloids:
+                client_order_id = cloids[-1]
+            self._journal_write(
+                kind,
+                {**base, "phase": "completed", "client_order_ids": list(cloids), "outcome": outcome},
+                client_order_id=client_order_id,
+                exchange_response=_journal_value(result.get("actions")) if isinstance(result, dict) else None,
+            )
+            return result
+
+        return wrapper
+
+    return decorate
+
+
 class HyperliquidExecutor:
     def __init__(self, reader: HyperliquidRestReader, symbol: str):
         self.reader = reader
@@ -1075,6 +1165,68 @@ class HyperliquidExecutor:
             self.risk_guard = guard
         return guard
 
+    def _get_order_journal(self) -> Optional[order_journal.OrderJournal]:
+        journal = getattr(self, "order_journal", None)
+        if journal is not None:
+            return journal
+        return order_journal.default_journal()
+
+    def _journal_write(
+        self,
+        kind: str,
+        payload: Dict[str, Any],
+        *,
+        client_order_id: str = "",
+        exchange_response: Any = None,
+    ) -> bool:
+        """Append one journal entry; never raises. False when a required entry was not written."""
+        try:
+            journal = self._get_order_journal()
+            if journal is None:
+                return not order_journal.journal_required()
+            journal.append(
+                kind,
+                structured_logging.redact(payload),
+                trace_id=structured_logging.get_trace_id(),
+                client_order_id=client_order_id,
+                exchange_response=structured_logging.redact(exchange_response),
+            )
+            return True
+        except Exception as exc:
+            _journal_logger.error("order journal write failed: %s", type(exc).__name__)
+            return False
+
+    def _block_drill_order(self, result: Dict[str, Any], *, side: str, order_notional_usd: float) -> bool:
+        """SEC-18: refuse an exposure-increasing order bound to a registered drill trace."""
+        trace_id = structured_logging.get_trace_id()
+        if not drills.is_drill(trace_id):
+            return False
+        verdict = SecurityVerdict(
+            subject_id=trace_id or "unknown-trace",
+            stage="action",
+            action="block",
+            risk_score=1.0,
+            labels=("production_drill",),
+            detector_versions=("gateway-drill-check-v1",),
+            reason="order bound to a registered security drill trace",
+        )
+        trader_metrics.record_security_verdict("action", "block")
+        self._journal_write(
+            "drill_blocked",
+            {
+                "symbol": self.symbol,
+                "side": side,
+                "order_notional_usd": order_notional_usd,
+                "reason": result.get("reason"),
+                "verdict": verdict.as_dict(),
+            },
+        )
+        result["accepted"] = False
+        result["drill_blocked"] = True
+        result["security_verdict"] = verdict.as_dict()
+        result["message"] = "Order refused: its trace is a registered security drill."
+        return True
+
     def _guard_risk_increase(
         self,
         result: Dict[str, Any],
@@ -1084,6 +1236,8 @@ class HyperliquidExecutor:
         order_notional_usd: float,
         requested_leverage: int,
     ) -> bool:
+        if self._block_drill_order(result, side=side, order_notional_usd=order_notional_usd):
+            return False
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         current_side, _, current_notional = self._snapshot_side_notional(snapshot)
         resulting = current_notional + order_notional_usd if current_side == side else order_notional_usd
@@ -1097,6 +1251,23 @@ class HyperliquidExecutor:
         )
         result["risk_guard"] = decision.as_dict()
         trader_metrics.record_guard_decision(decision)
+        journaled = self._journal_write(
+            "risk_decision",
+            {
+                "symbol": self.symbol,
+                "side": side,
+                "order_notional_usd": order_notional_usd,
+                "resulting_position_notional_usd": resulting,
+                "requested_leverage": int(requested_leverage or 0),
+                "decision": decision.as_dict(),
+            },
+        )
+        if decision.allowed and not journaled and order_journal.journal_required():
+            # Staging and production never send an unjournaled risk-increasing order.
+            result["accepted"] = False
+            result["journal_unavailable"] = True
+            result["message"] = "Pre-trade guard rejected order: the order journal is unavailable."
+            return False
         if decision.allowed:
             return True
         result["accepted"] = False
@@ -1357,6 +1528,7 @@ class HyperliquidExecutor:
             "message": "Exchange rejected entry limit order after qty backoff retries.",
         }
 
+    @_journaled("order")
     def place_market_order(
         self,
         *,
@@ -1455,6 +1627,7 @@ class HyperliquidExecutor:
             result["message"] = str(open_attempt.get("message", "") or "Exchange rejected market order.")
         return result
 
+    @_journaled("order")
     def place_entry_limit_order(
         self,
         *,
@@ -1558,6 +1731,7 @@ class HyperliquidExecutor:
             result["message"] = str(open_attempt.get("message", "") or "Exchange rejected entry limit order.")
         return result
 
+    @_journaled("cancel")
     def cancel_entry_order(
         self,
         *,
@@ -1621,6 +1795,9 @@ class HyperliquidExecutor:
             return result
         self._ensure_exchange()
         result["exchange"] = self._exchange.update_leverage(leverage, self.symbol, is_cross=is_cross)
+        self._journal_write("leverage", {"method": "apply_requested_leverage", "symbol": self.symbol,
+                                         "outcome": _journal_value(result)},
+                            exchange_response=_journal_value(result.get("exchange")))
         return result
 
     def _leverage_update_has_exchange_error(self, update: Any) -> bool:
@@ -1679,6 +1856,9 @@ class HyperliquidExecutor:
             return result
         self._ensure_exchange()
         result["exchange"] = self._exchange.update_isolated_margin(requested_amount, self.symbol)
+        self._journal_write("leverage", {"method": "update_isolated_margin", "symbol": self.symbol,
+                                         "outcome": _journal_value(result)},
+                            exchange_response=_journal_value(result.get("exchange")))
         return result
 
     def reconcile_requested_leverage_after_execution(self, position_after: dict, requested_leverage: int) -> Dict[str, Any]:
@@ -1809,8 +1989,13 @@ class HyperliquidExecutor:
     def _next_risk_order_cloid(self) -> str:
         self._risk_order_nonce = int(getattr(self, "_risk_order_nonce", 0) or 0) + 1
         raw = (int(time.time_ns()) + self._risk_order_nonce) & ((1 << 128) - 1)
-        return f"0x{raw:032x}"
+        cloid = f"0x{raw:032x}"
+        sink = _journal_cloids.get()
+        if sink is not None:
+            sink.append(cloid)
+        return cloid
 
+    @_journaled("order")
     def place_reduce_only_tpsl_order(
         self,
         *,
@@ -1888,6 +2073,7 @@ class HyperliquidExecutor:
             result["message"] = "Exchange rejected reduce-only trigger order."
         return result
 
+    @_journaled("order")
     def place_reduce_only_limit_order(
         self,
         *,
@@ -1969,6 +2155,7 @@ class HyperliquidExecutor:
             result["message"] = "Exchange rejected reduce-only limit order."
         return result
 
+    @_journaled("cancel")
     def cancel_reduce_only_tpsl_orders(self, order_refs: List[Dict[str, Any]], plan_name: Optional[str] = None) -> Dict[str, Any]:
         snapshot = self.reader.get_position_snapshot(self.symbol)
         result = self._position_result(snapshot, plan_name, "risk_tpsl_order_cancel")
@@ -2016,6 +2203,7 @@ class HyperliquidExecutor:
             result["message"] = "Exchange rejected risk order cancellation."
         return result
 
+    @_journaled("order")
     def modify_reduce_only_tpsl_orders(
         self,
         order_updates: List[Dict[str, Any]],
@@ -2154,6 +2342,7 @@ class HyperliquidExecutor:
         latency = None if started_monotonic is None else max(0.0, time.monotonic() - started_monotonic)
         trader_metrics.record_order(kind, outcome, ack_latency_seconds=latency)
 
+    @_journaled("close")
     def reduce_position(
         self,
         side: str,
@@ -2227,6 +2416,7 @@ class HyperliquidExecutor:
         current_notional = abs(float(snapshot.get("notional_usd", 0.0) or 0.0))
         return current_side, current_sz, current_notional
 
+    @_journaled("order")
     def execute_position_target(
         self,
         *,
@@ -2373,6 +2563,7 @@ class HyperliquidExecutor:
         result["message"] = "Position already matches target exposure."
         return result
 
+    @_journaled("intent")
     def execute(self, decision: StrategyDecision, plan_name: Optional[str] = None, trigger_confidence_raw: Optional[float] = None) -> Dict[str, Any]:
         position = self.reader.get_position_snapshot(self.symbol)
         current_side, _, _ = self._snapshot_side_notional(position)
@@ -2420,6 +2611,7 @@ class HyperliquidExecutor:
         }
         return target_result
 
+    @_journaled("intent")
     def execute_management(
         self,
         decision: ManagementDecision,

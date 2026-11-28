@@ -36,3 +36,6 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
     monkeypatch.delenv("TRADING_HALTED", raising=False)
     monkeypatch.setenv("RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS", "0")
     monkeypatch.setenv("HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS", "0")
+    # The executor journals every order (SEC-06); keep the journal out of the tree.
+    monkeypatch.setenv("ORDER_JOURNAL_PATH", str(tmp_path / "journal" / "orders.jsonl"))
+    monkeypatch.setenv("SECURITY_DRILL_REGISTRY_PATH", str(tmp_path / "drills.json"))

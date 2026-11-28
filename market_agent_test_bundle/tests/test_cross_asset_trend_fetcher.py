@@ -197,8 +197,8 @@ def test_finnhub_quote_client_builds_quote_only_bar() -> None:
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
-        def get(self, url: str, params: dict, timeout=None):
-            self.calls.append({"url": url, "params": dict(params), "timeout": timeout})
+        def get(self, url: str, params: dict, headers=None, timeout=None):
+            self.calls.append({"url": url, "params": dict(params), "headers": dict(headers or {}), "timeout": timeout})
             return FakeResponse()
 
     client = FinnhubQuoteClient()
@@ -208,7 +208,9 @@ def test_finnhub_quote_client_builds_quote_only_bar() -> None:
     bars, meta = client.fetch_quote_bar("hyg")
 
     assert client.session.calls[0]["params"]["symbol"] == "HYG"
-    assert client.session.calls[0]["params"]["token"] == "test-token"
+    # SEC-11: the key travels in a header, not the query string.
+    assert "token" not in client.session.calls[0]["params"]
+    assert client.session.calls[0]["headers"]["X-Finnhub-Token"] == "test-token"
     assert len(bars) == 1
     assert bars[0].close == pytest.approx(80.4)
     assert bars[0].quote_only is True

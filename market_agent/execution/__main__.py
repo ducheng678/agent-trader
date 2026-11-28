@@ -15,6 +15,16 @@ take-profit orders. ``flatten`` halts first, cancels every resting order, then
 closes every position at market. Both need ``ENABLE_LIVE_TRADING=true`` to act;
 otherwise they print what they would do. Exit code 1 means at least one step
 failed; read the ``failed`` list.
+
+Order journal (SEC-06)::
+
+    python -m market_agent.execution journal verify    # exit 1 on any chain break
+    python -m market_agent.execution journal tail -n 20
+    python -m market_agent.execution journal ship      # copy new entries off-host
+
+``verify`` checks every entry's sequence, hash link and (with
+``ORDER_JOURNAL_KEY_FILE``) HMAC. ``ship`` copies entries newer than the ship
+cursor to ``ORDER_JOURNAL_SHIP_DIR`` and/or ``ORDER_JOURNAL_SHIP_URL``.
 """
 
 from __future__ import annotations
@@ -36,6 +46,28 @@ def _reader() -> HyperliquidRestReader:
     return HyperliquidRestReader()
 
 
+def _journal_command(args: argparse.Namespace) -> int:
+    from market_agent.execution import order_journal
+
+    try:
+        journal = order_journal.OrderJournal.from_env()
+    except order_journal.JournalError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 2
+    if args.journal_command == "verify":
+        verified = journal.verify(require_hmac=True if args.require_hmac else None)
+        output = {"path": str(journal.path), **verified.as_dict()}
+        print(json.dumps(output, sort_keys=True))
+        return 0 if verified.ok else 1
+    if args.journal_command == "tail":
+        for entry in journal.tail(max(1, int(args.count))):
+            print(json.dumps(entry, sort_keys=True))
+        return 0
+    shipped = order_journal.ship_pending(journal, order_journal.sinks_from_env(key=journal.hmac_key))
+    print(json.dumps(shipped, sort_keys=True))
+    return 0 if shipped.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m market_agent.execution")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -49,7 +81,16 @@ def main(argv: list[str] | None = None) -> int:
     flat = sub.add_parser("flatten", help="Halt, cancel every order and close every position")
     flat.add_argument("--reason", required=True)
     flat.add_argument("--yes", action="store_true", help="Confirm")
+    journal = sub.add_parser("journal", help="Verify, tail or ship the order journal")
+    journal_sub = journal.add_subparsers(dest="journal_command", required=True)
+    verify = journal_sub.add_parser("verify", help="Check the whole hash chain")
+    verify.add_argument("--require-hmac", action="store_true", help="Fail when entries are not signed")
+    tail = journal_sub.add_parser("tail", help="Print the last entries")
+    tail.add_argument("-n", "--count", type=int, default=20)
+    journal_sub.add_parser("ship", help="Copy new entries to the configured off-host sinks")
     args = parser.parse_args(argv)
+    if args.command == "journal":
+        return _journal_command(args)
     switch = HaltSwitch(RiskLimits.from_env().halt_path)
     if args.command in {"cancel-all", "flatten"} and not args.yes:
         print(f"Refusing to run {args.command} without --yes.", file=sys.stderr)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hmac
 import json
 from hashlib import sha256
 import logging
@@ -33,19 +32,35 @@ from market_agent.backend.api_contracts import (
     WorkflowStatusResponse,
     WorkflowSubmissionRequest,
 )
+from market_agent.backend.api_security import (
+    ALL_SCOPES,
+    ApiSecurity,
+    BodySizeLimitMiddleware,
+    Principal,
+    RedisNonceStore,
+    RedisRateLimiter,
+    SecurityAuditLog,
+    STRICT_ENVIRONMENTS,
+    TokenBucketLimiter,
+    TokenRegistry,
+    TokenRegistryError,
+    is_development,
+)
 from market_agent.backend.container import BackendContainer
 from market_agent.backend.database import JobRecord
 from market_agent.backend.errors import (
     AuthenticationError,
     AuthorizationError,
     BackendError,
+    ConfigurationError,
     DependencyUnavailableError,
     NotFoundError,
     ValidationError,
 )
 from market_agent.backend.observability import current_request_id, request_context
 from market_agent.workflow_tracing import TraceContext, TraceId
-from market_agent.workflow_capabilities import CapabilityScope, CapabilityDeniedError
+from market_agent.ops.structured_logging import redact, redact_logger_handlers, redact_text
+from market_agent.workflow_capabilities import CapabilityDeniedError, InMemoryNonceStore
 from market_agent.workflow_contracts import WorkflowRequest, WorkflowResult
 from market_agent.workflow_execution_backend import ExecutionRegistrationError
 from market_agent.workflow_harness import InvalidHarnessInputError, UnknownHarnessRunError
@@ -53,15 +68,26 @@ from market_agent.workflow_harness_contracts import HarnessSessionView, RunState
 
 _logger = logging.getLogger("market_agent.backend.api")
 _request_id_pattern = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+DEFAULT_SECURITY_AUDIT_LOG_PATH = "runtime/security/api_audit.jsonl"
+
+
+class RateLimitedError(BackendError):
+    status_code = 429
+    error_code = "rate_limited"
+
+    def __init__(self, retry_after_seconds: int):
+        super().__init__("rate limit exceeded", {"retry_after_seconds": int(retry_after_seconds)})
+        self.retry_after_seconds = int(retry_after_seconds)
 
 
 def _task_response(job: JobRecord) -> TaskStatusResponse:
+    # SEC-11: task results and errors pass the same redaction as the logs.
     return TaskStatusResponse(
         job_id=job.job_id,
         task_name=job.task_name,
         status=job.status,
-        result=job.result,
-        error=job.error,
+        result=redact(job.result),
+        error=redact(job.error),
         attempt_count=job.attempt_count,
         max_attempts=job.max_attempts,
         created_at=job.created_at,
@@ -161,12 +187,64 @@ def _resolve_idempotency_key(body_value: str | None, header_value: str | None) -
 
 
 def _safe_validation_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{key: value for key, value in error.items() if key not in {"input", "url"}} for error in errors]
+    return [redact({key: value for key, value in error.items() if key not in {"input", "url", "ctx"}}) for error in errors]
+
+
+def _client_ip(request: Request) -> str:
+    client = request.client
+    return str(getattr(client, "host", "") or "unknown")
+
+
+def _build_security(container: BackendContainer) -> ApiSecurity:
+    settings = container.settings
+    environment = str(settings.environment or "").strip().lower()
+    tokens_file = str(getattr(settings, "api_tokens_file", "") or "").strip()
+    try:
+        registry = TokenRegistry.from_file(tokens_file) if tokens_file else TokenRegistry()
+    except TokenRegistryError as error:
+        raise ConfigurationError(str(error)) from None
+    if environment in STRICT_ENVIRONMENTS and not len(registry):
+        raise ConfigurationError(
+            "MARKET_AGENT_API_TOKENS_FILE with per-principal scoped tokens is required in staging and production; "
+            "the single MARKET_AGENT_API_TOKEN is accepted only in development"
+        )
+    principal_rate = float(getattr(settings, "api_rate_limit_per_minute", 120.0))
+    ip_rate = float(getattr(settings, "api_ip_rate_limit_per_minute", 240.0))
+    principal_limiter: Any = TokenBucketLimiter(principal_rate)
+    ip_limiter: Any = TokenBucketLimiter(ip_rate)
+    nonce_store: Any = InMemoryNonceStore()
+    if settings.redis_url:
+        try:
+            import redis
+
+            client = redis.Redis.from_url(settings.redis_url)
+            prefix = f"market-agent:{settings.tenant_id}"
+            principal_limiter = RedisRateLimiter(client, principal_rate, prefix=prefix + ":rl:principal",
+                                                 fallback=principal_limiter)
+            ip_limiter = RedisRateLimiter(client, ip_rate, prefix=prefix + ":rl:ip", fallback=ip_limiter)
+            nonce_store = RedisNonceStore(client, prefix=prefix + ":nonce")
+        except Exception:  # keep the in-process limiters
+            _logger.error("redis-backed rate limits unavailable; using in-process limits")
+    audit_path = str(getattr(settings, "security_audit_log_path", "") or "").strip()
+    if not audit_path and environment in STRICT_ENVIRONMENTS:
+        audit_path = DEFAULT_SECURITY_AUDIT_LOG_PATH
+    return ApiSecurity(
+        environment=environment,
+        registry=registry,
+        legacy_token=str(settings.api_token or ""),
+        principal_limiter=principal_limiter,
+        ip_limiter=ip_limiter,
+        nonce_store=nonce_store,
+        audit=SecurityAuditLog(audit_path or None),
+    )
 
 
 def create_app(container: BackendContainer | None = None) -> FastAPI:
     owns_container = container is None
     resolved_container = container or BackendContainer.create()
+    security = _build_security(resolved_container)
+    redact_logger_handlers(logging.getLogger("market_agent.backend"))
+    development = is_development(resolved_container.settings.environment)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -180,10 +258,13 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         title="Market Agent Backend",
         version="1.0.0",
         lifespan=lifespan,
-        docs_url="/docs",
+        # SEC-08: interactive docs and the schema only in development.
+        docs_url="/docs" if development else None,
+        openapi_url="/openapi.json" if development else None,
         redoc_url=None,
     )
     app.state.container = resolved_container
+    app.state.security = security
 
     @app.middleware("http")
     async def attach_request_context(request: Request, call_next: Any):
@@ -209,6 +290,15 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             except Exception:
                 response = JSONResponse(status_code=503, content=jsonable_encoder(ErrorResponse(
                     error="dependency_unavailable", message="request observability is unavailable", request_id=request_id)))
+            if response is None and not request.url.path.startswith("/health/"):
+                ip_decision = security.ip_limiter.hit(_client_ip(request))
+                if not ip_decision.allowed:
+                    security.audit.write("rate_limited", scope="ip", ip=_client_ip(request),
+                                         route=request.url.path, trace_id=trace.trace_id)
+                    response = JSONResponse(status_code=429, content=jsonable_encoder(ErrorResponse(
+                        error="rate_limited", message="rate limit exceeded", request_id=request_id,
+                        details={"retry_after_seconds": ip_decision.retry_after_seconds})),
+                        headers={"Retry-After": str(ip_decision.retry_after_seconds)})
             if response is None:
                 try:
                     response = await call_next(request)
@@ -233,18 +323,44 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                     "market_agent_observability_failures_total", labels={"phase": "request_completion"}
                 )
                 _logger.error("request completion observability unavailable")
+        if not request.url.path.startswith("/health/"):
+            security.audit.write(
+                "api_request", principal=getattr(request.state, "principal_name", "") or "",
+                route=_route_label(request), method=method, status=status_code,
+                ip=_client_ip(request), trace_id=trace.trace_id,
+            )
         response.headers.update(_response_headers(request))
         return response
 
-    def require_api_token(authorization: str | None = Header(default=None)) -> None:
-        expected_token = resolved_container.settings.api_token
-        if not expected_token:
-            return
-        scheme, separator, supplied_token = str(authorization or "").partition(" ")
-        if not separator or scheme.lower() != "bearer" or not supplied_token.strip():
-            raise AuthenticationError("valid bearer token required")
-        if not hmac.compare_digest(supplied_token.strip(), expected_token):
-            raise AuthenticationError("valid bearer token required")
+    def require_scope(scope: str) -> Any:
+        """Dependency: authenticate the bearer token, check ``scope``, apply the per-principal limit."""
+
+        def dependency(request: Request, authorization: str | None = Header(default=None)) -> Principal:
+            trace_id = getattr(getattr(request.state, "trace_context", None), "trace_id", "")
+            if authorization is None and security.anonymous_allowed:
+                principal = Principal(name="anonymous-dev", scopes=frozenset({ALL_SCOPES}), source="development")
+            else:
+                scheme, separator, supplied_token = str(authorization or "").partition(" ")
+                supplied = supplied_token.strip()
+                found = security.authenticate(supplied) if separator and scheme.lower() == "bearer" and supplied else None
+                if found is None:
+                    security.audit.write("auth_denied", route=_route_label(request), ip=_client_ip(request),
+                                         trace_id=trace_id)
+                    raise AuthenticationError("valid bearer token required")
+                principal = found
+            request.state.principal_name = principal.name
+            if not principal.allows(scope):
+                security.audit.write("scope_denied", principal=principal.name, scope=scope,
+                                     route=_route_label(request), ip=_client_ip(request), trace_id=trace_id)
+                raise AuthorizationError("token scope does not permit this route", {"required_scope": scope})
+            decision = security.principal_limiter.hit(principal.name)
+            if not decision.allowed:
+                security.audit.write("rate_limited", scope="principal", principal=principal.name,
+                                     route=_route_label(request), trace_id=trace_id)
+                raise RateLimitedError(decision.retry_after_seconds)
+            return principal
+
+        return dependency
 
     def require_harness():
         kernel = getattr(resolved_container, "harness_kernel", None)
@@ -264,25 +380,35 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             raise DependencyUnavailableError("prompt release manager is not configured")
         return manager
 
-    def require_admin_capability(request: Request, action: str) -> None:
-        """Require a separate, scoped admin grant for mutating operations."""
+    def require_admin_capability(request: Request, action: str, principal: Principal) -> None:
+        """Require a separate, scoped admin grant for mutating operations.
 
+        Outside development the caller sends ``X-Admin-Capability`` (minted for
+        ``admin_capability_scope(principal=<its API principal>, tenant_id, nonce)``)
+        and ``X-Admin-Nonce``. Each nonce is accepted once.
+        """
+
+        trace_id = get_request_trace(request).trace_id
         if resolved_container.settings.environment not in {"production", "prod", "staging"}:
+            security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id)
             return
         verifier = getattr(resolved_container, "admin_capability_verifier", None)
         token = request.headers.get("X-Admin-Capability")
-        if verifier is None or not token:
-            raise AuthorizationError("scoped admin capability required")
-        scope = CapabilityScope(
-            actor_id=request.headers.get("X-Agent-ID", "admin-api"),
-            task_id="admin-api",
-            tenant_id=resolved_container.settings.tenant_id,
-            trace_id=get_request_trace(request).trace_id,
-        )
+        nonce = request.headers.get("X-Admin-Nonce", "")
+        if verifier is None or not token or not nonce:
+            security.audit.write("capability_denied", principal=principal.name, action=action,
+                                 reason="missing_capability_or_nonce", trace_id=trace_id)
+            raise AuthorizationError("scoped admin capability and nonce required")
         try:
-            verifier.authorize(token, scope=scope, action=action)
+            verifier.authorize_admin(token, principal=principal.name, tenant_id=resolved_container.settings.tenant_id,
+                                     nonce=nonce, action=action, nonce_store=security.nonce_store)
         except CapabilityDeniedError as error:
-            raise AuthorizationError("scoped admin capability denied") from error
+            replay = error.denial.code == "admin_nonce_replayed"
+            security.audit.write("nonce_replay" if replay else "capability_denied", principal=principal.name,
+                                 action=action, reason=error.denial.code, trace_id=trace_id)
+            raise AuthorizationError("admin capability nonce was already used" if replay
+                                     else "scoped admin capability denied") from error
+        security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id)
 
     def prompt_release_response(manager: Any) -> PromptReleaseResponse:
         pin = manager.current()
@@ -315,11 +441,14 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         request_id = current_request_id() or _request_id(request)
         payload = ErrorResponse(
             error=exc.error_code,
-            message=exc.message,
+            message=redact_text(str(exc.message)),
             request_id=request_id,
-            details=exc.details,
+            details=redact(exc.details),
         )
-        return JSONResponse(status_code=exc.status_code, content=jsonable_encoder(payload), headers=_response_headers(request))
+        headers = _response_headers(request)
+        if isinstance(exc, RateLimitedError):
+            headers["Retry-After"] = str(exc.retry_after_seconds)
+        return JSONResponse(status_code=exc.status_code, content=jsonable_encoder(payload), headers=headers)
 
     @app.exception_handler(Exception)
     async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -346,12 +475,13 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         return HealthResponse(status=status, components=components)
 
     @app.get("/v1/prompt-releases/current", response_model=PromptReleaseResponse, tags=["prompts"])
-    def current_prompt_release(_: None = Depends(require_api_token)) -> PromptReleaseResponse:
+    def current_prompt_release(_: Principal = Depends(require_scope("prompts:read"))) -> PromptReleaseResponse:
         return prompt_release_response(require_prompt_manager())
 
     @app.post("/v1/prompt-releases/{release_id}:activate", response_model=PromptReleaseActivationResponse, tags=["prompts"])
-    def activate_prompt_release(request: Request, release_id: str, _: None = Depends(require_api_token)) -> PromptReleaseActivationResponse:
-        require_admin_capability(request, "prompt.activate")
+    def activate_prompt_release(request: Request, release_id: str,
+                                principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptReleaseActivationResponse:
+        require_admin_capability(request, "prompt.activate", principal)
         manager = require_prompt_manager()
         activation = manager.activate(release_id)
         current = prompt_release_response(manager)
@@ -359,8 +489,9 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                                                previous_release_id=activation.previous_release_id)
 
     @app.post("/v1/prompt-releases:rollback", response_model=PromptReleaseActivationResponse, tags=["prompts"])
-    def rollback_prompt_release(request: Request, _: None = Depends(require_api_token)) -> PromptReleaseActivationResponse:
-        require_admin_capability(request, "prompt.rollback")
+    def rollback_prompt_release(request: Request,
+                                principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptReleaseActivationResponse:
+        require_admin_capability(request, "prompt.rollback", principal)
         manager = require_prompt_manager()
         activation = manager.rollback_previous()
         current = prompt_release_response(manager)
@@ -378,7 +509,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         task_name: str,
         body: TaskSubmissionRequest,
         idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
-        _: None = Depends(require_api_token),
+        _: Principal = Depends(require_scope("tasks:write")),
     ) -> TaskAcceptedResponse:
         if task_name == "execute_harness_workflow":
             raise AuthorizationError(
@@ -409,7 +540,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         request: Request,
         body: WorkflowSubmissionRequest,
         idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
-        _: None = Depends(require_api_token),
+        _: Principal = Depends(require_scope("workflows:write")),
     ) -> WorkflowAcceptedResponse:
         kernel = require_harness()
         require_harness_workflow()
@@ -472,14 +603,15 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         )
 
     @app.get("/v1/workflows/{run_id}", response_model=WorkflowStatusResponse, tags=["workflows"])
-    def get_workflow(run_id: str, _: None = Depends(require_api_token)) -> WorkflowStatusResponse:
+    def get_workflow(run_id: str, _: Principal = Depends(require_scope("workflows:read"))) -> WorkflowStatusResponse:
         view = workflow_view(require_harness(), run_id)
         job = resolved_container.task_queue.get_job_by_idempotency_key(run_id)
         return workflow_status(view, job)
 
     @app.post("/v1/workflows/{run_id}:cancel", response_model=WorkflowStatusResponse, tags=["workflows"])
-    def cancel_workflow(request: Request, run_id: str, _: None = Depends(require_api_token)) -> WorkflowStatusResponse:
-        require_admin_capability(request, "workflow.cancel")
+    def cancel_workflow(request: Request, run_id: str,
+                        principal: Principal = Depends(require_scope("workflows:admin"))) -> WorkflowStatusResponse:
+        require_admin_capability(request, "workflow.cancel", principal)
         kernel = require_harness()
         resolved_container.cancellation_registry.cancel(run_id)
         kernel.cancel(run_id, "api_cancellation")
@@ -490,7 +622,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.get("/v1/workflows/{run_id}/events", response_model=WorkflowEventListResponse, tags=["workflows"])
     def get_workflow_events(run_id: str, after_sequence: int = Query(default=0, ge=0),
                             limit: int = Query(default=100, ge=1, le=500),
-                            _: None = Depends(require_api_token)) -> WorkflowEventListResponse:
+                            _: Principal = Depends(require_scope("workflows:read"))) -> WorkflowEventListResponse:
         kernel = require_harness()
         # Establish existence through the authoritative projection first; a
         # direct empty event-store read cannot distinguish an unknown run.
@@ -500,19 +632,19 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         page = selected[:limit]
         return WorkflowEventListResponse(items=[WorkflowEventResponse(
             sequence=event.sequence, event_type=event.event_type,
-            state_revision=event.state_revision, payload=dict(event.payload),
+            state_revision=event.state_revision, payload=redact(dict(event.payload)),
         ) for event in page], next_cursor=page[-1].sequence if page else after_sequence,
             has_more=len(selected) > len(page))
 
     @app.get("/v1/tasks/{job_id}", response_model=TaskStatusResponse, tags=["tasks"])
-    def get_task(job_id: str, _: None = Depends(require_api_token)) -> TaskStatusResponse:
+    def get_task(job_id: str, _: Principal = Depends(require_scope("tasks:read"))) -> TaskStatusResponse:
         return _task_response(resolved_container.task_queue.get_job(job_id))
 
     @app.get("/v1/tasks/{job_id}/events", response_model=TaskEventListResponse, tags=["tasks"])
     def get_task_events(
         job_id: str,
         limit: int = Query(default=100, ge=1, le=1000),
-        _: None = Depends(require_api_token),
+        _: Principal = Depends(require_scope("tasks:read")),
     ) -> TaskEventListResponse:
         events = resolved_container.task_queue.list_events(job_id, limit=limit)
         return TaskEventListResponse(
@@ -521,7 +653,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                     event_id=event.event_id,
                     job_id=event.job_id,
                     event_type=event.event_type,
-                    payload=event.payload,
+                    payload=redact(event.payload),
                     created_at=event.created_at,
                 )
                 for event in events
@@ -529,7 +661,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         )
 
     @app.get("/metrics", response_class=PlainTextResponse, tags=["operations"])
-    def metrics(_: None = Depends(require_api_token)) -> PlainTextResponse:
+    def metrics(_: Principal = Depends(require_scope("metrics:read"))) -> PlainTextResponse:
         resolved_container.readiness()
         return PlainTextResponse(resolved_container.metrics.render_prometheus() + resolved_container.observability.metrics.render_prometheus(),
                                  media_type="text/plain; version=0.0.4")
@@ -537,7 +669,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.get("/v1/traces/{trace_id}", response_model=TraceQueryResponse, tags=["operations"])
     def get_trace(trace_id: TraceId, after_sequence: int = Query(default=0, ge=0),
                   limit: int = Query(default=100, ge=1, le=500),
-                  _: None = Depends(require_api_token)) -> TraceQueryResponse:
+                  _: Principal = Depends(require_scope("traces:read"))) -> TraceQueryResponse:
         try:
             page = resolved_container.observability.query(trace_id, after_sequence=after_sequence, limit=limit)
         except Exception:
@@ -547,4 +679,6 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             next_cursor=page.next_cursor, oldest_available_sequence=page.oldest_available_sequence,
             has_more=page.has_more, truncated=page.truncated)
 
+    # Outermost: refuse oversized bodies before any route or dependency runs.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=int(getattr(resolved_container.settings, "api_max_body_bytes", 1048576)))
     return app

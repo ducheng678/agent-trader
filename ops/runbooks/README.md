@@ -35,3 +35,10 @@ One runbook per alert in `ops/alerts/agent-trader.rules.yml`.
 - Trader logs (JSON when `LOG_FORMAT=json`): filter by `level` and `event`, then follow one `trace_id` from the watcher event to the order.
 - Grafana dashboard **agent-trader operations** (`ops/dashboards/agent-trader.json`).
 - Metrics: `curl -s http://127.0.0.1:9310/metrics` (trader), `:9311/metrics` (watcher).
+
+## Security procedures
+
+Not tied to a single alert:
+
+- [incident-playbook.md](incident-playbook.md): classify, contain, communicate and review a security incident.
+- [key-rotation.md](key-rotation.md): emergency rotation of the Hyperliquid agent wallet, model provider keys, Truth Social cookie, web_trade token, API tokens and journal/event signing keys.

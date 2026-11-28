@@ -86,6 +86,12 @@ class BackendSettings:
     workflow_response_cache_ttl_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_WORKFLOW_CACHE_TTL_SECONDS", 300.0))
     local_knowledge_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_LOCAL_KNOWLEDGE_PATH", "config/local_knowledge.jsonl")))
     admin_capability_secret: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_ADMIN_CAPABILITY_SECRET"))
+    # SEC-08: per-principal scoped tokens, rate limits and body limits.
+    api_tokens_file: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_API_TOKENS_FILE"))
+    api_rate_limit_per_minute: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE", 120.0))
+    api_ip_rate_limit_per_minute: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_IP_RATE_LIMIT_PER_MINUTE", 240.0))
+    api_max_body_bytes: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_API_MAX_BODY_BYTES", 1048576))
+    security_audit_log_path: str = field(default_factory=lambda: _environment_value("SECURITY_AUDIT_LOG_PATH"))
 
     @classmethod
     def from_env(cls) -> "BackendSettings":
@@ -121,8 +127,18 @@ class BackendSettings:
         environment = str(self.environment).strip().lower()
         if type(self.legacy_playbook_api_enabled) is not bool:
             raise ConfigurationError("legacy_playbook_api_enabled must be a boolean")
-        if (environment in {"production", "prod", "staging"} or normalized_host not in local_hosts) and not str(self.api_token).strip():
-            raise ConfigurationError("MARKET_AGENT_API_TOKEN is required outside local-only development")
+        if ((environment in {"production", "prod", "staging"} or normalized_host not in local_hosts)
+                and not str(self.api_token).strip() and not str(self.api_tokens_file).strip()):
+            raise ConfigurationError(
+                "MARKET_AGENT_API_TOKENS_FILE (or, in development only, MARKET_AGENT_API_TOKEN) "
+                "is required outside local-only development"
+            )
+        for name in ("api_rate_limit_per_minute", "api_ip_rate_limit_per_minute"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ConfigurationError(f"{name} must be finite and non-negative (0 disables it)")
+        if type(self.api_max_body_bytes) is not int or not 1024 <= self.api_max_body_bytes <= 64 * 1024 * 1024:
+            raise ConfigurationError("api_max_body_bytes must be between 1024 and 67108864")
         if not self.tenant_id or any(character.isspace() for character in self.tenant_id):
             raise ConfigurationError("MARKET_AGENT_TENANT_ID must be a non-empty compact identifier")
         if not 1 <= self.embedding_dimension <= 2000:

@@ -92,6 +92,11 @@ _RUNTIME_PATH_ENV = {
     "MARKET_AGENT_PROMPT_REGISTRY_PATH": "prompt_releases.sqlite3",
     "MARKET_AGENT_AUDIT_DATABASE_PATH": "workflow_audit.sqlite3",
     "MARKET_AGENT_MEMORY_DATABASE_PATH": "workflow_memory.sqlite3",
+    # Phase 3 security stores (SEC-06, SEC-07, SEC-18).
+    "ORDER_JOURNAL_PATH": "journal/orders.jsonl",
+    "SECURITY_INCIDENT_DB": "security/incidents.sqlite3",
+    "SECURITY_DRILL_REGISTRY_PATH": "security/drills.json",
+    "SECURITY_AUDIT_LOG_PATH": "security/api_audit.jsonl",
 }
 
 
