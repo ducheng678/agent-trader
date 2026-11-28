@@ -20,6 +20,7 @@ from market_agent.constants import (
     DEFAULT_CHART_IMAGE_WIDTH_PX,
     MANAGEMENT_EXPOSURE_ACTION_VALUES,
 )
+from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
 from market_agent.models import ManagementDecision, StrategyDecision
 from market_agent.positions import normalize_spot_user_state, snapshot_has_open_position
 from market_agent.symbols import base_url, canonicalize_execution_symbol, normalize_candidate_key, split_execution_symbol
@@ -1063,6 +1064,41 @@ class HyperliquidExecutor:
         self._exchange = None
         self._wallet = None
         self._risk_order_nonce = 0
+        self.risk_guard = PreTradeGuard.from_env()
+
+    def _get_risk_guard(self) -> PreTradeGuard:
+        guard = getattr(self, "risk_guard", None)
+        if guard is None:
+            guard = PreTradeGuard.from_env()
+            self.risk_guard = guard
+        return guard
+
+    def _guard_risk_increase(
+        self,
+        result: Dict[str, Any],
+        *,
+        snapshot: Optional[dict],
+        side: str,
+        order_notional_usd: float,
+        requested_leverage: int,
+    ) -> bool:
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        current_side, _, current_notional = self._snapshot_side_notional(snapshot)
+        resulting = current_notional + order_notional_usd if current_side == side else order_notional_usd
+        guard = self._get_risk_guard()
+        decision = guard.check_risk_increase(
+            symbol=self.symbol,
+            order_notional_usd=order_notional_usd,
+            resulting_position_notional_usd=resulting,
+            leverage=guard.cap_leverage(int(requested_leverage or 0)),
+            account_equity_usd=snapshot.get("account_equity_usd"),
+        )
+        result["risk_guard"] = decision.as_dict()
+        if decision.allowed:
+            return True
+        result["accepted"] = False
+        result["message"] = f"Pre-trade guard rejected order: {decision.message}"
+        return False
 
     def _ensure_exchange(self) -> None:
         if self._exchange is not None:
@@ -1077,7 +1113,9 @@ class HyperliquidExecutor:
             raise RuntimeError(
                 "Missing live-trading dependencies. Install: pip install hyperliquid-python-sdk eth-account"
             ) from exc
+        require_explicit_network()
         self._wallet = eth_account.Account.from_key(secret_key)
+        verify_signer_is_not_account(self._wallet.address, self.reader.account_address)
         exchange_kwargs = {"account_address": self.reader.account_address}
         if hasattr(self.reader, "get_meta"):
             exchange_kwargs["meta"] = self.reader.get_meta()
@@ -1342,6 +1380,14 @@ class HyperliquidExecutor:
             result["message"] = "Could not fetch valid mid price; skipped market order."
             result["accepted"] = False
             return result
+        if not self._guard_risk_increase(
+            result,
+            snapshot=snapshot,
+            side=side,
+            order_notional_usd=requested_notional_usd,
+            requested_leverage=int(requested_leverage or 0),
+        ):
+            return result
         leverage_update = self.apply_requested_leverage(int(requested_leverage or 0))
         if leverage_update:
             result["leverage_update"] = leverage_update
@@ -1421,6 +1467,15 @@ class HyperliquidExecutor:
         if requested_notional_usd <= 0 or rounded_limit_price <= 0:
             result["message"] = "Entry limit order skipped due to non-positive target notional or limit price."
             result["accepted"] = False
+            result["entry_order_pending"] = False
+            return result
+        if not self._guard_risk_increase(
+            result,
+            snapshot=snapshot,
+            side=side,
+            order_notional_usd=requested_notional_usd,
+            requested_leverage=int(requested_leverage or 0),
+        ):
             result["entry_order_pending"] = False
             return result
         leverage_update = self.apply_requested_leverage(int(requested_leverage or 0))
@@ -1521,7 +1576,7 @@ class HyperliquidExecutor:
         allowed_max = int(spec.get("max_leverage", 0) or 0)
         if requested_leverage <= 0 or allowed_max <= 0:
             return {}
-        leverage = max(1, min(int(requested_leverage), allowed_max))
+        leverage = max(1, min(self._get_risk_guard().cap_leverage(int(requested_leverage)), allowed_max))
         is_cross = not bool(spec.get("only_isolated", False))
         result = {
             "requested_leverage": int(requested_leverage),
@@ -2033,6 +2088,14 @@ class HyperliquidExecutor:
             result["open_notional_usd"] = max(0.0, float(open_notional_usd or 0.0))
             if result["open_notional_usd"] <= 0:
                 result["message"] = "Target notional is 0, so no open order is needed."
+                return False
+            if not self._guard_risk_increase(
+                result,
+                snapshot=snapshot if current_side == open_side else {**snapshot, "size": 0.0, "notional_usd": 0.0},
+                side=open_side,
+                order_notional_usd=result["open_notional_usd"],
+                requested_leverage=int(requested_leverage or 0),
+            ):
                 return False
             if not self.enabled:
                 apply_leverage_if_needed()

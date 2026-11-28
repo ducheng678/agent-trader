@@ -1,0 +1,318 @@
+"""Deterministic pre-trade guard that bounds loss independently of any model.
+
+Every order that can increase exposure passes ``PreTradeGuard.check_risk_increase``
+before it reaches the exchange. Orders that only reduce exposure (reduce-only
+exits, cancels, closes) are never blocked, including while trading is halted.
+
+The guard fails closed: unknown equity, a malformed state file or an
+unreadable halt file all reject the order.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
+
+DEFAULT_HALT_PATH = "runtime/trading_halt.json"
+DEFAULT_STATE_PATH = "runtime/risk_guard_state.json"
+
+
+def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = str(env.get(name, "") or "").strip()
+    if not raw:
+        return default
+    value = float(raw)
+    if value != value or value < 0.0:
+        raise ValueError(f"{name} must be a non-negative number")
+    return value
+
+
+def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = str(env.get(name, "") or "").strip()
+    if not raw:
+        return default
+    value = int(raw)
+    if value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
+def _canonical_symbol(symbol: str) -> str:
+    return str(symbol or "").strip().upper()
+
+
+@dataclass(frozen=True)
+class RiskLimits:
+    """Hard limits. A value of 0 disables that particular cap."""
+
+    max_leverage: int = 5
+    max_position_notional_to_equity: float = 3.0
+    max_order_notional_usd: float = 0.0
+    max_position_notional_usd: float = 0.0
+    daily_loss_limit_ratio: float = 0.03
+    max_drawdown_ratio: float = 0.10
+    max_risk_orders_per_minute: int = 6
+    symbol_allowlist: frozenset[str] = field(default_factory=frozenset)
+    halt_path: str = DEFAULT_HALT_PATH
+    state_path: str = DEFAULT_STATE_PATH
+
+    @classmethod
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "RiskLimits":
+        source = os.environ if env is None else env
+        allowlist = frozenset(
+            _canonical_symbol(item)
+            for item in str(source.get("RISK_SYMBOL_ALLOWLIST", "") or "").split(",")
+            if item.strip()
+        )
+        return cls(
+            max_leverage=_env_int(source, "RISK_MAX_LEVERAGE", cls.max_leverage),
+            max_position_notional_to_equity=_env_float(
+                source, "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY", cls.max_position_notional_to_equity
+            ),
+            max_order_notional_usd=_env_float(source, "RISK_MAX_ORDER_NOTIONAL_USD", cls.max_order_notional_usd),
+            max_position_notional_usd=_env_float(
+                source, "RISK_MAX_POSITION_NOTIONAL_USD", cls.max_position_notional_usd
+            ),
+            daily_loss_limit_ratio=_env_float(source, "RISK_DAILY_LOSS_LIMIT_RATIO", cls.daily_loss_limit_ratio),
+            max_drawdown_ratio=_env_float(source, "RISK_MAX_DRAWDOWN_RATIO", cls.max_drawdown_ratio),
+            max_risk_orders_per_minute=_env_int(
+                source, "RISK_MAX_RISK_ORDERS_PER_MINUTE", cls.max_risk_orders_per_minute
+            ),
+            symbol_allowlist=allowlist,
+            halt_path=str(source.get("TRADING_HALT_PATH", "") or DEFAULT_HALT_PATH),
+            state_path=str(source.get("RISK_GUARD_STATE_PATH", "") or DEFAULT_STATE_PATH),
+        )
+
+
+@dataclass(frozen=True)
+class GuardDecision:
+    allowed: bool
+    code: str
+    message: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"allowed": self.allowed, "code": self.code, "message": self.message}
+
+
+_ALLOW = GuardDecision(True, "allowed", "Pre-trade guard passed.")
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(dict(payload), handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+class HaltSwitch:
+    """File-backed trading halt shared by every process on the host.
+
+    The file is re-read on every check, so ``halt`` from another process takes
+    effect on the next order. Only a person clears it (``resume``).
+    """
+
+    def __init__(self, path: str | os.PathLike[str] = DEFAULT_HALT_PATH):
+        self.path = Path(path)
+
+    def status(self) -> dict[str, Any]:
+        if str(os.getenv("TRADING_HALTED", "") or "").strip().lower() in {"1", "true", "yes", "on"}:
+            return {"halted": True, "reason": "TRADING_HALTED environment flag", "source": "env"}
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {"halted": False}
+        except OSError as exc:
+            return {"halted": True, "reason": f"halt file unreadable: {exc}", "source": "error"}
+        try:
+            data = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            return {"halted": True, "reason": "halt file is not valid JSON", "source": "error"}
+        if not isinstance(data, dict):
+            return {"halted": True, "reason": "halt file is malformed", "source": "error"}
+        return {"halted": True, **data}
+
+    def is_halted(self) -> bool:
+        return bool(self.status().get("halted"))
+
+    def halt(self, reason: str, *, actor: str = "operator") -> dict[str, Any]:
+        payload = {
+            "reason": str(reason or "unspecified"),
+            "actor": str(actor or "operator"),
+            "halted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if not self.path.exists():
+            _atomic_write_json(self.path, payload)
+        return self.status()
+
+    def resume(self) -> dict[str, Any]:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        return self.status()
+
+
+class PreTradeGuard:
+    def __init__(
+        self,
+        limits: RiskLimits,
+        *,
+        clock: Callable[[], float] = time.time,
+        halt_switch: Optional[HaltSwitch] = None,
+    ):
+        self.limits = limits
+        self._clock = clock
+        self.halt_switch = halt_switch or HaltSwitch(limits.halt_path)
+        self._state_path = Path(limits.state_path)
+        self._order_times: list[float] = []
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "PreTradeGuard":
+        return cls(RiskLimits.from_env(env))
+
+    # ---- leverage -------------------------------------------------------
+    def cap_leverage(self, requested_leverage: int) -> int:
+        requested = max(0, int(requested_leverage or 0))
+        if self.limits.max_leverage <= 0:
+            return requested
+        return min(requested, self.limits.max_leverage)
+
+    # ---- equity tracking -------------------------------------------------
+    def _load_state(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8") or "{}")
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError("risk guard state is malformed")
+        return data
+
+    def _check_equity(self, equity: float) -> Optional[GuardDecision]:
+        day = datetime.fromtimestamp(self._clock(), tz=timezone.utc).date().isoformat()
+        try:
+            state = self._load_state()
+        except (OSError, ValueError) as exc:
+            return GuardDecision(False, "risk_state_unavailable", f"Risk guard state unreadable: {exc}")
+        if state.get("day") != day:
+            state["day"] = day
+            state["day_start_equity_usd"] = equity
+        state["peak_equity_usd"] = max(float(state.get("peak_equity_usd", 0.0) or 0.0), equity)
+        try:
+            _atomic_write_json(self._state_path, state)
+        except OSError as exc:
+            return GuardDecision(False, "risk_state_unavailable", f"Risk guard state not writable: {exc}")
+        day_start = float(state.get("day_start_equity_usd", equity) or equity)
+        peak = float(state["peak_equity_usd"])
+        if self.limits.daily_loss_limit_ratio > 0 and day_start > 0:
+            daily_loss = (day_start - equity) / day_start
+            if daily_loss >= self.limits.daily_loss_limit_ratio:
+                reason = f"daily loss {daily_loss:.2%} reached limit {self.limits.daily_loss_limit_ratio:.2%}"
+                self.halt_switch.halt(reason, actor="risk_guard")
+                return GuardDecision(False, "daily_loss_limit", reason)
+        if self.limits.max_drawdown_ratio > 0 and peak > 0:
+            drawdown = (peak - equity) / peak
+            if drawdown >= self.limits.max_drawdown_ratio:
+                reason = f"drawdown {drawdown:.2%} reached limit {self.limits.max_drawdown_ratio:.2%}"
+                self.halt_switch.halt(reason, actor="risk_guard")
+                return GuardDecision(False, "max_drawdown", reason)
+        return None
+
+    # ---- main check -----------------------------------------------------
+    def check_risk_increase(
+        self,
+        *,
+        symbol: str,
+        order_notional_usd: float,
+        resulting_position_notional_usd: float,
+        leverage: int,
+        account_equity_usd: Any,
+    ) -> GuardDecision:
+        with self._lock:
+            halt = self.halt_switch.status()
+            if halt.get("halted"):
+                return GuardDecision(False, "trading_halted", f"Trading halted: {halt.get('reason', 'unspecified')}")
+            canonical = _canonical_symbol(symbol)
+            if self.limits.symbol_allowlist and canonical not in self.limits.symbol_allowlist:
+                return GuardDecision(False, "symbol_not_allowed", f"{canonical or '<empty>'} is not in RISK_SYMBOL_ALLOWLIST.")
+            try:
+                equity = float(account_equity_usd)
+            except (TypeError, ValueError):
+                equity = 0.0
+            if not equity > 0.0:
+                return GuardDecision(False, "equity_unknown", "Account equity is unknown or non-positive.")
+            order_notional = max(0.0, float(order_notional_usd or 0.0))
+            position_notional = max(order_notional, float(resulting_position_notional_usd or 0.0))
+            if self.limits.max_leverage > 0 and int(leverage or 0) > self.limits.max_leverage:
+                return GuardDecision(False, "leverage_limit", f"Leverage {leverage} exceeds cap {self.limits.max_leverage}.")
+            if self.limits.max_order_notional_usd > 0 and order_notional > self.limits.max_order_notional_usd:
+                return GuardDecision(
+                    False, "order_notional_limit",
+                    f"Order notional {order_notional:.2f} exceeds cap {self.limits.max_order_notional_usd:.2f}.",
+                )
+            if self.limits.max_position_notional_usd > 0 and position_notional > self.limits.max_position_notional_usd:
+                return GuardDecision(
+                    False, "position_notional_limit",
+                    f"Position notional {position_notional:.2f} exceeds cap {self.limits.max_position_notional_usd:.2f}.",
+                )
+            ratio_cap = self.limits.max_position_notional_to_equity
+            if ratio_cap > 0 and position_notional > equity * ratio_cap:
+                return GuardDecision(
+                    False, "position_to_equity_limit",
+                    f"Position notional {position_notional:.2f} exceeds {ratio_cap:g}x equity {equity:.2f}.",
+                )
+            equity_decision = self._check_equity(equity)
+            if equity_decision is not None:
+                return equity_decision
+            now = self._clock()
+            self._order_times = [stamp for stamp in self._order_times if now - stamp < 60.0]
+            if self.limits.max_risk_orders_per_minute > 0 and len(self._order_times) >= self.limits.max_risk_orders_per_minute:
+                return GuardDecision(
+                    False, "order_rate_limit",
+                    f"More than {self.limits.max_risk_orders_per_minute} risk-increasing orders in 60 s.",
+                )
+            self._order_times.append(now)
+            return _ALLOW
+
+
+def verify_signer_is_not_account(signer_address: str, account_address: str, env: Optional[Mapping[str, str]] = None) -> None:
+    """Refuse to sign with the account's own key unless explicitly allowed.
+
+    An API (agent) wallet can trade but cannot withdraw, which limits the
+    damage if the trading host is compromised.
+    """
+
+    source = os.environ if env is None else env
+    allow = str(source.get("HL_ALLOW_MAIN_WALLET_SIGNER", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+    if allow:
+        return
+    if str(signer_address or "").strip().lower() == str(account_address or "").strip().lower():
+        raise RuntimeError(
+            "HL_SECRET_KEY belongs to HL_ACCOUNT_ADDRESS itself. Use a Hyperliquid API wallet, "
+            "or set HL_ALLOW_MAIN_WALLET_SIGNER=true to accept the risk explicitly."
+        )
+
+
+def require_explicit_network(env: Optional[Mapping[str, str]] = None) -> str:
+    source = os.environ if env is None else env
+    network = str(source.get("HYPERLIQUID_NETWORK", "") or "").strip().lower()
+    if network not in {"mainnet", "testnet"}:
+        raise RuntimeError("Live trading requires HYPERLIQUID_NETWORK to be set explicitly to mainnet or testnet.")
+    return network

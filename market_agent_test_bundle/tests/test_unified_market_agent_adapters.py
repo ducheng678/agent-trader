@@ -693,7 +693,7 @@ def test_execute_live_mode_flat_open_uses_market_adjustment_and_skips_without_mi
 
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None}
+            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None, "account_equity_usd": 100000.0}
 
         def get_mid_price(self, symbol):
             return None
@@ -732,7 +732,7 @@ def test_entry_limit_order_retries_with_qty_backoff_until_success(uma, monkeypat
 
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None}
+            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None, "account_equity_usd": 100000.0}
 
         def get_sz_decimals(self, symbol):
             return 1

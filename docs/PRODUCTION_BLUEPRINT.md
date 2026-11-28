@@ -731,11 +731,27 @@ ops/
 - The deployed state: the real `.env`, and whether the configured key is a main wallet or an agent wallet.
 - How `web_trade` and the funding bot interact with the agent's view of account state.
 
-**Decisions for the owner:**
+**Decisions taken** (delegated by the owner on 2026-11-28):
 
-1. The risk policy values in SAFE-01.
-2. Converging on the governed path, as recommended here, instead of hardening the single-prompt engine alone.
-3. A second model provider for guarding, judging and fallback.
-4. The production host: one supervised machine with a standby is enough for a single-account trader; a cluster is not required.
+1. **Risk policy defaults**, enforced by `market_agent/execution/risk_guard.py` and overridable by environment variable:
+
+   | Limit | Default | Variable |
+   |---|---|---|
+   | Planned loss per trade | 1% of equity (was 33%) | `MAX_PLANNED_LOSS_RATIO` |
+   | Daily loss, trips the halt | 3% from the day's starting equity | `RISK_DAILY_LOSS_LIMIT_RATIO` |
+   | Drawdown, trips the halt | 10% from peak equity | `RISK_MAX_DRAWDOWN_RATIO` |
+   | Leverage | 5x | `RISK_MAX_LEVERAGE` |
+   | Position notional | 3x equity | `RISK_MAX_POSITION_NOTIONAL_TO_EQUITY` |
+   | Exposure-increasing orders | 6 per minute | `RISK_MAX_RISK_ORDERS_PER_MINUTE` |
+   | Absolute order and position caps, symbol allowlist | Off until set | `RISK_MAX_ORDER_NOTIONAL_USD`, `RISK_MAX_POSITION_NOTIONAL_USD`, `RISK_SYMBOL_ALLOWLIST` |
+
+2. **Converge on the governed path** (section 3.5). The single-prompt engine keeps trading inside the new envelope until the governed path passes shadow and canary.
+3. **Add a second model provider** (Anthropic Claude) for the security agents, the evaluation judge and fallback, so guards and judges do not share the generator's model family.
+4. **Production host:** one supervised machine with a warm standby; a cluster is not required.
+
+**Phase 0 progress:**
+
+- Done: SAFE-01 (pre-trade guard on every exposure-increasing path of `HyperliquidExecutor`, which also covers `web_trade`); the halt part of SAFE-02 (`python -m market_agent.execution halt|resume|status`; the daily-loss and drawdown limits trip it automatically); SAFE-03 checks (refuse a signer equal to the account address, require an explicit network for live trading); SAFE-08 (CI runs the full Python and frontend suites).
+- Remaining: `cancel-all` and `flatten` commands, auto-halt on failed stop placement (SAFE-02, SAFE-04); signer process isolation (SAFE-03); SAFE-04 to SAFE-07; routing `funding_fee_avoidance` through the guard.
 
 This blueprint is engineering guidance. It does not predict trading results and is not investment advice.

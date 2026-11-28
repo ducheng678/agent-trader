@@ -440,7 +440,7 @@ def test_rebalance_leverage_reports_close_stage_when_close_order_is_rejected(tmp
 def test_execute_position_target_marks_min_trade_rejection_unaccepted():
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "flat", "size": 0.0, "notional_usd": 0.0}
+            return {"symbol": symbol, "side": "flat", "size": 0.0, "account_equity_usd": 100000.0, "notional_usd": 0.0}
 
         def get_sz_decimals(self, symbol):
             return 4
@@ -487,7 +487,7 @@ def test_execute_position_target_marks_min_trade_rejection_unaccepted():
 def test_place_market_order_stops_after_margin_rejection():
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "long", "size": 0.00048, "notional_usd": 28.8}
+            return {"symbol": symbol, "side": "long", "size": 0.00048, "account_equity_usd": 100000.0, "notional_usd": 28.8}
 
         def get_sz_decimals(self, symbol):
             return 5
@@ -533,7 +533,7 @@ def test_place_market_order_stops_after_margin_rejection():
 def test_place_market_order_reports_partial_ioc_fill():
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "long", "size": 0.00027, "notional_usd": 16.0}
+            return {"symbol": symbol, "side": "long", "size": 0.00027, "account_equity_usd": 100000.0, "notional_usd": 16.0}
 
         def get_sz_decimals(self, symbol):
             return 5

@@ -241,7 +241,7 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
             float(
                 os.getenv(
                     "MAX_PLANNED_LOSS_RATIO",
-                    os.getenv("MAX_PLANNED_LOSS_FRACTION", "0.33"),
+                    os.getenv("MAX_PLANNED_LOSS_FRACTION", "0.01"),
                 )
             ),
         )

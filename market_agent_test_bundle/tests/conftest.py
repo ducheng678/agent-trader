@@ -60,3 +60,24 @@ def _load_target_module():
 @pytest.fixture(scope="session")
 def uma():
     return _load_target_module()
+
+
+_LEGACY_RISK_GUARD_ENV = {
+    # Legacy executor tests predate the pre-trade guard and assert exchange-level
+    # behaviour, so caps are switched off here. The guard has its own tests in
+    # test_execution_risk_guard.py, which build their limits explicitly.
+    "RISK_MAX_LEVERAGE": "0",
+    "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY": "0",
+    "RISK_DAILY_LOSS_LIMIT_RATIO": "0",
+    "RISK_MAX_DRAWDOWN_RATIO": "0",
+    "RISK_MAX_RISK_ORDERS_PER_MINUTE": "0",
+}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_risk_guard(tmp_path, monkeypatch):
+    for name, value in _LEGACY_RISK_GUARD_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("TRADING_HALT_PATH", str(tmp_path / "trading_halt.json"))
+    monkeypatch.setenv("RISK_GUARD_STATE_PATH", str(tmp_path / "risk_guard_state.json"))
+    monkeypatch.delenv("TRADING_HALTED", raising=False)

@@ -5,7 +5,40 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      # Live provider and exchange tests stay skipped: they need credentials
+      # and are gated by RUN_REAL_* environment flags.
+      - name: Full offline test suite
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          market_agent_test_bundle/tests
+          funding_fee_avoidance/tests
+          web_trade/backend/tests
+
+  frontend-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web_trade/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
   quality-gate:
     runs-on: ubuntu-latest
     steps:

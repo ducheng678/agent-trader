@@ -3,7 +3,24 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_risk_guard(tmp_path, monkeypatch):
+    for name in (
+        "RISK_MAX_LEVERAGE",
+        "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY",
+        "RISK_DAILY_LOSS_LIMIT_RATIO",
+        "RISK_MAX_DRAWDOWN_RATIO",
+        "RISK_MAX_RISK_ORDERS_PER_MINUTE",
+    ):
+        monkeypatch.setenv(name, "0")
+    monkeypatch.setenv("TRADING_HALT_PATH", str(tmp_path / "trading_halt.json"))
+    monkeypatch.setenv("RISK_GUARD_STATE_PATH", str(tmp_path / "risk_guard_state.json"))
+    monkeypatch.delenv("TRADING_HALTED", raising=False)
