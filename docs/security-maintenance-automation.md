@@ -342,7 +342,7 @@ The convergence rule then becomes a command, so the dry-run exit gate (blueprint
 python -m market_agent.security.maintenance gate --weeks 3 --preset shadow
 ```
 
-It exits 0 only if the last three weekly scorecards all meet every target, and prints which target failed in which week otherwise.
+It exits 0 only if the four headline metrics (security events, mean time to detect, remediation time, policy coverage) meet the stability rules in blueprint section 6.6. Those rules are: inside threshold for three consecutive weeks, mean time to detect and remediation time not rising, at least 10 drills per week, remediation measured at least once (with a planted vulnerability if no real one was found), and the count restarted after a policy loosening, a new attack surface or a critical incident. Otherwise it prints which rule failed in which week. To supply the planted vulnerability, a monthly job opens a test branch pinning a known-vulnerable dependency and times it from detection to fix.
 
 ## 7. Threats to the automation itself
 

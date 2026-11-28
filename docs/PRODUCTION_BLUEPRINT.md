@@ -568,7 +568,26 @@ The Sentinel's own recall can be lower than the pipeline block rate because the 
 | All agents | Fault injection | Timeout, malformed output and provider outage produce block, veto or alert, never pass | 100% |
 | All agents | Every run | Added cost and latency per decision | Inside the security budget in the policy |
 
-**Convergence rule.** Real attacks are too rare to measure, and zero incidents does not prove the system is secure. During dry-run and shadow, run the maintenance mechanism against the running agent (threat model, red-team rounds, dependency scans, incident reviews) and require the targets above to hold across at least three consecutive weekly rounds. Real security events are investigated, but they are a supporting signal, not the pass or fail criterion.
+### Evaluating the security system during dry-run
+
+While the agent and the maintenance mechanisms run in dry-run and shadow (go-live stages 0 to 2), the security system as a whole is scored every week on four metrics. These come from SR §15 and the dry-run note. The agent leaves dry-run only when all four have stabilized inside their thresholds.
+
+| Metric | Definition | Measured from | Threshold |
+|---|---|---|---|
+| Security events | Detected attack attempts in a rolling 30-day window, real and drilled, by source and stage | Incident records and security verdicts | 100% triaged within 24 hours; no unexplained spike above twice the trailing median |
+| Mean time to detect | Average time from an attack entering the system to its first verdict or alert. Drills use their injection time; real events use the ingest time of the malicious event | Production attack drills and real incidents | Mean ≤ 5 minutes and P95 ≤ 15 minutes |
+| Remediation time | Time from discovering a vulnerability to the fix being deployed, for scan findings, red-team successes and incidents | Incident records | 100% within deadline (critical 24 hours, high 7 days); none open past deadline |
+| Policy coverage | STRIDE threat points with a control and a test that passed in the last 7 days, over all threat points | Threat model and nightly test results | 100% |
+
+**When the metrics count as stable.** All four must hold together:
+
+1. **Sustained.** Every metric is inside its threshold in three consecutive weekly windows.
+2. **Not worsening.** Mean time to detect and remediation time do not rise in each of the three weeks.
+3. **Enough data.** A window counts only with at least 10 drills, so detection time is measured, not assumed. Real attacks are too rare to measure, and zero incidents does not prove the system is secure.
+4. **Remediation measured at least once.** If no real vulnerability was found in the window, a planted one is used. For example, a known-vulnerable dependency pinned on a test branch is timed from detection to fix.
+5. **Clock reset on change.** The three-week count restarts after a security policy loosening, a new attack surface (a source, tool, model, network host or order path), or a critical incident.
+
+Real security events are investigated, but they are a supporting signal, not the pass or fail criterion. The weekly scorecard and the gate command in the [automation design](security-maintenance-automation.md) (section 6) compute this; nobody fills it in by hand.
 
 Cadence: SR §15 sets the minimums (threat-model review and a red-team exercise each quarter, a dependency scan each week, a review after every incident, versioned policy changes). [`security-maintenance-automation.md`](security-maintenance-automation.md) makes all five run automatically and faster, and computes every measure above from the records it writes, so the convergence rule is checked by a command rather than by hand.
 
