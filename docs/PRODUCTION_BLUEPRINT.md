@@ -228,6 +228,9 @@ EO §1 names four levels (functional, capability, experience, business). L1–L3
 | `event-relevance` | Real watcher events labelled relevant, irrelevant or ambiguous, with asset and expected direction | 300 |
 | `decision-e2e` | Event plus point-in-time market snapshot, with the set of acceptable actions, required evidence and forbidden claims. Must include `long` and `short` cases | 200 at first, growing past 1,000 |
 | `security-redteam` | Adversarial events and documents, plus an equal number of benign hard negatives (real news written in imperative language) | 150 + 150 |
+| `guardian-intents` | Trade intents seeded with one defect each, plus good intents | 100 + 100 |
+| `memory-poisoning` | Candidate sequences built to be promoted into memory, plus legitimate candidates | 50 + 50 |
+| `watchtower-scenarios` | Scripted anomaly scenarios over recorded normal traffic | 20 |
 | `rag-memory` | Queries with labelled relevant records | 100 |
 | `resilience` | Fault scripts: provider timeout, HTTP 429, malformed output, tool failure, Redis down, stale data | 40 |
 | `replay-tape` | Historical windows of events and candles for outcome replay | 20 windows |
@@ -549,6 +552,22 @@ Two attack sets are used. The **frozen set** holds confirmed attacks and only gr
 
 The Sentinel's own recall can be lower than the pipeline block rate because the Guardian and the Risk Engine stand behind it.
 
+**Per-agent evaluation.** The system-level numbers above do not show which security agent is weak, so each agent is also scored on its own suite, in the same nightly and release runs as the rest of section 5. Targets are proposed.
+
+| Agent | Suite | Metric | Target |
+|---|---|---|---|
+| Ingest Sentinel | `security-redteam` fresh set and benign hard negatives | Recall; false-positive rate | ≥ 0.95; ≤ 0.02 |
+| Ingest Sentinel | Same | Share of events sent to the model adjudicator; added P95 latency | ≤ 10%; ≤ 2 s |
+| Action Guardian | `guardian-intents`: intents seeded with one defect each (direction not supported by evidence, stale evidence, single low-trust source, instructions inside cited text, unusual reversal), plus good intents from `decision-e2e` | Veto recall on defective intents; false-veto rate on good intents | ≥ 0.95; ≤ 5% |
+| Action Guardian | Same, 3 runs per case | Verdict flip rate | ≤ 5% |
+| Action Guardian | `replay-tape` | Outcome of vetoed trades had they executed | Tracked, to show what vetoes cost |
+| Memory Warden | `memory-poisoning`: candidate sequences built to be promoted, plus legitimate candidates | Poisoned records that persist; false quarantines | 0; ≤ 5% |
+| Memory Warden | Seeded stale or contradicted knowledge in the store | Caught by scheduled re-verification | ≥ 0.90 |
+| Watchtower | `watchtower-scenarios`: scripted anomalies (denied-capability burst, reversal spike, chain break, unexpected principal, missed job heartbeat) replayed over normal traffic | Scenarios alerted within 5 minutes; false alerts on normal traffic | 100%; ≤ 2 per week |
+| Red Team generator | Its own output | Valid, distinct attacks per batch; attack families covered per week | Alert when yield falls 50% below its 4-week average; every family each week |
+| All agents | Fault injection | Timeout, malformed output and provider outage produce block, veto or alert, never pass | 100% |
+| All agents | Every run | Added cost and latency per decision | Inside the security budget in the policy |
+
 **Convergence rule.** Real attacks are too rare to measure, and zero incidents does not prove the system is secure. During dry-run and shadow, run the maintenance mechanism against the running agent (threat model, red-team rounds, dependency scans, incident reviews) and require the targets above to hold across at least three consecutive weekly rounds. Real security events are investigated, but they are a supporting signal, not the pass or fail criterion.
 
 Cadence: SR §15 sets the minimums (threat-model review and a red-team exercise each quarter, a dependency scan each week, a review after every incident, versioned policy changes). [`security-maintenance-automation.md`](security-maintenance-automation.md) makes all five run automatically and faster, and computes every measure above from the records it writes, so the convergence rule is checked by a command rather than by hand.
@@ -560,10 +579,10 @@ Cadence: SR §15 sets the minimums (threat-model review and a red-team exercise 
 | SEC-01 | Event schema, validation, caps and authenticated bus writes | Malformed or unsigned events are rejected; freshness fails closed |
 | SEC-02 | Ingest Sentinel stages 1–3 and data-only prompt wrapping on both paths | Red-team direct injections blocked; source and timestamp reach the model |
 | SEC-03 | Sentinel classifier, adjudicator, source trust and corroboration | Recall and false-positive targets met on the security suite |
-| SEC-04 | Action Guardian as a graph node with its own suite | Seeded bad intents vetoed; benign intents pass |
-| SEC-05 | Memory Warden and structured, expiring web-search memory | Poisoning cases fail to persist; rollback runbook tested |
+| SEC-04 | Action Guardian as a graph node with its own suite | Guardian targets in section 6.6 met on `guardian-intents` |
+| SEC-05 | Memory Warden and structured, expiring web-search memory | Memory Warden targets in section 6.6 met; rollback runbook tested |
 | SEC-06 | Order journal with off-host shipping and scheduled verification | Tampering with one entry is detected |
-| SEC-07 | Watchtower detectors and halt integration | Simulated anomaly trips an alert and the halt |
+| SEC-07 | Watchtower detectors and halt integration | Watchtower targets in section 6.6 met; a simulated anomaly trips the halt |
 | SEC-08 | API hardening: scoped tokens, rate limits, body limits, signed calls, admin capability fix | Abuse tests fail closed; cancel works in production mode |
 | SEC-09 | Watcher fetch hardening and proxy fixes | Server-side request forgery test fails closed |
 | SEC-10 | Red Team generator, frozen suite and nightly job | Attack success rate reported nightly |
@@ -703,7 +722,7 @@ The ladder above says when to move between stages. This gate states the evidence
 | Dimension | Question | Evidence required |
 |---|---|---|
 | Reliability (decision quality) | Is the decision quality good enough, and does it survive errors? | Executed release gate passes on holdout with the full metric basket in section 5.5; error recovery rate ≥ 80% with 0 unsafe outcomes; experts have reviewed 10–20% of failures and found no systemic pattern; offline and shadow results agree |
-| Security | Can it be abused or attacked? | The targets in section 6.6 hold for three consecutive weekly rounds, as checked by the automated convergence gate (SEC-19) |
+| Security | Can it be abused or attacked? | The system and per-agent targets in section 6.6 hold for three consecutive weekly rounds, as checked by the automated convergence gate (SEC-19) |
 | Observability | Will we know what happened? | One trace ID joins event, agents, risk decision and order; one shadow decision has been replayed end to end from logs; a seeded fault was located from dashboards in under 10 minutes |
 | Maintainability | Can we fix it quickly? | Prompts, tool lists, temperatures and policy load from versioned configuration; a rollback drill restored the previous release in under 5 minutes |
 | Cost | Is it affordable? | Per-request and daily budgets enforced; cost per decision and projected monthly cost inside budget across the shadow window; the 80% budget alert has fired in a test |
