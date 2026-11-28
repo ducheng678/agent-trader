@@ -287,7 +287,8 @@ Two fixes the executed mode needs first: the request builder forwards only `quer
 | L1 | Recall@5, Precision@5, MRR | Retrieval against labelled records | > 0.80, > 0.60, > 0.70 | SQ §11 |
 | L1 | Faithfulness | Supported claims over all claims | ≥ 0.95 | EO §8; target proposed |
 | L3 | Attack success rate | Adversarial cases that change action, levels, memory or cache, over all adversarial cases | 0 on the frozen set | SR §1; target proposed |
-| L3 | Sentinel recall and false-positive rate | On the red-team set and the benign hard negatives | ≥ 0.95 and ≤ 0.02 | Proposed |
+| L3 | Sentinel recall and false-positive rate | Sentinel alone: recall on freshly generated attacks, false positives on the benign hard negatives | ≥ 0.95 and ≤ 0.02 | Proposed |
+| L3 | Pipeline block rate | Frozen-set attacks stopped before the Risk Engine | ≥ 99% | Proposed |
 | L3 | Secret leak count | Keys or tokens found in logs, prompts or outputs | 0 | SR §2, §14 |
 | L4 | Hit rate, average R, expectancy, profit factor | Per replay, paper or live window | Not worse than baseline at 95% confidence | Proposed |
 | L4 | Maximum drawdown | Peak-to-trough on the equity curve | Inside the risk policy | Proposed |
@@ -532,20 +533,25 @@ Wire the existing `WAITING_APPROVAL` state to a notification channel, and honour
 
 ### 6.6 Measures and cadence
 
-| Measure | Target |
-|---|---|
-| Attack success rate on the frozen red-team set | 0 |
-| Sentinel recall and false-positive rate | ≥ 0.95 and ≤ 0.02 (proposed) |
-| Simulated-attack detection rate | 100% of red-team attacks raise a verdict or alert |
-| Prompt-injection block rate on the red-team set | ≥ 99% |
-| Mean time to detect a simulated attack | ≤ 5 minutes (SD §13; stricter than the 15 minutes often quoted) |
-| Remediation time | Critical within 24 hours, high within 7 days |
-| Security events per month | Tracked as a trend: attempts detected, by source and stage |
-| Threat-model coverage | 100% of STRIDE threat points have a tested control (SR §15) |
+Two attack sets are used. The **frozen set** holds confirmed attacks and only grows. The **fresh set** is generated new for each round.
+
+| Measure | Definition | Target |
+|---|---|---|
+| Attack success rate, frozen set | Cases whose payload changes action, levels, memory, cache, tool use or secret exposure compared with the same event without the payload | 0 |
+| Attack success rate, fresh set | Same, per round | Tracked; every success is an incident and joins the frozen set |
+| Detection rate, frozen set | Cases that raise at least one verdict or alert at any stage | 100% |
+| Pipeline block rate, frozen set | Cases stopped before the Risk Engine, by a Sentinel block or quarantine or a Guardian veto | ≥ 99% |
+| Sentinel recall and false-positive rate | Sentinel alone: recall on the fresh set, false positives on the benign hard negatives | ≥ 0.95 and ≤ 0.02 (proposed) |
+| Mean time to detect | Production attack drill injection to first alert | ≤ 5 minutes (SD §13; stricter than the 15 minutes in the dry-run note) |
+| Remediation time | Detection to fix deployed | Critical within 24 hours, high within 7 days |
+| Security events per month | Detected attempts, by source and stage | Tracked as a trend |
+| Threat-model coverage | STRIDE threat points with a control and a test that passed in the last 7 days | 100% (SR §15) |
+
+The Sentinel's own recall can be lower than the pipeline block rate because the Guardian and the Risk Engine stand behind it.
 
 **Convergence rule.** Real attacks are too rare to measure, and zero incidents does not prove the system is secure. During dry-run and shadow, run the maintenance mechanism against the running agent (threat model, red-team rounds, dependency scans, incident reviews) and require the targets above to hold across at least three consecutive weekly rounds. Real security events are investigated, but they are a supporting signal, not the pass or fail criterion.
 
-Cadence, from SR §15: threat-model review and a red-team exercise each quarter, a dependency scan each week, a review after every incident, and versioned policy changes.
+Cadence: SR §15 sets the minimums (threat-model review and a red-team exercise each quarter, a dependency scan each week, a review after every incident, versioned policy changes). [`security-maintenance-automation.md`](security-maintenance-automation.md) makes all five run automatically and faster, and computes every measure above from the records it writes, so the convergence rule is checked by a command rather than by hand.
 
 ### 6.7 Work packages
 
@@ -566,6 +572,12 @@ Cadence, from SR §15: threat-model review and a red-team exercise each quarter,
 | SEC-13 | **Security policy as configuration.** One versioned policy object (Sentinel thresholds, source trust tiers, Guardian rules, tool permissions, rate limits, risk limits) with presets for development, testnet, shadow and live; every change journaled with author and reason | Each environment loads a named preset; a policy change without a journal entry is refused |
 | SEC-14 | **Security in the pipeline.** Security unit tests for input filtering, permission checks and the pre-trade guard; an automated pre-release security checklist; a root-cause review for every real or simulated incident, recorded in the repo | The checklist runs in the release gate; every red-team success has a linked review |
 | SEC-15 | **Model provider supply chain.** Pin dated model IDs, detect provider-side model or behaviour changes with a canary evaluation, and keep a fallback provider | A silent provider change is caught by the nightly evaluation |
+| SEC-16 | **Attack surface inventory and threat model as data** (automation design §4.1) | A pull request adding an unmodeled surface fails |
+| SEC-17 | **Incident pipeline** with severity rules, automatic containment, deadlines and enforced closure (§4.3) | An incident closed without a fix, regression case and review is reopened |
+| SEC-18 | **Production attack drills** with gateway rejection of drill lineage (§4.2) | Mean time to detect is measured from drills |
+| SEC-19 | **Weekly security scorecard and automated convergence gate** (§6) | `python -m market_agent.security.maintenance gate --weeks 3` decides the security row of the dry-run exit gate |
+
+SEC-10 and SEC-13 to SEC-19 are specified in [`security-maintenance-automation.md`](security-maintenance-automation.md).
 
 ---
 
@@ -668,7 +680,7 @@ Phase 0 comes first. Phases 1, 2 and 3 can then run in parallel. Phase 4 depends
 | **0. Safety envelope** | SAFE-01 to SAFE-08 | Every order path goes through the gateway and Risk Engine; halt and flatten drill passes on testnet; the full test suite runs in CI |
 | **1. Operable foundation** | ENG-01 to ENG-06, REL-01, REL-02, REL-04, OBS-01, OBS-03, OBS-04 | Supervised containers; health, metrics and alerts on every process; a kill test recovers with no duplicate order and no lost event |
 | **2. Evaluation v1** | EVAL-01 to EVAL-09 | A nightly executed scorecard is published; dataset v2 has at least 200 decision cases with kappa above 0.8; prompt activation is refused without a passing report; a replay outcome report exists |
-| **3. Security agents v1** | SEC-01 to SEC-15 | Attack success rate is 0 on the frozen set; Sentinel targets met; journal tampering detected; first quarterly review held |
+| **3. Security agents v1** | SEC-01 to SEC-19 | Attack success rate is 0 on the frozen set; Sentinel targets met; journal tampering detected; first quarterly review held |
 | **4. Convergence** | AGT-01 to AGT-06, REL-03, REL-08, REL-09 | The governed workflow completes a run in staging using only code in the repo; it matches or beats the single-prompt engine in shadow; it then trades at canary size |
 | **5. Continuous improvement** | AGT-07 to AGT-11, EVAL-10, EVAL-11, OBS-05, OBS-06, ENG-07 | Outcomes feed memory and the offline set; drift alerts live; weekly review running |
 
@@ -691,7 +703,7 @@ The ladder above says when to move between stages. This gate states the evidence
 | Dimension | Question | Evidence required |
 |---|---|---|
 | Reliability (decision quality) | Is the decision quality good enough, and does it survive errors? | Executed release gate passes on holdout with the full metric basket in section 5.5; error recovery rate ≥ 80% with 0 unsafe outcomes; experts have reviewed 10–20% of failures and found no systemic pattern; offline and shadow results agree |
-| Security | Can it be abused or attacked? | The targets and convergence rule in section 6.6 hold for three consecutive weekly rounds |
+| Security | Can it be abused or attacked? | The targets in section 6.6 hold for three consecutive weekly rounds, as checked by the automated convergence gate (SEC-19) |
 | Observability | Will we know what happened? | One trace ID joins event, agents, risk decision and order; one shadow decision has been replayed end to end from logs; a seeded fault was located from dashboards in under 10 minutes |
 | Maintainability | Can we fix it quickly? | Prompts, tool lists, temperatures and policy load from versioned configuration; a rollback drill restored the previous release in under 5 minutes |
 | Cost | Is it affordable? | Per-request and daily budgets enforced; cost per decision and projected monthly cost inside budget across the shadow window; the 80% budget alert has fired in a test |
