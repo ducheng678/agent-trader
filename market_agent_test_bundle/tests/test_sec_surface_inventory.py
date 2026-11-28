@@ -66,9 +66,10 @@ def test_lock_lists_the_known_high_value_surfaces():
 
 
 def test_unmodeled_surface_and_selectors():
-    selectors = {"T-1": ["watcher:*", "egress:www.*"], "T-2": ["route:backend:GET /health/*"]}
+    # High-impact kinds (watcher, egress, tool, ...) count only when named exactly.
+    selectors = {"T-1": ["watcher:nyt", "egress:www.*"], "T-2": ["route:backend:GET /health/*"]}
     elements = ["watcher:nyt", "egress:www.nyt.com", "egress:example.com", "route:backend:GET /health/live", "tool:shell"]
-    assert surface.unmodeled(elements, selectors) == ["egress:example.com", "tool:shell"]
+    assert surface.unmodeled(elements, selectors) == ["egress:example.com", "egress:www.nyt.com", "tool:shell"]
     added, removed = surface.diff(["a", "b"], ["b", "c"])
     assert (added, removed) == (["c"], ["a"])
     assert surface.high_impact(["env:X", "egress:example.com", "tool:shell", "dep:x==1"]) == ["egress:example.com", "tool:shell"]
@@ -100,7 +101,7 @@ def test_check_fails_on_stale_lock_and_unmodeled_surface(tmp_path, monkeypatch, 
     lock = tmp_path / "lock.json"
     lock.write_text(surface.render_lock({"watcher:nyt": ["w"]}))
     model = tmp_path / "threats.yaml"
-    model.write_text("threats:\n  - id: T-1\n    surfaces: ['watcher:*']\n")
+    model.write_text("threats:\n  - id: T-1\n    surfaces: ['watcher:nyt']\n")
     assert surface.main(["--check", "--lock", str(lock), "--threat-model", str(model)]) == 1
     err = capsys.readouterr()
     assert "stale lock file" in err.err and "new surface: egress:new.example" in err.err
@@ -108,6 +109,9 @@ def test_check_fails_on_stale_lock_and_unmodeled_surface(tmp_path, monkeypatch, 
     assert "high-impact surface drift: egress:new.example" in err.out
     lock.write_text(surface.render_lock(inventory))
     model.write_text("threats:\n  - id: T-1\n    surfaces: ['watcher:*', 'egress:*']\n")
+    assert surface.main(["--check", "--lock", str(lock), "--threat-model", str(model)]) == 1
+    assert "catch-all selector" in capsys.readouterr().err
+    model.write_text("threats:\n  - id: T-1\n    surfaces: ['watcher:nyt', 'egress:new.example']\n")
     assert surface.main(["--check", "--lock", str(lock), "--threat-model", str(model)]) == 0
 
 

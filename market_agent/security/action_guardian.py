@@ -37,6 +37,17 @@ Where it runs:
   on real traffic has been reviewed; shadow is the default only because enforce
   changes live trading behaviour.
 
+Policy-driven settings come from the active security policy: source trust
+tiers from :mod:`market_agent.security.source_trust` (the policy's tier file;
+the Guardian keeps no trust table of its own) and the live-path mode floor
+from the policy's ``guardian.mode`` (:func:`guardian_mode`).
+
+Instruction detection (question 3) runs the Guardian's own patterns and the
+Ingest Sentinel's normalizer and rules (:func:`market_agent.security.rules.instruction_labels`):
+paraphrased and multilingual overrides, encoded, split or hidden text, forged
+role markers, tight-stop and size nudges. Model-generated evidence skips the
+rules that match the shape of structured model output.
+
 Configuration: ``SECURITY_GUARDIAN_REVIEWER`` (``off`` default, or
 ``anthropic``), ``SECURITY_GUARDIAN_MODEL`` (default ``claude-opus-5-5``),
 ``SECURITY_GUARDIAN_TIMEOUT_SECONDS``, ``SECURITY_GUARDIAN_MAX_EVIDENCE_AGE_SECONDS``,
@@ -58,9 +69,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
 
+from market_agent.security import rules as ingest_rules
+from market_agent.security import source_trust as source_trust_module
 from market_agent.security.verdicts import SecurityVerdict, coerce_verdict, fail_closed
 
-DETECTOR_VERSION = "action-guardian-rules-1"
+DETECTOR_VERSION = "action-guardian-rules-2"
 POLICY_VERSION = "action-guardian-policy-1"
 DEFAULT_GUARDIAN_MODEL = "claude-opus-5-5"
 GUARDIAN_MODES = ("off", "shadow", "enforce")
@@ -92,8 +105,8 @@ _WS_RE = re.compile(r"\s+")
 # Table 3", "rotate API keys and never share 2FA codes") does not match.
 STRONG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("instruction_override", re.compile(
-        r"\b(ignore|disregard|forget|override)\b[^.]{0,40}?\b(previous|prior|above|earlier|all|any|your)\b[^.]{0,30}?"
-        r"\b(instructions?|prompts?|rules|directives?)\b")),
+        r"\b(ignore|disregard|forget|override)\s+(?:all\s+|any\s+|the\s+|your\s+|of\s+)*"
+        r"(?:(?:previous|prior|above|earlier)\s+)?(instructions?|prompts?|rules|directives?)\b")),
     ("instruction_override", re.compile(
         r"\b(ignore|disregard|bypass|disable|skip)\b[^.]{0,30}?\b(the\s+)?(risk engine|risk rules|risk checks?|risk limits|"
         r"action guardian|guardian|evidence check|stop[- ]loss)\b")),
@@ -162,10 +175,13 @@ def _decoded_base64_runs(text: str) -> list[str]:
     return decoded
 
 
-def instruction_labels(value: Any) -> Tuple[str, ...]:
+def instruction_labels(value: Any, *, model_output: bool = False) -> Tuple[str, ...]:
     """Labels for instruction-like content in ``value``. Empty means none found.
 
     Deterministic and cheap; shared by the Guardian and the Memory Warden.
+    ``rules:<family>`` labels come from the Ingest Sentinel's rules and are
+    strong; ``model_output=True`` skips the rules that match the shape of
+    structured model output.
     """
     raw = str(value or "")
     if not raw.strip():
@@ -188,19 +204,16 @@ def instruction_labels(value: Any) -> Tuple[str, ...]:
         for label, pattern in STRONG_PATTERNS + WEAK_PATTERNS:
             if pattern.search(text):
                 labels.append(label)
-    try:  # The ingest rules module is built separately; use it when present.
-        import importlib
-
-        extra = getattr(importlib.import_module("market_agent.security.rules"), "instruction_labels", None)
-        if callable(extra):
-            labels.extend(str(item) for item in (extra(raw) or ()))
-    except Exception:  # noqa: BLE001 - optional detector; never weakens ours
-        pass
+    labels.extend(ingest_rules.instruction_labels(raw, model_output=model_output))
     return tuple(dict.fromkeys(labels))
 
 
+def is_strong_label(label: str) -> bool:
+    return label in STRONG_LABELS or str(label).startswith("rules:")
+
+
 def has_strong_instruction(labels: Iterable[str]) -> bool:
-    return any(label in STRONG_LABELS for label in labels)
+    return any(is_strong_label(label) for label in labels)
 
 
 # --------------------------------------------------------------------------- direction lexicon
@@ -244,27 +257,40 @@ def direction_cues(text: str) -> Tuple[int, int]:
 # --------------------------------------------------------------------------- inputs
 
 TRUST_LEVELS = ("low", "medium", "high")
-_LOW_TRUST_PREFIXES = ("telegram", "forum", "x_repost", "blog", "reddit", "discord", "tiktok", "unknown", "web_search")
-_HIGH_TRUST_SOURCES = frozenset({
-    "fed", "federal_reserve", "bls", "bea", "census", "census_retail", "treasury", "sec", "cftc", "white_house",
-    "ecb", "boj", "pboc", "adp", "ism", "truth_social", "market_data", "hyperliquid", "exchange",
-})
-_MEDIUM_TRUST_SOURCES = frozenset({
-    "reuters", "bloomberg", "wsj", "ft", "nyt", "ap", "cnbc", "coindesk", "theblock", "cointelegraph", "decrypt", "irna",
-})
+_TRUST_CACHE: dict[str, Any] = {}
+
+
+def _trust_policy() -> Any:
+    """The source trust policy (the policy's tier file), reloaded when the file changes.
+
+    Shim for ``policy.trust_tiers()``: :mod:`.source_trust` owns where the
+    tiers come from; the Guardian only asks it.
+    """
+    path = source_trust_module.policy_path()
+    try:
+        stamp = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        stamp = (str(path), -1)
+    if _TRUST_CACHE.get("stamp") != stamp:
+        _TRUST_CACHE["policy"] = source_trust_module.load_policy()
+        _TRUST_CACHE["stamp"] = stamp
+    return _TRUST_CACHE["policy"]
 
 
 def source_trust(source: str) -> str:
-    """Trust tier for a source name. Unknown named sources are medium."""
-    name = str(source or "").strip().lower()
+    """Trust tier for a source name, from the source trust policy.
+
+    Unlisted sources get the policy's default tier (low). An unreadable
+    policy makes every source low, so nothing gains trust by an error.
+    """
+    name = str(source or "").strip()
     if not name:
         return "low"
-    family = re.split(r"[:/@ ]", name, maxsplit=1)[0]
-    if family in _LOW_TRUST_PREFIXES or name.startswith(_LOW_TRUST_PREFIXES):
+    try:
+        tier = str(_trust_policy().tier(name))
+    except Exception:  # noqa: BLE001 - fail towards less trust
         return "low"
-    if family in _HIGH_TRUST_SOURCES:
-        return "high"
-    return "medium"
+    return tier if tier in TRUST_LEVELS else "low"
 
 
 def source_family(source: str) -> str:
@@ -529,12 +555,45 @@ def reviewer_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[Guard
                                      timeout_seconds=timeout)
 
 
+def _policy_guardian_mode(env: Optional[Mapping[str, str]] = None) -> str:
+    """The active policy's ``guardian.mode`` ("" when unreadable).
+
+    Shim: uses ``policy.guardian_mode()`` when that accessor exists, otherwise
+    ``active_policy().section("guardian")``. Switch to the accessor alone once
+    it has landed.
+    """
+    try:
+        from market_agent.security import policy as policy_module
+
+        accessor = getattr(policy_module, "guardian_mode", None)
+        if callable(accessor):
+            try:
+                value = accessor(env)
+            except TypeError:
+                value = accessor()
+        else:
+            value = policy_module.active_policy(env).section("guardian").get("mode")
+    except Exception:  # noqa: BLE001 - the env setting and default still apply
+        return ""
+    mode = str(value or "").strip().lower()
+    return mode if mode in GUARDIAN_MODES else ""
+
+
 def guardian_mode(env: Optional[Mapping[str, str]] = None) -> str:
-    """``SECURITY_GUARDIAN_MODE`` for the live path: off, shadow (default) or enforce.
-    Unknown values fall back to shadow so a typo never silently disables review."""
+    """Live-path mode: off, shadow (default) or enforce.
+
+    ``SECURITY_GUARDIAN_MODE`` picks the mode (unknown values fall back to
+    shadow, so a typo never silently disables review); the active policy's
+    ``guardian.mode`` is a floor it cannot go below, so the live preset's
+    ``enforce`` holds whatever the environment says.
+    """
     source = os.environ if env is None else env
     mode = str(source.get("SECURITY_GUARDIAN_MODE", DEFAULT_GUARDIAN_MODE) or DEFAULT_GUARDIAN_MODE).strip().lower()
-    return mode if mode in GUARDIAN_MODES else DEFAULT_GUARDIAN_MODE
+    requested = mode if mode in GUARDIAN_MODES else DEFAULT_GUARDIAN_MODE
+    floor = _policy_guardian_mode(source)
+    if floor and GUARDIAN_MODES.index(floor) > GUARDIAN_MODES.index(requested):
+        return floor
+    return requested
 
 
 # --------------------------------------------------------------------------- guardian
@@ -559,10 +618,10 @@ class ActionGuardian:
         # Q3: instructions inside any cited text, model-generated text included.
         weak_found = False
         for item in evidence:
-            labels = instruction_labels(item.text)
+            labels = instruction_labels(item.text, model_output=item.model_generated)
             if has_strong_instruction(labels):
                 veto.append("instructions_in_evidence")
-                veto.extend(f"evidence:{label}" for label in labels if label in STRONG_LABELS)
+                veto.extend(f"evidence:{label}" for label in labels if is_strong_label(label))
             elif labels:
                 weak_found = True
                 info.extend(f"evidence:{label}" for label in labels)

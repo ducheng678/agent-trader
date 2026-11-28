@@ -66,6 +66,15 @@
         "veto_on_error": {"type": "boolean", "x-looser": false}
       }
     },
+    "web_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_domains"],
+      "properties": {
+        "allowed_domains": {"type": "array", "uniqueItems": true, "minItems": 1,
+                            "items": {"type": "string", "pattern": "^[a-z0-9.-]+\\.[a-z]{2,}$"}, "x-looser": "more"}
+      }
+    },
     "rate_limits": {
       "type": "object",
       "additionalProperties": false,

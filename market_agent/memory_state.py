@@ -91,6 +91,9 @@ class MemoryStateMixin:
             "event_timestamp": event_timestamp,
             "source": source,
             "title": title,
+            # The helper model wrote this record (source, title and time
+            # included): it may inform, but it can never corroborate a trigger.
+            "origin": "helper_model",
         }
         if url:
             sanitized["url"] = url

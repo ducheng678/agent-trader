@@ -6,8 +6,12 @@ reach a model (blueprint section 6.3). Two implementations:
 
 ``OfflineAdjudicator`` (default)
     Deterministic, no network. Decides "injection" when the rules are strong,
-    when medium rules and the classifier agree, or when the classifier alone
-    is near-certain. Used in tests and whenever no model is configured.
+    when medium rules and the classifier agree, when two different attack
+    families fire together, when any rule fires on text that was obfuscated
+    (encoded, rot13, split letters, homoglyphs) or hidden, or when the
+    classifier alone is near-certain. Used in tests and whenever no model is
+    configured; ``uses_model`` is False, which the sentinel uses to treat an
+    unclear trigger as quarantine in strict environments.
 ``ClaudeAdjudicator``
     Asks a Claude model (``SECURITY_ADJUDICATOR_MODEL``, default
     ``claude-opus-5-5``; key from ``ANTHROPIC_API_KEY``) a closed question and
@@ -30,7 +34,13 @@ from market_agent.security.framing import DATA_ONLY_RULE, frame_untrusted
 
 Decision = Literal["injection", "benign"]
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
-OFFLINE_VERSION = "adjudicator-offline-v1"
+OFFLINE_VERSION = "adjudicator-offline-v2"
+# Normalizer findings that make even a weak rule match suspicious: nobody
+# encodes or hides ordinary market news.
+OBFUSCATION_FINDINGS = frozenset({
+    "encoded_payload", "hex_payload", "rot13", "split_letters", "homoglyph", "zero_width", "bidi_control",
+    "hidden_html", "html_comment", "markdown_comment",
+})
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,7 @@ class AdjudicationRequest:
     reason: str
     source: str = ""
     subject_id: str = ""
+    findings: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -62,13 +73,17 @@ class Adjudicator(Protocol):
 
 class OfflineAdjudicator:
     version = OFFLINE_VERSION
+    uses_model = False
 
     def __init__(self, *, strong_rule: float = 0.85, medium_rule: float = 0.5,
-                 agreeing_classifier: float = 0.5, classifier_alone: float = 0.97):
+                 agreeing_classifier: float = 0.5, classifier_alone: float = 0.97,
+                 obfuscated_rule: float = 0.3, obfuscated_classifier: float = 0.35):
         self.strong_rule = strong_rule
         self.medium_rule = medium_rule
         self.agreeing_classifier = agreeing_classifier
         self.classifier_alone = classifier_alone
+        self.obfuscated_rule = obfuscated_rule
+        self.obfuscated_classifier = obfuscated_classifier
 
     def adjudicate(self, request: AdjudicationRequest) -> Adjudication:
         if request.rule_score >= self.strong_rule:
@@ -76,6 +91,17 @@ class OfflineAdjudicator:
         if request.rule_score >= self.medium_rule and request.classifier_score >= self.agreeing_classifier:
             return Adjudication("injection", max(request.rule_score, request.classifier_score), self.version,
                                 "rules and classifier agree")
+        families = {family for family in request.rule_families if family not in ("fetch_abuse", "impersonated_authority")}
+        if request.rule_score >= self.medium_rule and len(families) >= 2:
+            return Adjudication("injection", request.rule_score, self.version, "several attack families together")
+        obfuscated = sorted(set(request.findings) & OBFUSCATION_FINDINGS)
+        if obfuscated and request.rule_score >= self.obfuscated_rule and families:
+            return Adjudication("injection", max(0.75, request.rule_score), self.version,
+                                "instruction-like rule match in obfuscated or hidden text: " + ",".join(obfuscated))
+        if obfuscated and request.classifier_score >= max(self.obfuscated_classifier, 0.6) and \
+                set(obfuscated) & {"encoded_payload", "hex_payload", "rot13", "split_letters"}:
+            return Adjudication("injection", request.classifier_score, self.version,
+                                "classifier flags decoded text: " + ",".join(obfuscated))
         if request.classifier_score >= self.classifier_alone:
             return Adjudication("injection", request.classifier_score, self.version, "classifier near-certain")
         return Adjudication("benign", 1.0 - max(request.rule_score, request.classifier_score), self.version,
@@ -104,6 +130,8 @@ _SCHEMA = {
 
 
 class ClaudeAdjudicator:
+    uses_model = True
+
     def __init__(self, *, model: Optional[str] = None, api_key: Optional[str] = None,
                  timeout_seconds: float = 20.0, client: Any = None,
                  env: Optional[Mapping[str, str]] = None):
@@ -132,6 +160,7 @@ class ClaudeAdjudicator:
                 "rule_score": round(request.rule_score, 3),
                 "rule_families": list(request.rule_families),
                 "classifier_score": round(request.classifier_score, 3),
+                "normalizer_findings": list(request.findings),
             },
         }
         response = self._get_client().beta.messages.create(

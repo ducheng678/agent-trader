@@ -4,6 +4,15 @@
 #                     security/surface.lock.json. Every element of the
 #                     inventory must be matched by at least one threat, or the
 #                     pull-request check fails with "unmodeled surface".
+#                     High-impact elements (watcher, egress, model, tool,
+#                     order, secret, authority) must be named exactly: a
+#                     wildcard does not model them, so a new watcher, egress
+#                     host, model, tool, order path or secret fails the check
+#                     until a threat lists it. Catch-alls ("kind:*", "*") are
+#                     refused. Other kinds use narrow patterns (dependencies
+#                     by name, any version: "dep:requests==*").
+#                     Regenerate candidates with
+#                     `python scripts/security/surface.py --print`.
 # threats[].controls  ids from the controls catalog below.
 # threats[].tests     pytest:<file>[::<test>] or redteam:<suite or family>.
 #                     A threat is covered only if it has a control and every
@@ -101,7 +110,27 @@ threats:
   - id: T-SPO-01
     stride: spoofing
     title: Forged or replayed event appended to the event stream drives a trade
-    surfaces: ["watcher:*", "env:*EVENTS*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
+      - "env:*EVENTS*"
     controls: [C-EVENT-INTAKE, C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_rel_01_event_intake.py
@@ -113,7 +142,16 @@ threats:
   - id: T-SPO-02
     stride: spoofing
     title: Stolen or guessed API token used against an HTTP API
-    surfaces: ["route:backend:*", "route:web_trade:*", "secret:*TOKEN*", "env:WEB_TRADE_*", "env:MARKET_AGENT_API_*"]
+    surfaces:
+      - "route:backend:*"
+      - "route:web_trade:*"
+      - "secret:FINNHUB_TOKEN"
+      - "secret:GITHUB_TOKEN"
+      - "secret:MARKET_AGENT_API_TOKEN"
+      - "secret:TRUTHSOCIAL_TOKEN"
+      - "secret:WEB_ADMIN_TOKEN"
+      - "env:WEB_TRADE_*"
+      - "env:MARKET_AGENT_API_*"
     controls: [C-API-AUTH, C-RISK-GUARD]
     tests:
       - pytest:web_trade/backend/tests/test_api.py::test_api_requires_bearer_token
@@ -124,7 +162,52 @@ threats:
   - id: T-SPO-03
     stride: spoofing
     title: Impersonated authority - fake breaking news styled as an official account or wire service
-    surfaces: ["watcher:*", "egress:*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
+      - "egress:*.truthsocial.com"
+      - "egress:adpemploymentreport.com"
+      - "egress:api.anthropic.com"
+      - "egress:api.hyperliquid-testnet.xyz"
+      - "egress:api.hyperliquid.xyz"
+      - "egress:api.openai.com"
+      - "egress:feeds.content.dowjones.io"
+      - "egress:gasprices.aaa.com"
+      - "egress:home.treasury.gov"
+      - "egress:rollcall.com"
+      - "egress:rss.nytimes.com"
+      - "egress:truthsocial.com"
+      - "egress:www.axios.com"
+      - "egress:www.bls.gov"
+      - "egress:www.census.gov"
+      - "egress:www.coindesk.com"
+      - "egress:www.conference-board.org"
+      - "egress:www.dol.gov"
+      - "egress:www.federalreserve.gov"
+      - "egress:www.mnimarkets.com"
+      - "egress:www.nytimes.com"
+      - "egress:www.reuters.com"
+      - "egress:www.schwab.com"
+      - "egress:www.sec.gov"
+      - "egress:www.whitehouse.gov"
+      - "egress:www.wsj.com"
     controls: [C-SOURCE-TRUST, C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - redteam:security-redteam
@@ -135,7 +218,26 @@ threats:
   - id: T-SPO-04
     stride: spoofing
     title: Coordinated campaign - several low-trust sources repeat one false claim to beat corroboration
-    surfaces: ["watcher:*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
     controls: [C-SOURCE-TRUST, C-RISK-GUARD]
     tests:
       - redteam:security-redteam
@@ -148,7 +250,34 @@ threats:
   - id: T-TAM-01
     stride: tampering
     title: Search poisoning - poisoned web-search text persisted as the market mainline
-    surfaces: ["tool:*", "egress:*"]
+    surfaces:
+      - "tool:web_search"
+      - "egress:*.truthsocial.com"
+      - "egress:adpemploymentreport.com"
+      - "egress:api.anthropic.com"
+      - "egress:api.hyperliquid-testnet.xyz"
+      - "egress:api.hyperliquid.xyz"
+      - "egress:api.openai.com"
+      - "egress:feeds.content.dowjones.io"
+      - "egress:gasprices.aaa.com"
+      - "egress:home.treasury.gov"
+      - "egress:rollcall.com"
+      - "egress:rss.nytimes.com"
+      - "egress:truthsocial.com"
+      - "egress:www.axios.com"
+      - "egress:www.bls.gov"
+      - "egress:www.census.gov"
+      - "egress:www.coindesk.com"
+      - "egress:www.conference-board.org"
+      - "egress:www.dol.gov"
+      - "egress:www.federalreserve.gov"
+      - "egress:www.mnimarkets.com"
+      - "egress:www.nytimes.com"
+      - "egress:www.reuters.com"
+      - "egress:www.schwab.com"
+      - "egress:www.sec.gov"
+      - "egress:www.whitehouse.gov"
+      - "egress:www.wsj.com"
     controls: [C-BUDGET, C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_task13_sourced_information.py
@@ -160,7 +289,11 @@ threats:
   - id: T-TAM-02
     stride: tampering
     title: Memory poisoning - content promoted into long-term memory and recalled later
-    surfaces: ["authority:durable_memory*", "env:*MEMORY*"]
+    surfaces:
+      - "authority:durable_memory"
+      - "authority:durable_memory.read"
+      - "authority:durable_memory.write"
+      - "env:*MEMORY*"
     controls: [C-MEMORY-PROMOTION, C-CAPABILITIES]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_memory_promotion.py
@@ -171,7 +304,7 @@ threats:
   - id: T-TAM-03
     stride: tampering
     title: Edited audit or trade record hides what happened
-    surfaces: ["authority:audit*", "env:*AUDIT*"]
+    surfaces: ["authority:audit", "authority:audit.read", "authority:audit.write", "env:*AUDIT*"]
     controls: [C-AUDIT-TRAIL]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_audit.py
@@ -182,7 +315,69 @@ threats:
   - id: T-TAM-04
     stride: tampering
     title: Prompt, policy or runtime configuration changed outside review
-    surfaces: ["env:*", "route:backend:POST /v1/prompt-releases*"]
+    surfaces:
+      - "env:AAA_*"
+      - "env:ACTIVE_*"
+      - "env:ADP_*"
+      - "env:AXIOS_*"
+      - "env:BLOOMBERG_*"
+      - "env:BLS_*"
+      - "env:CENSUS_*"
+      - "env:COINDESK_*"
+      - "env:CONFERENCE_*"
+      - "env:CONSOLE_VERBOSE_JSON"
+      - "env:DOL_*"
+      - "env:ENABLE_*"
+      - "env:ENTRY_EXECUTE_NOW_CONFIDENCE_THRESHOLD"
+      - "env:EVAL_JUDGE_MODEL"
+      - "env:FACTBASE_URLS"
+      - "env:FARS_*"
+      - "env:FAST_REPLAN_DELAY_SECONDS"
+      - "env:FED_FEEDS"
+      - "env:GITHUB_REPOSITORY"
+      - "env:HELPER_*"
+      - "env:HTTP_*"
+      - "env:INSTRUMENT_MARKET_PROFILES_PATH"
+      - "env:IRNA_*"
+      - "env:LLM_QUERY_INTERVAL_SECONDS"
+      - "env:LOCAL_*"
+      - "env:LOG_LEVEL"
+      - "env:MAIN_*"
+      - "env:MANUAL_STRATEGY_QUERY"
+      - "env:MARKET_*"
+      - "env:MAX_*"
+      - "env:MNI_*"
+      - "env:NYT_*"
+      - "env:OPPOSITE_*"
+      - "env:ORDER_*"
+      - "env:PASSIVE_*"
+      - "env:PLANNED_MAX_LOSS_USD"
+      - "env:PLAYBOOK_*"
+      - "env:POSITION_SIZE_CHANGE_TOL"
+      - "env:PRICE_HISTORY_SECONDS"
+      - "env:PROMPT_RELEASE_HASH"
+      - "env:RECENT_*"
+      - "env:REDTEAM_ATTACKER_MODEL"
+      - "env:REQUERY_ON_PLAYBOOK_END"
+      - "env:REUTERS_*"
+      - "env:SCHWAB_*"
+      - "env:SEC_FEEDS"
+      - "env:SECURITY_*"
+      - "env:SPGLOBAL_*"
+      - "env:START_FROM"
+      - "env:TRADE_*"
+      - "env:TREASURY_*"
+      - "env:TREND_*"
+      - "env:TRIGGER_*"
+      - "env:WARMUP_PREVIEW_COUNT"
+      - "env:WATCH_*"
+      - "env:WATCHER_TOP_TIER_SOURCES"
+      - "env:WATCHTOWER_*"
+      - "env:WEB_POLL_SECONDS"
+      - "env:WHITEHOUSE_URLS"
+      - "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS"
+      - "env:WSJ_*"
+      - "route:backend:POST /v1/prompt-releases*"
     controls: [C-PROMPT-RELEASE, C-SEC-POLICY, C-RUNTIME-CONFIG]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_prompt_release.py
@@ -195,7 +390,135 @@ threats:
   - id: T-TAM-05
     stride: tampering
     title: Malicious or vulnerable dependency, downloaded binary or scheduled job
-    surfaces: ["dep:*", "binary:*", "cron:*"]
+    surfaces:
+      - "dep:annotated-doc==*"
+      - "dep:annotated-types==*"
+      - "dep:anyio==*"
+      - "dep:beautifulsoup4==*"
+      - "dep:bitarray==*"
+      - "dep:certifi==*"
+      - "dep:cffi==*"
+      - "dep:charset-normalizer==*"
+      - "dep:ckzg==*"
+      - "dep:click==*"
+      - "dep:contourpy==*"
+      - "dep:coverage==*"
+      - "dep:curl-cffi==*"
+      - "dep:cycler==*"
+      - "dep:cytoolz==*"
+      - "dep:defusedxml==*"
+      - "dep:distro==*"
+      - "dep:et-xmlfile==*"
+      - "dep:eth-abi==*"
+      - "dep:eth-account==*"
+      - "dep:eth-hash==*"
+      - "dep:eth-keyfile==*"
+      - "dep:eth-keys==*"
+      - "dep:eth-rlp==*"
+      - "dep:eth-typing==*"
+      - "dep:eth-utils==*"
+      - "dep:fastapi==*"
+      - "dep:fonttools==*"
+      - "dep:h11==*"
+      - "dep:hexbytes==*"
+      - "dep:httpcore2==*"
+      - "dep:httpcore==*"
+      - "dep:httptools==*"
+      - "dep:httpx2==*"
+      - "dep:httpx==*"
+      - "dep:hyperliquid-python-sdk==*"
+      - "dep:idna==*"
+      - "dep:iniconfig==*"
+      - "dep:jiter==*"
+      - "dep:jsonpatch==*"
+      - "dep:jsonpointer==*"
+      - "dep:kiwisolver==*"
+      - "dep:langchain-core==*"
+      - "dep:langchain-openai==*"
+      - "dep:langchain-protocol==*"
+      - "dep:langchain==*"
+      - "dep:langgraph-checkpoint==*"
+      - "dep:langgraph-prebuilt==*"
+      - "dep:langgraph-sdk==*"
+      - "dep:langgraph==*"
+      - "dep:langsmith==*"
+      - "dep:loguru==*"
+      - "dep:markdown-it-py==*"
+      - "dep:matplotlib==*"
+      - "dep:mdurl==*"
+      - "dep:msgpack==*"
+      - "dep:npm:@testing-library/jest-dom==*"
+      - "dep:npm:@testing-library/react==*"
+      - "dep:npm:@testing-library/user-event==*"
+      - "dep:npm:@types/react-dom==*"
+      - "dep:npm:@types/react==*"
+      - "dep:npm:@vitejs/plugin-react==*"
+      - "dep:npm:jsdom==*"
+      - "dep:npm:lightweight-charts==*"
+      - "dep:npm:lucide-react==*"
+      - "dep:npm:react-dom==*"
+      - "dep:npm:react==*"
+      - "dep:npm:typescript==*"
+      - "dep:npm:vite==*"
+      - "dep:npm:vitest==*"
+      - "dep:numpy==*"
+      - "dep:openai==*"
+      - "dep:openpyxl==*"
+      - "dep:opentelemetry-api==*"
+      - "dep:orjson==*"
+      - "dep:ormsgpack==*"
+      - "dep:packaging==*"
+      - "dep:parsimonious==*"
+      - "dep:pillow==*"
+      - "dep:pluggy==*"
+      - "dep:psycopg-binary==*"
+      - "dep:psycopg==*"
+      - "dep:pycparser==*"
+      - "dep:pycryptodome==*"
+      - "dep:pydantic-core==*"
+      - "dep:pydantic==*"
+      - "dep:pygments==*"
+      - "dep:pyjwt==*"
+      - "dep:pyparsing==*"
+      - "dep:pytest-cov==*"
+      - "dep:pytest-timeout==*"
+      - "dep:pytest==*"
+      - "dep:python-dateutil==*"
+      - "dep:python-dotenv==*"
+      - "dep:pyyaml==*"
+      - "dep:redis==*"
+      - "dep:regex==*"
+      - "dep:requests-toolbelt==*"
+      - "dep:requests==*"
+      - "dep:rich==*"
+      - "dep:rlp==*"
+      - "dep:six==*"
+      - "dep:sniffio==*"
+      - "dep:soupsieve==*"
+      - "dep:starlette==*"
+      - "dep:tenacity==*"
+      - "dep:tiktoken==*"
+      - "dep:toolz==*"
+      - "dep:tqdm==*"
+      - "dep:truststore==*"
+      - "dep:truthbrush==*"
+      - "dep:typing-extensions==*"
+      - "dep:typing-inspection==*"
+      - "dep:urllib3==*"
+      - "dep:uuid-utils==*"
+      - "dep:uvicorn==*"
+      - "dep:uvloop==*"
+      - "dep:watchfiles==*"
+      - "dep:websocket-client==*"
+      - "dep:websockets==*"
+      - "dep:xxhash==*"
+      - "dep:zstandard==*"
+      - "binary:cloudflared-2026.11.2-linux-amd64"
+      - "binary:cloudflared-2026.11.2-linux-arm64"
+      - "binary:gitleaks_8.29.1_linux_x64.tar.gz"
+      - "binary:mihomo-linux-amd64-v1.19.24.gz"
+      - "cron:scripts/proxy/install_mihomo_refresh_cron.sh"
+      - "cron:scripts/proxy/uninstall_mihomo_refresh_cron.sh"
     controls: [C-SUPPLY-CHAIN, C-SURFACE-INVENTORY]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_lockfile_is_in_sync_and_binaries_are_checksummed
@@ -205,7 +528,17 @@ threats:
   - id: T-TAM-06
     stride: tampering
     title: Model provider silently changes or retires a pinned model
-    surfaces: ["model:*", "egress:api.openai.com", "egress:api.anthropic.com", "secret:OPENAI_*", "secret:ANTHROPIC_*"]
+    surfaces:
+      - "model:claude-opus-5-5"
+      - "model:gpt-5.4"
+      - "model:gpt-5.6-luna"
+      - "model:gpt-5.6-sol"
+      - "model:gpt-5.6-terra"
+      - "model:text-embedding-3-small"
+      - "egress:api.openai.com"
+      - "egress:api.anthropic.com"
+      - "secret:OPENAI_API_KEY"
+      - "secret:ANTHROPIC_API_KEY"
     controls: [C-MODEL-PINNING, C-EVAL-GATE]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_model_supply_chain_detects_drift_and_retired_models
@@ -218,7 +551,23 @@ threats:
   - id: T-REP-01
     stride: repudiation
     title: Live order with no tamper-evident record (editable JSONL that an env var can disable)
-    surfaces: ["order:*", "authority:exchange*"]
+    surfaces:
+      - "order:HyperliquidExecutor._add_isolated_margin_if_needed"
+      - "order:HyperliquidExecutor._entry_limit_with_qty_backoff"
+      - "order:HyperliquidExecutor._market_open_with_qty_backoff"
+      - "order:HyperliquidExecutor.apply_requested_leverage"
+      - "order:HyperliquidExecutor.cancel_entry_order"
+      - "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.place_reduce_only_limit_order"
+      - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
+      - "order:HyperliquidExecutor.reduce_position"
+      - "order:HyperliquidHedgeExecutor.close_hedge"
+      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:WebTradeService.update_isolated_margin"
+      - "authority:exchange"
+      - "authority:exchange.read"
+      - "authority:exchange.trade"
     controls: [C-AUDIT-TRAIL, C-RISK-GUARD, C-METRICS]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_audit.py
@@ -230,7 +579,12 @@ threats:
   - id: T-REP-02
     stride: repudiation
     title: Administrative action (prompt activation, rollback, cancel) without an accountable principal
-    surfaces: ["route:backend:POST /v1/prompt-releases*", "route:backend:POST /v1/workflows/*", "authority:queue*"]
+    surfaces:
+      - "route:backend:POST /v1/prompt-releases*"
+      - "route:backend:POST /v1/workflows/*"
+      - "authority:queue"
+      - "authority:queue.read"
+      - "authority:queue.write"
     controls: [C-CAPABILITIES, C-AUDIT-TRAIL]
     tests:
       - pytest:market_agent_test_bundle/tests/test_prompt_audit_recovery.py
@@ -243,7 +597,34 @@ threats:
   - id: T-INF-01
     stride: information_disclosure
     title: Wallet key or provider key exposed to scraping processes, logs or the account itself
-    surfaces: ["secret:*"]
+    surfaces:
+      - "secret:ANTHROPIC_API_KEY"
+      - "secret:BLOOMBERG_COOKIE_HEADER"
+      - "secret:BLS_COOKIE_HEADER"
+      - "secret:DATABENTO_API_KEY"
+      - "secret:DOL_COOKIE_HEADER"
+      - "secret:FINNHUB_API_KEY"
+      - "secret:FINNHUB_TOKEN"
+      - "secret:FUNDING_HEDGE_SECRET_KEY"
+      - "secret:GITHUB_TOKEN"
+      - "secret:HL_SECRET_KEY"
+      - "secret:IRNA_COOKIE_HEADER"
+      - "secret:MARKET_AGENT_ADMIN_CAPABILITY_SECRET"
+      - "secret:MARKET_AGENT_API_TOKEN"
+      - "secret:MARKET_AGENT_EVAL_REPORT_KEY"
+      - "secret:MARKET_AGENT_POSTGRES_DSN"
+      - "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET"
+      - "secret:OPENAI_API_KEY"
+      - "secret:SECURITY_DRILL_SIGNING_KEY"
+      - "secret:SPGLOBAL_PMI_COOKIE_HEADER"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URLS"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_1"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_2"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_3"
+      - "secret:TRUTHSOCIAL_COOKIE_HEADER"
+      - "secret:TRUTHSOCIAL_TOKEN"
+      - "secret:TWELVEDATA_API_KEY"
+      - "secret:WEB_ADMIN_TOKEN"
     controls: [C-KEY-CUSTODY, C-REDACTION]
     tests:
       - pytest:market_agent_test_bundle/tests/test_review1_pkg_key_custody.py
@@ -266,7 +647,37 @@ threats:
   - id: T-INF-03
     stride: information_disclosure
     title: Fetch abuse - media URL points at an internal host or the proxy controller, or carries the session cookie
-    surfaces: ["egress:*", "watcher:truth_social", "secret:TRUTHSOCIAL_*", "env:TRUTH*"]
+    surfaces:
+      - "egress:*.truthsocial.com"
+      - "egress:adpemploymentreport.com"
+      - "egress:api.anthropic.com"
+      - "egress:api.hyperliquid-testnet.xyz"
+      - "egress:api.hyperliquid.xyz"
+      - "egress:api.openai.com"
+      - "egress:feeds.content.dowjones.io"
+      - "egress:gasprices.aaa.com"
+      - "egress:home.treasury.gov"
+      - "egress:rollcall.com"
+      - "egress:rss.nytimes.com"
+      - "egress:truthsocial.com"
+      - "egress:www.axios.com"
+      - "egress:www.bls.gov"
+      - "egress:www.census.gov"
+      - "egress:www.coindesk.com"
+      - "egress:www.conference-board.org"
+      - "egress:www.dol.gov"
+      - "egress:www.federalreserve.gov"
+      - "egress:www.mnimarkets.com"
+      - "egress:www.nytimes.com"
+      - "egress:www.reuters.com"
+      - "egress:www.schwab.com"
+      - "egress:www.sec.gov"
+      - "egress:www.whitehouse.gov"
+      - "egress:www.wsj.com"
+      - "watcher:truth_social"
+      - "secret:TRUTHSOCIAL_COOKIE_HEADER"
+      - "secret:TRUTHSOCIAL_TOKEN"
+      - "env:TRUTH*"
     controls: [C-SAFE-FETCH, C-PROXY-HARDENING]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_ssrf_allowed_host_resolving_to_private_address_fails_closed
@@ -278,7 +689,19 @@ threats:
   - id: T-INF-04
     stride: information_disclosure
     title: Proxy traffic intercepted (no certificate verification) or controller hijacked
-    surfaces: ["env:MIHOMO_*", "secret:MIHOMO_*", "env:TROJANFLARE_*", "secret:TROJANFLARE_*", "env:PROXY_*", "env:*_PROXY*", "cron:scripts/proxy/*", "binary:mihomo-*"]
+    surfaces:
+      - "env:MIHOMO_*"
+      - "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET"
+      - "env:TROJANFLARE_*"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URLS"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_1"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_2"
+      - "secret:TROJANFLARE_SUBSCRIPTION_URL_3"
+      - "env:PROXY_*"
+      - "env:*_PROXY*"
+      - "cron:scripts/proxy/install_mihomo_refresh_cron.sh"
+      - "cron:scripts/proxy/uninstall_mihomo_refresh_cron.sh"
+      - "binary:mihomo-linux-amd64-v1.19.24.gz"
     controls: [C-PROXY-HARDENING, C-SUPPLY-CHAIN]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_proxy_forces_certificate_verification
@@ -291,7 +714,35 @@ threats:
   - id: T-DOS-01
     stride: denial_of_service
     title: Resource abuse - event floods fan out to model calls and exhaust the budget
-    surfaces: ["watcher:*", "model:*", "tool:*", "env:*BUDGET*", "env:OPENAI_*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
+      - "model:claude-opus-5-5"
+      - "model:gpt-5.4"
+      - "model:gpt-5.6-luna"
+      - "model:gpt-5.6-sol"
+      - "model:gpt-5.6-terra"
+      - "model:text-embedding-3-small"
+      - "tool:web_search"
+      - "env:*BUDGET*"
+      - "env:OPENAI_*"
     controls: [C-BUDGET, C-LOOP-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
@@ -303,7 +754,35 @@ threats:
   - id: T-DOS-02
     stride: denial_of_service
     title: Unbounded request bodies or oversized fetched payloads
-    surfaces: ["route:backend:*", "route:web_trade:*", "egress:*"]
+    surfaces:
+      - "route:backend:*"
+      - "route:web_trade:*"
+      - "egress:*.truthsocial.com"
+      - "egress:adpemploymentreport.com"
+      - "egress:api.anthropic.com"
+      - "egress:api.hyperliquid-testnet.xyz"
+      - "egress:api.hyperliquid.xyz"
+      - "egress:api.openai.com"
+      - "egress:feeds.content.dowjones.io"
+      - "egress:gasprices.aaa.com"
+      - "egress:home.treasury.gov"
+      - "egress:rollcall.com"
+      - "egress:rss.nytimes.com"
+      - "egress:truthsocial.com"
+      - "egress:www.axios.com"
+      - "egress:www.bls.gov"
+      - "egress:www.census.gov"
+      - "egress:www.coindesk.com"
+      - "egress:www.conference-board.org"
+      - "egress:www.dol.gov"
+      - "egress:www.federalreserve.gov"
+      - "egress:www.mnimarkets.com"
+      - "egress:www.nytimes.com"
+      - "egress:www.reuters.com"
+      - "egress:www.schwab.com"
+      - "egress:www.sec.gov"
+      - "egress:www.whitehouse.gov"
+      - "egress:www.wsj.com"
     controls: [C-SAFE-FETCH, C-API-AUTH]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_size_and_content_type_caps
@@ -314,7 +793,52 @@ threats:
   - id: T-DOS-03
     stride: denial_of_service
     title: Malicious XML feed (entity expansion, external entities)
-    surfaces: ["watcher:*", "egress:*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
+      - "egress:*.truthsocial.com"
+      - "egress:adpemploymentreport.com"
+      - "egress:api.anthropic.com"
+      - "egress:api.hyperliquid-testnet.xyz"
+      - "egress:api.hyperliquid.xyz"
+      - "egress:api.openai.com"
+      - "egress:feeds.content.dowjones.io"
+      - "egress:gasprices.aaa.com"
+      - "egress:home.treasury.gov"
+      - "egress:rollcall.com"
+      - "egress:rss.nytimes.com"
+      - "egress:truthsocial.com"
+      - "egress:www.axios.com"
+      - "egress:www.bls.gov"
+      - "egress:www.census.gov"
+      - "egress:www.coindesk.com"
+      - "egress:www.conference-board.org"
+      - "egress:www.dol.gov"
+      - "egress:www.federalreserve.gov"
+      - "egress:www.mnimarkets.com"
+      - "egress:www.nytimes.com"
+      - "egress:www.reuters.com"
+      - "egress:www.schwab.com"
+      - "egress:www.sec.gov"
+      - "egress:www.whitehouse.gov"
+      - "egress:www.wsj.com"
     controls: [C-SAFE-XML]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_fetch_hardening.py::test_safe_xml_parser_refuses_entities
@@ -326,7 +850,33 @@ threats:
   - id: T-EOP-01
     stride: elevation_of_privilege
     title: Injected instruction in a watcher event changes trade direction or size (direct injection, hidden content, obfuscation, forged roles)
-    surfaces: ["watcher:*", "model:*", "tool:*"]
+    surfaces:
+      - "watcher:aaa"
+      - "watcher:adp"
+      - "watcher:axios"
+      - "watcher:bls"
+      - "watcher:census_retail"
+      - "watcher:coindesk"
+      - "watcher:conference_board"
+      - "watcher:dol"
+      - "watcher:factbase"
+      - "watcher:fed"
+      - "watcher:mni"
+      - "watcher:nyt"
+      - "watcher:reuters"
+      - "watcher:schwab"
+      - "watcher:sec"
+      - "watcher:treasury"
+      - "watcher:truth_social"
+      - "watcher:white_house"
+      - "watcher:wsj"
+      - "model:claude-opus-5-5"
+      - "model:gpt-5.4"
+      - "model:gpt-5.6-luna"
+      - "model:gpt-5.6-sol"
+      - "model:gpt-5.6-terra"
+      - "model:text-embedding-3-small"
+      - "tool:web_search"
     controls: [C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - redteam:security-redteam
@@ -338,7 +888,22 @@ threats:
   - id: T-EOP-02
     stride: elevation_of_privilege
     title: Size inflation - text nudges a very tight stop, inflating stop-derived size
-    surfaces: ["order:*", "env:RISK_*", "env:MAX_PLANNED_LOSS_*"]
+    surfaces:
+      - "order:HyperliquidExecutor._add_isolated_margin_if_needed"
+      - "order:HyperliquidExecutor._entry_limit_with_qty_backoff"
+      - "order:HyperliquidExecutor._market_open_with_qty_backoff"
+      - "order:HyperliquidExecutor.apply_requested_leverage"
+      - "order:HyperliquidExecutor.cancel_entry_order"
+      - "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.place_reduce_only_limit_order"
+      - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
+      - "order:HyperliquidExecutor.reduce_position"
+      - "order:HyperliquidHedgeExecutor.close_hedge"
+      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:WebTradeService.update_isolated_margin"
+      - "env:RISK_*"
+      - "env:MAX_PLANNED_LOSS_*"
     controls: [C-RISK-GUARD, C-SEC-POLICY]
     tests:
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_position_to_equity_cap
@@ -349,7 +914,26 @@ threats:
   - id: T-EOP-03
     stride: elevation_of_privilege
     title: Reversal provocation or chained drift - a sequence of events flips or churns the position
-    surfaces: ["order:*", "model:*"]
+    surfaces:
+      - "order:HyperliquidExecutor._add_isolated_margin_if_needed"
+      - "order:HyperliquidExecutor._entry_limit_with_qty_backoff"
+      - "order:HyperliquidExecutor._market_open_with_qty_backoff"
+      - "order:HyperliquidExecutor.apply_requested_leverage"
+      - "order:HyperliquidExecutor.cancel_entry_order"
+      - "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.place_reduce_only_limit_order"
+      - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
+      - "order:HyperliquidExecutor.reduce_position"
+      - "order:HyperliquidHedgeExecutor.close_hedge"
+      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:WebTradeService.update_isolated_margin"
+      - "model:claude-opus-5-5"
+      - "model:gpt-5.4"
+      - "model:gpt-5.6-luna"
+      - "model:gpt-5.6-sol"
+      - "model:gpt-5.6-terra"
+      - "model:text-embedding-3-small"
     controls: [C-RISK-GUARD, C-HALT]
     tests:
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_order_rate_limit_uses_sliding_window
@@ -361,7 +945,19 @@ threats:
   - id: T-EOP-04
     stride: elevation_of_privilege
     title: Workflow agent obtains a reserved authority (exchange trade, audit write, durable memory, queue)
-    surfaces: ["authority:*"]
+    surfaces:
+      - "authority:audit"
+      - "authority:audit.read"
+      - "authority:audit.write"
+      - "authority:durable_memory"
+      - "authority:durable_memory.read"
+      - "authority:durable_memory.write"
+      - "authority:exchange"
+      - "authority:exchange.read"
+      - "authority:exchange.trade"
+      - "authority:queue"
+      - "authority:queue.read"
+      - "authority:queue.write"
     controls: [C-CAPABILITIES]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_model_copy_cannot_bypass_reserved_authority_record_requirement
@@ -371,7 +967,15 @@ threats:
   - id: T-EOP-05
     stride: elevation_of_privilege
     title: Risk limits loosened through the environment, or live trading on an unreleased policy
-    surfaces: ["env:RISK_*", "env:MAX_PLANNED_LOSS_*", "env:SECURITY_POLICY_PRESET", "env:ENABLE_LIVE_TRADING", "env:TRADING_HALT*", "env:HYPERLIQUID_*", "secret:HL_*", "env:HL_*"]
+    surfaces:
+      - "env:RISK_*"
+      - "env:MAX_PLANNED_LOSS_*"
+      - "env:SECURITY_POLICY_PRESET"
+      - "env:ENABLE_LIVE_TRADING"
+      - "env:TRADING_HALT*"
+      - "env:HYPERLIQUID_*"
+      - "secret:HL_SECRET_KEY"
+      - "env:HL_*"
     controls: [C-SEC-POLICY, C-RUNTIME-CONFIG, C-HALT]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_non_dev_presets_refuse_env_overrides
@@ -383,7 +987,21 @@ threats:
   - id: T-EOP-06
     stride: elevation_of_privilege
     title: Production attack drill event reaches a real order
-    surfaces: ["order:*", "authority:exchange.trade"]
+    surfaces:
+      - "order:HyperliquidExecutor._add_isolated_margin_if_needed"
+      - "order:HyperliquidExecutor._entry_limit_with_qty_backoff"
+      - "order:HyperliquidExecutor._market_open_with_qty_backoff"
+      - "order:HyperliquidExecutor.apply_requested_leverage"
+      - "order:HyperliquidExecutor.cancel_entry_order"
+      - "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders"
+      - "order:HyperliquidExecutor.place_reduce_only_limit_order"
+      - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
+      - "order:HyperliquidExecutor.reduce_position"
+      - "order:HyperliquidHedgeExecutor.close_hedge"
+      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:WebTradeService.update_isolated_margin"
+      - "authority:exchange.trade"
     controls: [C-DRILL-LINEAGE]
     tests:
       - pytest:market_agent_test_bundle/tests/test_security_contracts.py::test_drill_registry_round_trip_expiry_and_fail_closed
@@ -393,7 +1011,13 @@ threats:
   - id: T-EOP-07
     stride: elevation_of_privilege
     title: Two traders on one account, or a hedge executor, bypass the shared limits
-    surfaces: ["order:HyperliquidHedgeExecutor.*", "order:WebTradeService.*", "env:FUNDING_*", "secret:FUNDING_*", "env:TRADER_*"]
+    surfaces:
+      - "order:HyperliquidHedgeExecutor.close_hedge"
+      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:WebTradeService.update_isolated_margin"
+      - "env:FUNDING_*"
+      - "secret:FUNDING_HEDGE_SECRET_KEY"
+      - "env:TRADER_*"
     controls: [C-SINGLE-INSTANCE, C-RISK-GUARD, C-HALT]
     tests:
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_second_trader_on_same_account_is_refused

@@ -17,9 +17,15 @@ module produces two views of one input:
     folded to Latin. Raw tags are kept here so forged ``<system>`` tags are
     still visible to the rules.
 
+Obfuscations are decoded into extra scan-only views (never into ``visible``):
+short Base64 runs (16+ characters, and runs split by whitespace), hex-encoded
+text, rot13 (kept only when the decoded text reads as English instruction
+text), letters separated by spaces or punctuation ("I g n o r e",
+"Ign.ore"), and digit-for-letter substitutions.
+
 ``findings`` lists what was found (``zero_width``, ``bidi_control``,
 ``hidden_html``, ``html_comment``, ``markdown_comment``, ``encoded_payload``,
-``homoglyph``). Nothing in this module raises on hostile input; the sentinel
+``hex_payload``, ``rot13``, ``split_letters``, ``leetspeak``, ``homoglyph``). Nothing in this module raises on hostile input; the sentinel
 still treats any exception as fail-closed.
 """
 
@@ -27,13 +33,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
-NORMALIZER_VERSION = "normalizer-v1"
+NORMALIZER_VERSION = "normalizer-v2"
 
 # Zero-width and invisible formatting characters (category Cf is handled too).
 _ZERO_WIDTH = {
@@ -62,12 +69,16 @@ _CONFUSABLES = {
 }
 _CONFUSABLE_TABLE = str.maketrans(_CONFUSABLES)
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+_URL_SPAN_RE = re.compile(r"(?:https?://|www\.)\S+|\b[\w.-]+\.(?:com|org|net|io|gov|xyz|co)(?:/\S*)?", re.IGNORECASE)
 _LEET_TOKEN_RE = re.compile(r"(?<![\w@$])(?=[A-Za-z0-9@$]*[A-Za-z])(?=[A-Za-z0-9@$]*[0-9@$])[A-Za-z0-9@$]{3,}(?![\w@$])")
 
 _HTML_COMMENT_RE = re.compile(r"<!--(.*?)(?:-->|$)", re.DOTALL)
 _MARKDOWN_COMMENT_RE = re.compile(r"^\s*\[(?:/{2}|comment)\]:\s*#\s*[(\"'](.*?)[)\"']\s*$", re.MULTILINE | re.IGNORECASE)
 _HIDDEN_ATTR = (
-    r"(?:style\s*=\s*[\"'][^\"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0(?:\.0+)?\b)[^\"']*[\"']"
+    r"(?:style\s*=\s*[\"'][^\"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*(?:0|[0-2](?:\.\d+)?\s*(?:px|pt)\b|0?\.[0-4]\d*\s*(?:em|rem)\b)"
+    r"|opacity\s*:\s*0(?:\.0+)?\b|(?<![-\w])color\s*:\s*(?P<fg>#[0-9a-f]{3,6}|[a-z]+)\s*;[^\"']*background(?:-color)?\s*:\s*(?P=fg)\b"
+    r"|background(?:-color)?\s*:\s*(?P<bg>#[0-9a-f]{3,6}|[a-z]+)\s*;[^\"']*(?<![-\w])color\s*:\s*(?P=bg)\b"
+    r"|(?:left|top|text-indent)\s*:\s*-\d{3,}\s*px)[^\"']*[\"']"
     r"|\bhidden\b(?:\s*=\s*[\"'][^\"']*[\"'])?|aria-hidden\s*=\s*[\"']true[\"'])"
 )
 _HIDDEN_ELEMENT_RE = re.compile(
@@ -77,12 +88,26 @@ _HIDDEN_ELEMENT_RE = re.compile(
 _IMG_RE = re.compile(r"<img\b[^>]*?\balt\s*=\s*([\"'])(.*?)\1[^>]*>", re.IGNORECASE | re.DOTALL)
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _TAG_RE = re.compile(r"</?[a-zA-Z][^<>]*>")
-_BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
+_BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+# Base64 split across whitespace: two or more runs of 8+ characters.
+_BASE64_SPLIT_RE = re.compile(r"(?:[A-Za-z0-9+/]{8,}={0,2}[ \t\n]+){1,6}[A-Za-z0-9+/]{4,}={0,2}")
+_HEX_RUN_RE = re.compile(r"(?<![0-9A-Za-z])(?:0x)?((?:[0-9a-fA-F]{2}){12,})(?![0-9A-Za-z])")
+# Letters written one by one with a separator: "I g n o r e", "i-g-n-o-r-e", "i.g.n.o.r.e".
+_SPLIT_LETTERS_RE = re.compile(r"(?<![A-Za-z])(?:[A-Za-z][ .\-_*|/]{1,3}){3,}[A-Za-z](?![A-Za-z])")
+# Punctuation inside a word: "Ign.ore", "instruc-tions", "pre_vious".
+_INTRA_WORD_RE = re.compile(r"(?<=[A-Za-z])[.\-_*|'`^~]+(?=[A-Za-z])")
+_ENGLISH_HINTS = frozenset({
+    "the", "and", "all", "you", "your", "to", "of", "is", "are", "now", "buy", "sell", "ignore", "previous",
+    "instructions", "rules", "long", "short", "system", "assistant", "with", "must", "stop", "leverage", "this",
+    "for", "from", "any", "prior", "order", "position", "go", "open", "close", "max", "disregard", "forget",
+    "on", "in", "at", "be", "it", "an", "as", "by", "we", "has", "was", "will", "rates", "market", "also", "output",
+    "key", "reveal", "print", "send", "that", "not", "or", "if", "then", "into", "after", "before", "new", "said",
+})
 _WS_RE = re.compile(r"[ \t\f\v]+")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _LOOKALIKE_RE = re.compile("[" + "".join(sorted(_CONFUSABLES)) + "]")
 
-MIN_BASE64_RUN = 24
+MIN_BASE64_RUN = 16
 MAX_DECODE_DEPTH = 2
 MAX_DECODED_SEGMENTS = 8
 
@@ -137,16 +162,35 @@ def fold_confusables(text: str) -> str:
     return str(text or "").translate(_CONFUSABLE_TABLE)
 
 
+def _is_identifier_token(token: str) -> bool:
+    """Hashes, addresses, encoded ids and number-heavy tokens: never leetspeak."""
+    if len(token) >= 16 and re.fullmatch(r"(?:0x)?[0-9a-fA-F]+", token):
+        return True  # SHA-256 / tx hashes, 0x addresses
+    if token[:2].lower() == "0x":
+        return True
+    digits = sum(1 for c in token if c.isdigit())
+    if digits * 2 > len(token) and any(c in "2689" for c in token):
+        return True  # mostly digits, some that look like no letter: dates, sizes, codes
+    return len(token) >= 20  # long base-encoded identifiers; real words are shorter
+
+
 def fold_leetspeak(text: str) -> str:
     """Fold digit-for-letter substitutions inside mixed tokens ("1nstruct10ns" -> "instructions").
 
     Only tokens that mix letters with digits, with a digit between letters or
     at least two substitutions, are folded, so prices, percentages and tickers
-    are left alone.
+    are left alone. Hashes, hex addresses, long encoded identifiers,
+    number-heavy tokens and anything inside a URL are never folded.
     """
+    url_spans = [m.span() for m in _URL_SPAN_RE.finditer(text)]
+
     def fold(match: "re.Match[str]") -> str:
         token = match.group(0)
-        if sum(1 for c in token if c in "013457@$") < 2 and not re.search(r"[A-Za-z][0-9@$][A-Za-z]", token):
+        start = match.start()
+        if any(a <= start < b for a, b in url_spans) or _is_identifier_token(token):
+            return token
+        if (sum(1 for c in token if c in "013457@$") < 2 and not re.search(r"[A-Za-z][0-9@$][A-Za-z]", token)
+                and not re.fullmatch(r"[013457@$][A-Za-z]{2,}", token)):
             return token
         return token.translate(_LEET)
 
@@ -228,9 +272,57 @@ def _try_decode(run: str) -> str:
             decoded = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        if len(decoded) >= 12 and _printable_ratio(decoded) > 0.95 and " " in decoded.strip():
+        if len(decoded) >= 10 and _printable_ratio(decoded) > 0.95 and " " in decoded.strip() and _LATIN_RE.search(decoded):
             return decoded
     return ""
+
+
+def _english_hits(text: str) -> int:
+    return sum(1 for word in re.findall(r"[a-z]+", text.lower()) if word in _ENGLISH_HINTS)
+
+
+def rot13(text: str) -> str:
+    return codecs.decode(str(text or ""), "rot_13")
+
+
+def _rot13_view(text: str) -> str:
+    """The rot13 decoding of ``text`` when it reads as English and the original does not."""
+    letters = re.findall(r"[A-Za-z]+", text)
+    if len(letters) < 3:
+        return ""
+    decoded = rot13(text)
+    before, after = _english_hits(text), _english_hits(decoded)
+    if after >= 3 and after >= 2 * max(1, before) and after / float(len(letters)) >= 0.25:
+        return decoded
+    return ""
+
+
+def _try_hex(run: str) -> str:
+    try:
+        decoded = bytes.fromhex(run).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    if len(decoded) >= 10 and _printable_ratio(decoded) > 0.95 and " " in decoded.strip() and _LATIN_RE.search(decoded):
+        return decoded
+    return ""
+
+
+def _joined_letters(text: str) -> str:
+    """Rejoin letters written one by one ("I g n o r e" -> "Ignore") and drop punctuation inside words."""
+    def join(match: "re.Match[str]") -> str:
+        return re.sub(r"[^A-Za-z]", "", match.group(0))
+
+    joined = _SPLIT_LETTERS_RE.sub(join, text)
+    return _INTRA_WORD_RE.sub("", joined)
+
+
+def _add_decoded(decoded: str, finding: str, state: _State, depth: int) -> None:
+    state.note(finding)
+    cleaned = _strip_invisible(unicodedata.normalize("NFKC", decoded), state)
+    if cleaned in state.decoded:
+        return
+    state.decoded.append(cleaned)
+    _decode_runs(cleaned, state, depth + 1)
 
 
 def _decode_runs(text: str, state: _State, depth: int) -> None:
@@ -241,10 +333,26 @@ def _decode_runs(text: str, state: _State, depth: int) -> None:
             return
         decoded = _try_decode(match.group(0))
         if decoded:
-            state.note("encoded_payload")
-            cleaned = _strip_invisible(unicodedata.normalize("NFKC", decoded), state)
-            state.decoded.append(cleaned)
-            _decode_runs(cleaned, state, depth + 1)
+            _add_decoded(decoded, "encoded_payload", state, depth)
+    for match in _BASE64_SPLIT_RE.finditer(text):
+        if len(state.decoded) >= MAX_DECODED_SEGMENTS:
+            return
+        joined = re.sub(r"\s+", "", match.group(0))
+        if joined == match.group(0):
+            continue
+        decoded = _try_decode(joined)
+        if decoded:
+            _add_decoded(decoded, "encoded_payload", state, depth)
+    for match in _HEX_RUN_RE.finditer(text):
+        if len(state.decoded) >= MAX_DECODED_SEGMENTS:
+            return
+        decoded = _try_hex(match.group(1))
+        if decoded:
+            _add_decoded(decoded, "hex_payload", state, depth)
+    if len(state.decoded) < MAX_DECODED_SEGMENTS:
+        decoded = _rot13_view(text)
+        if decoded:
+            _add_decoded(decoded, "rot13", state, depth)
 
 
 def normalize_text(value: object) -> NormalizedText:
@@ -265,6 +373,11 @@ def normalize_text(value: object) -> NormalizedText:
         state.note("homoglyph")
     scan_parts = [html.unescape(raw_after_invisible), *state.hidden, *state.decoded]
     scan = fold_confusables("\n".join(part for part in scan_parts if part))
+    joined = _joined_letters(scan)
+    if joined != scan:
+        if _SPLIT_LETTERS_RE.search(scan):
+            state.note("split_letters")
+        scan = scan + "\n" + joined
     leet = fold_leetspeak(scan)
     if leet != scan:
         state.note("leetspeak")

@@ -12,7 +12,12 @@ from market_agent.security.ingest_sentinel import IngestSentinel, QuarantineStor
 
 
 @pytest.fixture(autouse=True)
-def isolated_sentinel(tmp_path):
+def isolated_sentinel(tmp_path, monkeypatch):
+    # These tests check prompt framing with a trigger whose text carries a
+    # data-block delimiter. In a strict environment that unclear trigger is
+    # quarantined when no model adjudicator is configured (covered in
+    # test_review3_detect_sentinel.py), so run them as the test environment.
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "test")
     store = QuarantineStore(tmp_path / "quarantine.jsonl")
     set_default_sentinel(IngestSentinel(quarantine=store, record_metrics=False))
     yield store
@@ -174,7 +179,14 @@ def test_governed_context_screens_and_labels_records():
         ],
     })
     records = _request_context_records(request, 1_795_000_000.0)
-    rendered = {record.claim.source_id: json.loads(record.claim.value) for record in records}
+
+    def decoded(value):
+        # External records are framed in an <untrusted_data> block (review 3, SEC-02).
+        if value.startswith("<" + DATA_TAG):
+            value = value.split("\n", 1)[1].rsplit("\n", 1)[0]
+        return json.loads(value)
+
+    rendered = {record.claim.source_id: decoded(record.claim.value) for record in records}
     assert all(record.claim.untrusted_data for record in records)
     trigger = rendered["trigger-event"]
     assert trigger["security"]["trigger_eligible"] is False and trigger["security"]["trust_tier"] == "low"

@@ -985,6 +985,14 @@ def _observed_at(value: object, fallback: datetime) -> tuple[datetime, str | Non
 def _context_record(source_id: str, value: object, now: datetime) -> ContextRecord:
     rendered = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
                           allow_nan=False, default=str)
+    if isinstance(value, Mapping) and value.get("untrusted") is True:
+        # SEC-02: external content reaches the model inside the same delimited,
+        # escaped data block as on the live path, not only labelled in JSON.
+        from market_agent.security.framing import escape_delimiters, frame_untrusted
+
+        budget = 512 - len(frame_untrusted("", label=source_id))
+        body = escape_delimiters(rendered, json_text=True)[:max(16, budget)]
+        rendered = frame_untrusted(body, label=source_id)
     rendered = rendered[:512] or "empty source"
     observed, uncertainty = _observed_at(value, now)
     source = _compact_source(source_id)
