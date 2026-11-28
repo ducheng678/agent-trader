@@ -247,7 +247,12 @@ def test_api_docs_are_off_by_default(monkeypatch):
     monkeypatch.setenv("WEB_ADMIN_TOKEN", TOKEN)
     monkeypatch.delenv("WEB_TRADE_ENABLE_DOCS", raising=False)
     client = TestClient(create_app(service=FakeService()))
-    assert client.get("/docs").status_code == 404
-    assert client.get("/openapi.json").status_code == 404
+    # With a built frontend, the SPA catch-all answers unknown paths with
+    # index.html, so check content rather than only the status code.
+    docs = client.get("/docs")
+    assert docs.status_code == 404 or "swagger" not in docs.text.lower()
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 404 or '"openapi"' not in schema.text
     monkeypatch.setenv("WEB_TRADE_ENABLE_DOCS", "true")
-    assert TestClient(create_app(service=FakeService())).get("/openapi.json").status_code == 200
+    enabled = TestClient(create_app(service=FakeService())).get("/openapi.json")
+    assert enabled.status_code == 200 and enabled.json()["openapi"]
