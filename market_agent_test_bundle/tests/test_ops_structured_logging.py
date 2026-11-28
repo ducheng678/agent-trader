@@ -15,7 +15,7 @@ PRIVATE_KEY = "0x" + "ab" * 32
 @pytest.fixture(autouse=True)
 def _clean_logging(monkeypatch):
     monkeypatch.delenv("LOG_FORMAT", raising=False)
-    monkeypatch.delenv("MARKET_AGENT_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "test")
     sl.reset_process_logging()
     yield
     sl.reset_process_logging()
@@ -28,12 +28,14 @@ def _record(message="hello", **extra):
 
 
 def test_resolve_log_format_defaults_to_json_only_in_production():
-    assert sl.resolve_log_format({}) == "text"
+    # Unset is strict (security.environment.is_strict): JSON.
+    assert sl.resolve_log_format({}) == "json"
+    assert sl.resolve_log_format({"MARKET_AGENT_ENVIRONMENT": "test", "ENABLE_LIVE_TRADING": "true"}) == "json"
     assert sl.resolve_log_format({"MARKET_AGENT_ENVIRONMENT": "development"}) == "text"
     assert sl.resolve_log_format({"MARKET_AGENT_ENVIRONMENT": "production"}) == "json"
     assert sl.resolve_log_format({"MARKET_AGENT_ENVIRONMENT": "production", "LOG_FORMAT": "text"}) == "text"
     assert sl.resolve_log_format({"LOG_FORMAT": "JSON"}) == "json"
-    assert sl.resolve_log_format({"LOG_FORMAT": "bogus"}) == "text"
+    assert sl.resolve_log_format({"LOG_FORMAT": "bogus", "MARKET_AGENT_ENVIRONMENT": "test"}) == "text"
 
 
 def test_json_formatter_emits_required_fields_and_extras():
@@ -171,7 +173,7 @@ def test_log_event_text_and_json(capsys, monkeypatch):
     assert payload["fields"] == {"symbol": "BTC", "api_key": sl.REDACTED}
 
 
-def test_bind_trace_id_nests_and_restores():
+def test_bind_trace_id_nests_and_restores(no_bound_trace):
     assert sl.get_trace_id() == ""
     with sl.bind_trace_id("outer"):
         with sl.bind_trace_id() as inner:

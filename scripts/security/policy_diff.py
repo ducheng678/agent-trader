@@ -4,19 +4,25 @@
     python scripts/security/policy_diff.py validate
     python scripts/security/policy_diff.py diff --base-ref origin/main [--summary FILE]
     python scripts/security/policy_diff.py hashes
-    python scripts/security/policy_diff.py release --preset live --author NAME --reason TEXT
+    python scripts/security/policy_diff.py release --preset live --author NAME --reason TEXT \
+        --direction tighter|looser|neutral [--second-approver NAME]
 
 ``validate`` merges and schema-checks every preset and checks releases.json.
 
 ``diff`` builds every preset from the working tree and from ``--base-ref`` and
 compares them leaf by leaf. The ``x-looser`` / ``x-order`` /
 ``x-zero-disables`` annotations in schema.json say which direction widens
-exposure. Every loosening is listed explicitly (it needs a second approver,
-blueprint 6.5). The diff fails when a preset that needs a release (live)
-changed and its new hash is not in releases.json.
+exposure. Every loosening is listed explicitly. The diff FAILS when:
 
-``release`` appends the current hash of a preset to releases.json with author
-and reason. Run it in the pull request that changes the policy.
+- a preset changed and its new hash is not in releases.json (strict processes
+  load only released hashes, so every preset needs one), or
+- a preset was loosened and its release entry does not record
+  ``direction: looser`` and a ``second_approver`` other than the author
+  (blueprint 6.5). CODEOWNERS makes the second review mandatory on GitHub.
+
+``release`` appends the current hash of a preset to releases.json with author,
+reason, direction and (for a loosening) the second approver. Run it in the
+pull request that changes the policy.
 """
 
 from __future__ import annotations
@@ -159,6 +165,27 @@ def _build_all(policy_dir: Path) -> Dict[str, Dict[str, Any]]:
 # --------------------------------------------------------------------------- commands
 
 
+def _release_for(releases: Sequence[Mapping[str, Any]], preset: str, digest: str) -> Optional[Mapping[str, Any]]:
+    for item in releases:
+        if item.get("preset") == preset and item.get("hash") == digest:
+            return item
+    return None
+
+
+def loosening_release_problem(release: Optional[Mapping[str, Any]], preset: str, digest: str) -> Optional[str]:
+    """Why ``release`` does not cover a loosening of ``preset`` (None when it does)."""
+    if release is None:
+        return f"{preset} was loosened and its hash {digest} has no release entry"
+    if str(release.get("direction", "") or "").strip() != "looser":
+        return f"{preset} was loosened but its release entry for {digest[:12]} does not record direction: looser"
+    approver = str(release.get("second_approver", "") or "").strip()
+    if not approver:
+        return f"{preset} was loosened but its release entry for {digest[:12]} has no second_approver"
+    if approver == str(release.get("author", "") or "").strip():
+        return f"{preset} was loosened but its second_approver is the author"
+    return None
+
+
 def cmd_validate(policy_dir: Path) -> int:
     problems: List[str] = []
     for preset in policy_mod.PRESETS:
@@ -176,7 +203,9 @@ def cmd_validate(policy_dir: Path) -> int:
     return 1 if problems else 0
 
 
-def render_report(changes: Sequence[Change], unreleased: Sequence[str], base_ref: str) -> str:
+def render_report(
+    changes: Sequence[Change], unreleased: Sequence[str], base_ref: str, unapproved: Sequence[str] = ()
+) -> str:
     lines = [f"## Security policy diff against `{base_ref}`", ""]
     if not changes:
         lines.append("No policy change.")
@@ -184,7 +213,7 @@ def render_report(changes: Sequence[Change], unreleased: Sequence[str], base_ref
     tightening = [change for change in changes if change.direction == "tighter"]
     neutral = [change for change in changes if change.direction == "neutral"]
     if loosening:
-        lines += ["### LOOSER (needs a second approver)", ""]
+        lines += ["### LOOSER (needs a release entry with direction: looser and a second approver)", ""]
         lines += [f"- **{change.preset}** {change.render()}" for change in loosening]
         lines.append("")
     if tightening:
@@ -198,6 +227,10 @@ def render_report(changes: Sequence[Change], unreleased: Sequence[str], base_ref
     if unreleased:
         lines += ["### Missing release", ""]
         lines += [f"- {item}" for item in unreleased]
+        lines.append("")
+    if unapproved:
+        lines += ["### Loosening without second approver", ""]
+        lines += [f"- {item}" for item in unapproved]
         lines.append("")
     return "\n".join(lines)
 
@@ -220,28 +253,34 @@ def cmd_diff(policy_dir: Path, base_ref: str, summary: Optional[Path]) -> int:
                     print(f"note: {preset} at {base_ref} does not load ({exc}); treating it as new")
     changes: List[Change] = []
     unreleased: List[str] = []
+    unapproved: List[str] = []
     releases = policy_mod.load_releases(policy_dir)
     for preset in policy_mod.PRESETS:
         new_data = current[preset]
         old_data = base.get(preset)
-        if old_data is not None:
-            changes.extend(diff_data(preset, old_data, new_data, schema))
+        preset_changes = diff_data(preset, old_data, new_data, schema) if old_data is not None else []
+        changes.extend(preset_changes)
         digest = policy_mod.policy_hash(preset, new_data)
         changed = old_data is None or policy_mod.policy_hash(preset, old_data) != digest
-        released = any(item.get("preset") == preset and item.get("hash") == digest for item in releases)
-        if changed and preset in policy_mod.RELEASE_REQUIRED_PRESETS and not released:
+        release = _release_for(releases, preset, digest)
+        if changed and release is None:
             unreleased.append(
                 f"{preset} hash {digest} is not in releases.json; run "
-                f"`python scripts/security/policy_diff.py release --preset {preset} --author ... --reason ...`"
+                f"`python scripts/security/policy_diff.py release --preset {preset} --author ... --reason ... "
+                "--direction ...`"
             )
-    report = render_report(changes, unreleased, base_ref)
+        if any(change.direction == "looser" for change in preset_changes):
+            problem = loosening_release_problem(release, preset, digest)
+            if problem:
+                unapproved.append(problem)
+    report = render_report(changes, unreleased, base_ref, unapproved)
     print(report)
     if summary is not None:
         with summary.open("a", encoding="utf-8") as handle:
             handle.write(report + "\n")
-    if any(change.direction == "looser" for change in changes):
-        print("::warning::policy loosening detected; a second approver is required", file=sys.stderr)
-    return 1 if unreleased else 0
+    for problem in unapproved:
+        print(f"::error::{problem}", file=sys.stderr)
+    return 1 if unreleased or unapproved else 0
 
 
 def cmd_hashes(policy_dir: Path) -> int:
@@ -251,9 +290,17 @@ def cmd_hashes(policy_dir: Path) -> int:
     return 0
 
 
-def cmd_release(policy_dir: Path, preset: str, author: str, reason: str) -> int:
+def cmd_release(
+    policy_dir: Path, preset: str, author: str, reason: str, direction: str = "", second_approver: str = ""
+) -> int:
     if not author.strip() or not reason.strip():
         print("--author and --reason are required", file=sys.stderr)
+        return 2
+    if direction not in policy_mod.RELEASE_DIRECTIONS:
+        print(f"--direction must be one of {', '.join(policy_mod.RELEASE_DIRECTIONS)}", file=sys.stderr)
+        return 2
+    if direction == "looser" and (not second_approver.strip() or second_approver.strip() == author.strip()):
+        print("a looser release needs --second-approver (someone other than the author)", file=sys.stderr)
         return 2
     digest = policy_mod.policy_hash(preset, policy_mod.build_policy_data(preset, policy_dir))
     path = policy_dir / policy_mod.RELEASES_FILE
@@ -265,15 +312,17 @@ def cmd_release(policy_dir: Path, preset: str, author: str, reason: str) -> int:
     if any(item.get("preset") == preset and item.get("hash") == digest for item in releases):
         print(f"{preset} {digest} is already released")
         return 0
-    releases.append(
-        {
-            "preset": preset,
-            "hash": digest,
-            "author": author.strip(),
-            "reason": reason.strip(),
-            "approved_at": datetime.now(timezone.utc).date().isoformat(),
-        }
-    )
+    entry = {
+        "preset": preset,
+        "hash": digest,
+        "author": author.strip(),
+        "reason": reason.strip(),
+        "direction": direction,
+        "approved_at": datetime.now(timezone.utc).date().isoformat(),
+    }
+    if second_approver.strip():
+        entry["second_approver"] = second_approver.strip()
+    releases.append(entry)
     path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"released {preset} {digest}")
     return 0
@@ -292,6 +341,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     release.add_argument("--preset", required=True, choices=policy_mod.PRESETS)
     release.add_argument("--author", required=True)
     release.add_argument("--reason", required=True)
+    release.add_argument(
+        "--direction", required=True, choices=[item for item in policy_mod.RELEASE_DIRECTIONS if item != "initial"]
+    )
+    release.add_argument("--second-approver", default="", help="Required for --direction looser; not the author")
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
@@ -300,7 +353,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_diff(args.policy_dir, args.base_ref, args.summary)
         if args.command == "hashes":
             return cmd_hashes(args.policy_dir)
-        return cmd_release(args.policy_dir, args.preset, args.author, args.reason)
+        return cmd_release(args.policy_dir, args.preset, args.author, args.reason, args.direction, args.second_approver)
     except policy_mod.PolicyError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

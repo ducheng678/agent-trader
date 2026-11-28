@@ -10,16 +10,25 @@ A process selects its preset with ``SECURITY_POLICY_PRESET`` (default
 2. records the SHA-256 of the source-trust tier file in the merged data,
 3. validates the result against ``schema.json``,
 4. computes a canonical hash over ``{"preset": name, "policy": data}``,
-5. for the ``live`` preset, refuses unless that hash is listed in
-   ``releases.json`` (an approved release with author and reason).
+5. refuses unless that hash is listed in ``releases.json`` (an approved
+   release with author and reason) whenever the process is strict
+   (:func:`market_agent.security.environment.is_strict`: production-like,
+   unset/unknown environment, or live trading on) and always for ``live``.
 
 Rules enforced here rather than by convention:
 
 * only the ``dev`` preset may set ``risk.allow_env_overrides``; the
   ``RISK_*`` and ``MAX_PLANNED_LOSS_RATIO`` variables are honoured (with a
   warning) only there and refused in every other preset;
-* live trading (``ENABLE_LIVE_TRADING=true``) needs an explicit non-dev
-  preset.
+* live trading (``ENABLE_LIVE_TRADING=true``) refuses the ``dev`` and
+  ``shadow`` presets (shadow means intents are journaled, not executed);
+* the ``testnet`` preset refuses ``HYPERLIQUID_NETWORK=mainnet``.
+
+Accessors for policy-driven settings other modules read (one source of truth):
+:func:`trust_tiers`, :func:`trust_tiers_path`, :func:`sentinel_thresholds`,
+:func:`guardian_mode`. They fall back to code defaults only in relaxed mode;
+in strict mode a policy that does not load, or lacks the section, raises
+:class:`PolicyError`.
 
 Everything fails closed: an unreadable file, a schema error or an unknown
 preset raises :class:`PolicyError`.
@@ -40,6 +49,8 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
+
+from market_agent.security.environment import is_strict
 
 _logger = logging.getLogger("market_agent.security.policy")
 
@@ -73,7 +84,8 @@ _INT_RISK_FIELDS = frozenset({"max_leverage", "max_risk_orders_per_minute"})
 _TRUE = {"1", "true", "yes", "on"}
 # ENABLE_LIVE_TRADING=true with the dev preset is refused. Only the legacy test
 # suite turns this off (its mocked "live" executors need dev-only overrides);
-# no environment variable or file can.
+# no environment variable or file can. The shadow preset is refused with live
+# trading unconditionally.
 LIVE_TRADING_REQUIRES_NON_DEV_PRESET = True
 
 
@@ -263,13 +275,27 @@ def load_releases(policy_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     return [item for item in releases if isinstance(item, dict)]
 
 
+RELEASE_DIRECTIONS: Tuple[str, ...] = ("initial", "tighter", "looser", "neutral")
+
+
 def release_problems(releases: Sequence[Mapping[str, Any]]) -> List[str]:
-    """Every release needs a preset, a 64-hex hash, an author, a reason and a date."""
+    """Every release needs a preset, a 64-hex hash, an author, a reason, a direction and a date.
+
+    A ``second_approver``, when present, must differ from the author. A looser
+    release without one is structurally valid (approval pending); the policy
+    diff in CI fails on it until the second approver is recorded.
+    """
     problems: List[str] = []
     for index, item in enumerate(releases):
-        for key in ("preset", "hash", "author", "reason", "approved_at"):
+        for key in ("preset", "hash", "author", "reason", "direction", "approved_at"):
             if not str(item.get(key, "") or "").strip():
                 problems.append(f"releases[{index}]: missing {key}")
+        direction = str(item.get("direction", "") or "").strip()
+        if direction and direction not in RELEASE_DIRECTIONS:
+            problems.append(f"releases[{index}]: direction must be one of {', '.join(RELEASE_DIRECTIONS)}")
+        approver = str(item.get("second_approver", "") or "").strip()
+        if approver and approver == str(item.get("author", "") or "").strip():
+            problems.append(f"releases[{index}]: second_approver must not be the author")
         if not re.fullmatch(r"[0-9a-f]{64}", str(item.get("hash", ""))):
             problems.append(f"releases[{index}]: hash must be 64 lowercase hex characters")
         if item.get("preset") not in PRESETS:
@@ -343,11 +369,16 @@ def load_policy(
     *,
     policy_dir: Optional[Path] = None,
     require_release: Optional[bool] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> SecurityPolicy:
+    """Load ``preset``. A released hash is required for ``live`` and, in strict mode, for every preset."""
     directory = Path(policy_dir or DEFAULT_POLICY_DIR)
     data = build_policy_data(preset, directory)
     digest = policy_hash(preset, data)
-    needs_release = preset in RELEASE_REQUIRED_PRESETS if require_release is None else require_release
+    if require_release is None:
+        needs_release = preset in RELEASE_REQUIRED_PRESETS or is_strict(env)
+    else:
+        needs_release = require_release
     try:
         released = is_released(preset, digest, directory)
     except PolicyError:
@@ -379,16 +410,27 @@ def preset_from_env(env: Optional[Mapping[str, str]] = None) -> str:
     preset = raw or DEFAULT_PRESET
     if preset not in PRESETS:
         raise PolicyError(f"{PRESET_ENV}={raw!r} is not one of {', '.join(PRESETS)}")
-    if preset == "dev" and LIVE_TRADING_REQUIRES_NON_DEV_PRESET and live_trading_enabled(source):
+    live = live_trading_enabled(source)
+    if preset == "dev" and LIVE_TRADING_REQUIRES_NON_DEV_PRESET and live:
         raise PolicyError(
-            f"ENABLE_LIVE_TRADING=true requires an explicit non-dev policy preset: set {PRESET_ENV} "
-            "to testnet, shadow or live"
+            f"ENABLE_LIVE_TRADING=true requires an executing non-dev policy preset: set {PRESET_ENV} "
+            "to testnet or live"
+        )
+    if preset == "shadow" and live:
+        raise PolicyError(
+            "ENABLE_LIVE_TRADING=true is refused with the shadow policy preset (shadow journals intents, "
+            f"it does not execute them); set {PRESET_ENV}=live or turn live trading off"
+        )
+    network = str(source.get("HYPERLIQUID_NETWORK", "") or "").strip().lower()
+    if preset == "testnet" and network == "mainnet":
+        raise PolicyError(
+            f"the testnet policy preset is refused with HYPERLIQUID_NETWORK=mainnet; set {PRESET_ENV}=live"
         )
     return preset
 
 
 _cache_lock = threading.Lock()
-_cache: Dict[Tuple[str, str, Tuple[Tuple[str, int], ...]], SecurityPolicy] = {}
+_cache: Dict[Tuple[str, str, bool, Tuple[Tuple[str, int], ...]], SecurityPolicy] = {}
 
 
 def _fingerprint(directory: Path) -> Tuple[Tuple[str, int], ...]:
@@ -409,12 +451,13 @@ def active_policy(env: Optional[Mapping[str, str]] = None, *, policy_dir: Option
     """The policy of the preset this process runs with (cached until a policy file changes)."""
     preset = preset_from_env(env)
     directory = Path(policy_dir or DEFAULT_POLICY_DIR)
-    key = (preset, str(directory), _fingerprint(directory))
+    strict = is_strict(env)
+    key = (preset, str(directory), strict, _fingerprint(directory))
     with _cache_lock:
         cached = _cache.get(key)
     if cached is not None:
         return cached
-    policy = load_policy(preset, policy_dir=directory)
+    policy = load_policy(preset, policy_dir=directory, require_release=(preset in RELEASE_REQUIRED_PRESETS or strict))
     with _cache_lock:
         _cache.clear()
         _cache[key] = policy
@@ -484,3 +527,129 @@ def risk_settings(
 def policy_info(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """``{"preset", "hash"}`` of the active policy, for records and metrics."""
     return active_policy(env).info()
+
+
+# --------------------------------------------------------------------------- accessors
+#
+# Other modules read policy-driven settings only through these, so the policy
+# hash covers exactly what runs. Each falls back to a code default only in
+# relaxed mode (explicit dev/test environment, live trading off); in strict
+# mode a policy that does not load or lacks the section raises PolicyError.
+
+DEFAULT_TIERS_PATH = "security/policy/source-trust.yaml"
+GUARDIAN_MODES: Tuple[str, ...] = ("off", "shadow", "enforce")
+DEFAULT_GUARDIAN_MODE = "shadow"
+GUARDIAN_MODE_ENV = "SECURITY_GUARDIAN_MODE"
+DEFAULT_SENTINEL_THRESHOLDS: Mapping[str, Any] = MappingProxyType(
+    {
+        "mode": "off",
+        "max_event_chars": 20000,
+        "classifier_block_threshold": 0.90,
+        "adjudicate_low": 0.50,
+        "adjudicate_high": 0.90,
+        "block_on_detector_error": True,
+    }
+)
+
+
+def _section_or_default(
+    name: str, env: Optional[Mapping[str, str]], policy_dir: Optional[Path]
+) -> Tuple[Optional[SecurityPolicy], Optional[Mapping[str, Any]]]:
+    """``(policy, section)``; the section is ``None`` only in relaxed mode when unavailable."""
+    strict = is_strict(env)
+    try:
+        policy = active_policy(env, policy_dir=policy_dir)
+    except PolicyError:
+        if strict:
+            raise
+        _logger.warning("security policy unavailable; using code defaults for %s (relaxed mode only)", name)
+        return None, None
+    try:
+        return policy, policy.section(name)
+    except PolicyError:
+        if strict:
+            raise
+        _logger.warning("policy has no %s section; using code defaults (relaxed mode only)", name)
+        return policy, None
+
+
+def _tiers_relative(section: Optional[Mapping[str, Any]]) -> str:
+    return str((section or {}).get("tiers_path") or DEFAULT_TIERS_PATH)
+
+
+def trust_tiers_path(env: Optional[Mapping[str, str]] = None, *, policy_dir: Optional[Path] = None) -> Path:
+    """Path of the source-trust tier file the active policy names (and hashes)."""
+    directory = Path(policy_dir or DEFAULT_POLICY_DIR)
+    _, section = _section_or_default("source_trust", env, policy_dir)
+    return directory.parent.parent / _tiers_relative(section)
+
+
+def trust_tiers(env: Optional[Mapping[str, str]] = None, *, policy_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Parsed tier file of the active policy (``version``, ``default_tier``, ``corroboration``, ``tiers``).
+
+    The file's SHA-256 must equal the ``tiers_sha256`` recorded in the loaded
+    policy (strict mode raises, relaxed mode warns), so the tiers in use are
+    the tiers that were hashed and released.
+    """
+    directory = Path(policy_dir or DEFAULT_POLICY_DIR)
+    policy, section = _section_or_default("source_trust", env, policy_dir)
+    relative = _tiers_relative(section)
+    path = directory.parent.parent / relative
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise PolicyError(f"source trust tiers file {relative} is unreadable: {exc}") from exc
+    expected = str((section or {}).get("tiers_sha256") or "")
+    if policy is not None and expected and hashlib.sha256(raw).hexdigest() != expected:
+        if is_strict(env):
+            raise PolicyError(f"source trust tiers file {relative} changed since policy {policy.short_hash} was loaded")
+        _logger.warning("source trust tiers file %s changed since the policy was loaded", relative)
+    try:
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise PolicyError(f"source trust tiers file {relative} is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise PolicyError(f"source trust tiers file {relative} must hold a mapping")
+    return data
+
+
+def sentinel_thresholds(env: Optional[Mapping[str, str]] = None, *, policy_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """The policy ``sentinel`` section as a dict: ``mode``, ``max_event_chars``,
+    ``classifier_block_threshold``, ``adjudicate_low``, ``adjudicate_high``,
+    ``block_on_detector_error``. Relaxed mode fills gaps from code defaults."""
+    strict = is_strict(env)
+    _, section = _section_or_default("sentinel", env, policy_dir)
+    if strict:
+        values = dict(section or {})
+        missing = sorted(set(DEFAULT_SENTINEL_THRESHOLDS) - set(values))
+        if missing:
+            raise PolicyError(f"policy sentinel section lacks {', '.join(missing)}")
+        return values
+    return {**DEFAULT_SENTINEL_THRESHOLDS, **dict(section or {})}
+
+
+def guardian_mode(env: Optional[Mapping[str, str]] = None, *, policy_dir: Optional[Path] = None) -> str:
+    """Action Guardian mode for the live path: ``off``, ``shadow`` or ``enforce``.
+
+    Strict mode: ``guardian.mode`` of the active policy; ``SECURITY_GUARDIAN_MODE``
+    is ignored (with a warning when it disagrees). Relaxed mode:
+    ``SECURITY_GUARDIAN_MODE`` when set, else the policy, else ``shadow``. An
+    unknown value never disables review: it falls back to ``shadow`` (relaxed)
+    or raises (strict).
+    """
+    source = _env(env)
+    strict = is_strict(env)
+    override = str(source.get(GUARDIAN_MODE_ENV, "") or "").strip().lower()
+    if not strict and override:
+        return override if override in GUARDIAN_MODES else DEFAULT_GUARDIAN_MODE
+    _, section = _section_or_default("guardian", env, policy_dir)
+    if section is None:
+        return DEFAULT_GUARDIAN_MODE
+    mode = str(section.get("mode", "") or "").strip().lower()
+    if mode not in GUARDIAN_MODES:
+        if strict:
+            raise PolicyError(f"policy guardian.mode {mode!r} is not one of {', '.join(GUARDIAN_MODES)}")
+        return DEFAULT_GUARDIAN_MODE
+    if strict and override and override != mode:
+        _logger.warning("%s=%s ignored in strict mode; policy guardian.mode is %s", GUARDIAN_MODE_ENV, override, mode)
+    return mode

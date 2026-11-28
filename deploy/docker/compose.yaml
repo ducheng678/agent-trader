@@ -44,6 +44,11 @@ x-app-env: &app-env
   # Values here override .env. Keep the safety switches pinned.
   ENABLE_LIVE_TRADING: "${ENABLE_LIVE_TRADING:-false}"
   HYPERLIQUID_NETWORK: "${HYPERLIQUID_NETWORK:-testnet}"
+  # Every service names its environment (market_agent/security/environment.py).
+  # Unset is strict; so is ENABLE_LIVE_TRADING=true whatever this says.
+  MARKET_AGENT_ENVIRONMENT: "${MARKET_AGENT_ENVIRONMENT:-development}"
+  SECURITY_POLICY_PRESET: "${SECURITY_POLICY_PRESET:-dev}"
+  ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
   HL_SECRET_KEY: ""
   HL_REQUIRE_KEY_FILE: "true"
   TRADING_HALT_PATH: /app/runtime/trading_halt.json
@@ -109,7 +114,6 @@ services:
     command: ["python", "-m", "market_agent.backend"]
     environment:
       <<: *app-env
-      MARKET_AGENT_ENVIRONMENT: "${MARKET_AGENT_ENVIRONMENT:-development}"
       MARKET_AGENT_API_HOST: 0.0.0.0
       MARKET_AGENT_API_PORT: "8080"
       MARKET_AGENT_DATABASE_PATH: /app/runtime/market_agent_backend.sqlite3

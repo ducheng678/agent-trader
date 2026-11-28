@@ -235,7 +235,7 @@ def test_faithfulness_over_no_claims_is_not_a_pass(scripted):
     ("production", "test", None, False),
     (None, "test", None, True),               # passed explicitly in code
     ("staging", "staging", None, False),
-    ("dev", "dev", None, False),
+    ("dev", "dev", None, True),               # relaxed per security.environment.is_strict
 ])
 def test_gate_bypass_needs_explicit_development_and_no_live_trading(monkeypatch, configured, environment, live,
                                                                     allowed):

@@ -119,7 +119,9 @@ def test_key_file_must_be_owner_only(tmp_path):
 
 
 def test_journal_cannot_be_disabled_in_staging_or_production():
-    assert order_journal.journal_enabled({"ORDER_JOURNAL_ENABLED": "false"}) is False
+    assert order_journal.journal_enabled({"ORDER_JOURNAL_ENABLED": "false", "MARKET_AGENT_ENVIRONMENT": "test"}) is False
+    # Unset environment is strict: the journal stays on.
+    assert order_journal.journal_enabled({"ORDER_JOURNAL_ENABLED": "false"}) is True
     for environment in ("production", "staging"):
         env = {"ORDER_JOURNAL_ENABLED": "false", "MARKET_AGENT_ENVIRONMENT": environment}
         assert order_journal.journal_enabled(env) is True
@@ -129,6 +131,7 @@ def test_cli_verify_and_tail(tmp_path, monkeypatch, capsys):
     journal = _journal(tmp_path)
     _fill(journal, 3)
     monkeypatch.setenv("ORDER_JOURNAL_PATH", str(journal.path))
+    monkeypatch.delenv("ORDER_JOURNAL_KEY_FILE", raising=False)  # an unsigned journal
     assert execution_cli.main(["journal", "verify"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert execution_cli.main(["journal", "tail", "-n", "2"]) == 0

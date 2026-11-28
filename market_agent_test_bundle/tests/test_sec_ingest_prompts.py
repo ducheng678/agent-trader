@@ -69,7 +69,8 @@ def test_passive_judge_prompt_wraps_events_in_data_block_with_source_and_time(um
     user_text = request["input"][1]["content"][0]["text"]
     assert DATA_ONLY_RULE in system_text
     assert "source-of-truth" not in system_text
-    assert "Do NOT use web search to verify whether the trigger event itself happened" not in system_text
+    # Restored: verifying the trigger itself by web search only adds cost and latency.
+    assert "Do NOT use web search to verify whether the trigger event itself happened" in system_text
     assert user_text.count(f"<{DATA_TAG} ") == 1 and user_text.count(f"</{DATA_TAG}>") == 1
     trusted, framed = user_text.split("\n\n", 1)
     assert json.loads(trusted) == {"trade_symbol": "BTC"}

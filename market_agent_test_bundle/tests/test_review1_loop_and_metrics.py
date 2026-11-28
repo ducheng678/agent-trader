@@ -318,7 +318,7 @@ def _executor(uma, tmp_path, snapshot):
     return executor
 
 
-def test_every_order_path_records_an_order_metric_and_carries_trace_id(uma, tmp_path, registry):
+def test_every_order_path_records_an_order_metric_and_carries_trace_id(uma, tmp_path, registry, no_bound_trace):
     position = {"symbol": "BTC", "size": 2.0, "side": "long", "notional_usd": 200.0, "account_equity_usd": 10_000.0}
     executor = _executor(uma, tmp_path, position)
     with structured_logging.bind_trace_id("trace-abc"):

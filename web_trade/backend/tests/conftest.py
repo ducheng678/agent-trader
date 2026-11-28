@@ -22,7 +22,14 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_risk_guard(tmp_path, monkeypatch):
+def _isolated_risk_guard(tmp_path, tmp_path_factory, monkeypatch):
+    # An unset environment is strict (market_agent.security.environment); the
+    # suite runs relaxed unless a test sets production or live trading itself.
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "test")
+    key_file = tmp_path_factory.mktemp("journal-key") / "order_journal.key"
+    key_file.write_text("k" * 48, encoding="utf-8")
+    key_file.chmod(0o600)
+    monkeypatch.setenv("ORDER_JOURNAL_KEY_FILE", str(key_file))
     for name in (
         "RISK_MAX_LEVERAGE",
         "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY",

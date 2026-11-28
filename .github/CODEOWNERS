@@ -1,0 +1,13 @@
+# Review is mandatory for the security policy, the security and execution
+# code, and CI itself (blueprint 6.5, automation design 4.5). Enable "Require
+# review from Code Owners" in the branch protection of the default branch so
+# these rules block merging. A policy loosening also needs a release entry in
+# security/policy/releases.json with direction: looser and a second_approver
+# (scripts/security/policy_diff.py fails the PR otherwise).
+#
+# Later rules win, so these stay at the end of the file.
+
+/security/**                  @ducheng678
+/market_agent/security/**     @ducheng678
+/market_agent/execution/**    @ducheng678
+/.github/**                   @ducheng678

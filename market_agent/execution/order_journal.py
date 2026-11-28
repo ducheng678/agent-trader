@@ -25,9 +25,9 @@ File format: one JSON object per line (JSONL)::
 Environment:
 
 ``ORDER_JOURNAL_PATH``        journal file (default ``runtime/journal/orders.jsonl``)
-``ORDER_JOURNAL_KEY_FILE``    optional HMAC key file
+``ORDER_JOURNAL_KEY_FILE``    HMAC key file; required in strict mode
 ``ORDER_JOURNAL_ENABLED``     ``false`` turns the journal off, honoured only
-                              outside staging and production
+                              in relaxed mode (explicit dev/test, no live trading)
 ``ORDER_JOURNAL_SHIP_DIR``    local-directory sink for :func:`ship_pending`
 ``ORDER_JOURNAL_SHIP_URL``    HTTP sink for :func:`ship_pending`
 ``ORDER_JOURNAL_SHIP_CURSOR_PATH``  last shipped ``seq`` (default ``<journal>.shipped``)
@@ -66,17 +66,19 @@ try:  # POSIX only; the journal is a Linux production component.
 except ImportError:  # pragma: no cover - Windows development machines
     fcntl = None  # type: ignore[assignment]
 
+from market_agent.security.environment import is_strict
+
 _logger = logging.getLogger("market_agent.execution.order_journal")
 
 DEFAULT_JOURNAL_PATH = "runtime/journal/orders.jsonl"
 GENESIS_HASH = "0" * 64
-_STRICT_ENVIRONMENTS = frozenset({"production", "prod", "staging", "live"})
 _HASHED_FIELDS = ("seq", "prev_hash", "ts", "trace_id", "kind", "payload", "client_order_id", "exchange_response")
 
 KINDS = frozenset({
     "intent",
     "risk_decision",
     "drill_blocked",
+    "untraced_order_refused",
     "order",
     "cancel",
     "close",
@@ -95,9 +97,9 @@ def _truthy(value: object) -> bool:
 
 
 def journal_required(env: Optional[Mapping[str, str]] = None) -> bool:
-    """True in staging and production, where the journal cannot be turned off."""
-    source = os.environ if env is None else env
-    return str(source.get("MARKET_AGENT_ENVIRONMENT", "") or "").strip().lower() in _STRICT_ENVIRONMENTS
+    """True in strict mode (:func:`~market_agent.security.environment.is_strict`): the journal
+    cannot be turned off and must be HMAC-signed (``ORDER_JOURNAL_KEY_FILE``)."""
+    return is_strict(env)
 
 
 def journal_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -247,6 +249,8 @@ class OrderJournal:
         source = os.environ if env is None else env
         path = str(source.get("ORDER_JOURNAL_PATH", "") or DEFAULT_JOURNAL_PATH)
         key_file = str(source.get("ORDER_JOURNAL_KEY_FILE", "") or "").strip()
+        if not key_file and journal_required(source):
+            raise JournalError("ORDER_JOURNAL_KEY_FILE is required in strict mode (production-like or live trading)")
         key = load_hmac_key(key_file) if key_file else None
         return cls(path, hmac_key=key)
 

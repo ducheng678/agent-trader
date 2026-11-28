@@ -37,6 +37,8 @@ from market_agent.runtime_views import (
 from market_agent.symbols import canonicalize_execution_symbol
 from market_agent.utils import format_display_price, safe_float
 from market_agent.security import action_guardian
+from market_agent.security import policy as security_policy
+from market_agent.agent_risk_session import bound_origin_trace, stamp_origin_trace
 
 
 class ExecutionLoopMixin:
@@ -290,7 +292,8 @@ class ExecutionLoopMixin:
     ) -> Optional[dict]:
         """SEC-04 on the live path: review a risk-increasing management decision.
 
-        ``SECURITY_GUARDIAN_MODE``: ``off`` skips review; ``shadow`` (default)
+        Mode: the policy's ``guardian.mode`` (``SECURITY_GUARDIAN_MODE`` only in
+        relaxed mode). ``off`` skips review; ``shadow`` (default)
         computes, audits and counts the verdict but never blocks; ``enforce``
         blocks a vetoed entry. Exits, stops, trims and closes are never reviewed,
         so they can never be blocked. Returns a blocked execution result, or None.
@@ -298,16 +301,26 @@ class ExecutionLoopMixin:
         entry = action_guardian.entry_direction(str(getattr(decision, "action", "") or ""))
         if entry is None:
             return None
-        mode = action_guardian.guardian_mode()
+        policy_error: Optional[Exception] = None
+        try:
+            # The policy's guardian.mode; SECURITY_GUARDIAN_MODE only in relaxed (dev/test) mode.
+            mode = security_policy.guardian_mode()
+        except Exception as exc:  # strict mode without a usable policy: entries fail closed
+            mode, policy_error = "enforce", exc
         if mode == "off":
             return None
         direction, kind = entry
-        try:
-            verdict = self._security_guardian_review(decision, direction, kind, position_before, playbook_reason)
-        except Exception as exc:  # a crashed guardian fails closed (blocks only in enforce)
+        if policy_error is not None:
             verdict = action_guardian.fail_closed(
-                f"live-intent:{plan_name}", "action", f"guardian unavailable: {type(exc).__name__}"
+                f"live-intent:{plan_name}", "action", f"guardian policy unavailable: {type(policy_error).__name__}"
             )
+        else:
+            try:
+                verdict = self._security_guardian_review(decision, direction, kind, position_before, playbook_reason)
+            except Exception as exc:  # a crashed guardian fails closed (blocks only in enforce)
+                verdict = action_guardian.fail_closed(
+                    f"live-intent:{plan_name}", "action", f"guardian unavailable: {type(exc).__name__}"
+                )
         blocked = mode == "enforce" and not verdict.proceeds
         trader_metrics.record_security_verdict("action", verdict.action)
         self._audit_event(
@@ -1699,6 +1712,7 @@ class ExecutionLoopMixin:
             self._print_json_block("llm_cost_projection", engine_debug["cost_projection"])
         self._audit_event("llm_call_debug", engine_debug)
         self.current_playbook = playbook
+        stamp_origin_trace(playbook)
         self.current_mode = mode
         self.current_playbook_reason = reason
         self.last_playbook_query_at = time.time()
@@ -1820,6 +1834,18 @@ class ExecutionLoopMixin:
             position_before=position_before,
             playbook_reason=management_playbook_reason,
         )
+        vetoed_reverse: Optional[Dict[str, Any]] = None
+        if (
+            guardian_blocked is not None
+            and str(getattr(decision, "action", "") or "") in {"reverse_to_long", "reverse_to_short"}
+            and snapshot_has_open_position(position_before)
+        ):
+            # A vetoed reverse still closes the current position (reduce-only);
+            # only the new opposite entry is skipped.
+            vetoed_reverse = dict(guardian_blocked.get("security_guardian") or {})
+            decision = ManagementDecision(**{**decision.to_dict(), "action": "close", "close_fraction": 1.0, "new_notional_usd": 0.0})
+            guardian_blocked = None
+            print_line(f"[security_guardian] reverse vetoed for {plan_name}: closing the current position, skipping the new entry")
         guard_result = None
         if guardian_blocked is None and management_playbook_reason == "passive_event_trigger":
             guard_result = self._passive_entry_deviation_guard(
@@ -1886,6 +1912,9 @@ class ExecutionLoopMixin:
         if decision_dict != requested_decision_dict:
             result["requested_decision"] = requested_decision_dict
         result["decision"] = decision_dict
+        if vetoed_reverse is not None:
+            result["security_guardian"] = vetoed_reverse
+            result["reverse_entry_vetoed"] = True
         _, position_after, _ = self._fetch_selected_symbol_position_context(self.symbol)
         result["position_after"] = position_after
         if int(decision.leverage or 0) > 0 and snapshot_has_open_position(result["position_after"]) and hasattr(self.executor, "reconcile_requested_leverage_after_execution"):
@@ -1929,6 +1958,11 @@ class ExecutionLoopMixin:
             return False
         return True
     def step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+        """One risk-session tick, under the trace of the event that created the session."""
+        with bound_origin_trace(getattr(self, "risk_session", None)):
+            return self._step_risk_session(snapshot, now, fill_events=fill_events)
+
+    def _step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         update_protection = getattr(self, "_update_position_protection_metrics", None)
         if callable(update_protection):
             update_protection(snapshot, now)
@@ -2187,6 +2221,14 @@ class ExecutionLoopMixin:
             rs.prev_price = price
         return None
     def step_position_management_session(self, snapshot: dict, now: float) -> Optional[str]:
+        """One position-management tick, under the trace of the plan's originating event."""
+        session = getattr(self, "position_management_session", None)
+        if session is None:
+            return None
+        with bound_origin_trace(session, getattr(self, "current_playbook", None)):
+            return self._step_position_management_session(snapshot, now)
+
+    def _step_position_management_session(self, snapshot: dict, now: float) -> Optional[str]:
         if self.position_management_session is None:
             return None
         last_pm_tick_at = float(getattr(self, "last_position_management_tick_at", 0.0) or 0.0)

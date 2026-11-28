@@ -55,7 +55,8 @@ def _journal_command(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 2
     if args.journal_command == "verify":
-        verified = journal.verify(require_hmac=True if args.require_hmac else None)
+        # Strict mode always requires signed entries.
+        verified = journal.verify(require_hmac=True if (args.require_hmac or order_journal.journal_required()) else None)
         output = {"path": str(journal.path), **verified.as_dict()}
         print(json.dumps(output, sort_keys=True))
         return 0 if verified.ok else 1
