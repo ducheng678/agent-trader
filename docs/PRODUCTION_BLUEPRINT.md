@@ -858,4 +858,20 @@ ops/
 - **Found and fixed in production code:** the governed workflow could never pass a trade (strict-contract validation bug in two places), and it would trade on stale market data.
 - **Open:** a real model run, human labels and calibration, and a post-cutoff replay on real data.
 
+**Phase 3 progress** (reviewed by an independent Opus 5.5 pass; its 16 verified findings are fixed and its probes re-run):
+
+- **Ingest Sentinel (SEC-01 to SEC-03), done.** Signed event lines; NFKC, hidden-markup, Base64, hex, rot13 (per sentence) and split-letter normalization; multilingual rules; an offline classifier trained on the dev split only; an optional Claude adjudicator, with unclear triggers quarantined in strict mode when none is configured; data-only `<untrusted_data>` framing with look-alike delimiters escaped, on both the live and governed paths; source trust from the approved policy, with corroboration only from reader-verified watcher events. The passive judge takes the lower-confidence sample. PR-level red team against the real sentinel: frozen attack success 0%, detection and block 100%, sentinel recall 100%, benign false-positive rate 0%. These sets are model-drafted or model-generated; an independent human-labelled set is still needed.
+- **Action Guardian and Memory Warden (SEC-04, SEC-05), done.** The guardian vetoes risk-increasing intents only, never exits; it enforces in the governed workflow and runs in shadow on the live path (the policy mode is a floor the environment cannot lower; `enforce` is the target after shadow evaluation). A vetoed reversal still closes. The warden screens and quarantines memory, and governed retrieval reads through the quarantine. Web-search notes are structured, cited and expiring.
+- **Order journal, drills, watchtower (SEC-06, SEC-07, SEC-18), done.** Hash-chained, HMAC-signed journal mandatory in strict mode, with a high-water anchor that detects truncation and deletion and verification against the off-host copy; drill orders refused, including deferred ones (originating trace carried on plans and sessions; untraced risk increases refused in strict mode); a watchtower with 13 detectors including policy drift, which can halt but never resume.
+- **API hardening and redaction (SEC-08, SEC-11), done.** Per-principal scoped tokens, rate limits, body limits, single-use admin nonces; sanitized errors and secret redaction.
+- **Policy, threat model, supply chain (SEC-09, SEC-13 to SEC-16), done.** Every preset needs an approved hash in strict mode; live trading refuses the dev and shadow presets and testnet refuses mainnet; loosenings need a second approver; CODEOWNERS on security, execution and CI. Explicit threat-model selectors; new high-impact surfaces fail CI. Hardened watcher fetches and proxy. Pre-release checklist and model supply-chain checks.
+- **Automation (SEC-10, SEC-17, SEC-19), done.** Red team on PR, nightly and weekly; incident pipeline with severity rules, tighten-only containment and closure that requires a fix merged to main; the weekly scorecard and the dry-run convergence gate.
+- **One strict-environment rule** governs every production-only control: strict unless `MARKET_AGENT_ENVIRONMENT` is explicitly development or test and live trading is off.
+- **Needs people or credentials:**
+  - a second approver on the policy releases recorded for the new trust tiers (CI's policy diff fails until then);
+  - approval of a policy release adding the web-search domain allowlist to the policy (today it is a code default);
+  - an Anthropic API key and the `anthropic` package for the model adjudicator, guardian reviewer, judge and attacker;
+  - event, drill and journal signing keys on the host;
+  - the tabletop exercise, key-rotation and memory-rollback drills, the first quarterly review, branch protection, and a host process that exports incidents.
+
 This blueprint is engineering guidance. It does not predict trading results and is not investment advice.
