@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import hmac
 import os
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import RLock
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -45,13 +48,83 @@ class FavoritesRequest(BaseModel):
     symbols: list[str]
 
 
-def _require_token(authorization: str = Header(default="")) -> None:
-    expected = str(os.getenv("WEB_ADMIN_TOKEN", "") or "").strip()
-    if not expected:
-        raise HTTPException(status_code=500, detail="WEB_ADMIN_TOKEN is required")
-    prefix = "Bearer "
-    if not authorization.startswith(prefix) or authorization[len(prefix) :].strip() != expected:
+MIN_ADMIN_TOKEN_LENGTH = 24
+_WEAK_TOKENS = {"change-this-token", "replace-with-api-token"}
+
+
+class TokenAuth:
+    """Bearer-token check with constant-time comparison and failure lockout.
+
+    This app can place real orders, so it is treated as an admin surface:
+    the token must be long, a burst of failures from one client locks that
+    client out, and nothing about the expected token leaks through timing.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_failures: int = 10,
+        window_seconds: float = 300.0,
+        lockout_seconds: float = 900.0,
+        clock=time.monotonic,
+    ):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.lockout_seconds = lockout_seconds
+        self._clock = clock
+        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self._locked_until: dict[str, float] = {}
+        self._lock = RLock()
+
+    @staticmethod
+    def client_key(request: Request) -> str:
+        host = request.client.host if request.client else "unknown"
+        # Behind the local Cloudflare tunnel every request arrives from
+        # loopback; only then is the tunnel's client-IP header trusted.
+        if host in {"127.0.0.1", "::1", "localhost"}:
+            forwarded = str(request.headers.get("cf-connecting-ip", "") or "").strip()
+            if forwarded:
+                return f"cf:{forwarded}"
+        return host
+
+    def verify(self, request: Request, authorization: str) -> None:
+        expected = str(os.getenv("WEB_ADMIN_TOKEN", "") or "").strip()
+        if not expected:
+            raise HTTPException(status_code=500, detail="WEB_ADMIN_TOKEN is required")
+        if len(expected) < MIN_ADMIN_TOKEN_LENGTH or expected in _WEAK_TOKENS:
+            raise HTTPException(
+                status_code=500,
+                detail=f"WEB_ADMIN_TOKEN must be at least {MIN_ADMIN_TOKEN_LENGTH} random characters",
+            )
+        key = self.client_key(request)
+        now = self._clock()
+        with self._lock:
+            locked_until = self._locked_until.get(key, 0.0)
+            if locked_until > now:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed attempts",
+                    headers={"Retry-After": str(int(locked_until - now) + 1)},
+                )
+        prefix = "Bearer "
+        supplied = authorization[len(prefix):].strip() if authorization.startswith(prefix) else ""
+        if supplied and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            with self._lock:
+                self._failures.pop(key, None)
+            return
+        with self._lock:
+            failures = self._failures[key]
+            failures.append(now)
+            while failures and now - failures[0] > self.window_seconds:
+                failures.popleft()
+            if len(failures) >= self.max_failures:
+                self._locked_until[key] = now + self.lockout_seconds
+                failures.clear()
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _require_token(request: Request, authorization: str = Header(default="")) -> None:
+    request.app.state.token_auth.verify(request, authorization)
 
 
 def _public_session(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -64,7 +137,11 @@ def _bad_request(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
-def create_app(service: WebTradeService | Any | None = None) -> FastAPI:
+def _docs_enabled() -> bool:
+    return str(os.getenv("WEB_TRADE_ENABLE_DOCS", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def create_app(service: WebTradeService | Any | None = None, *, token_auth: TokenAuth | None = None) -> FastAPI:
     trade_service = service
     service_lock = RLock()
 
@@ -80,7 +157,16 @@ def create_app(service: WebTradeService | Any | None = None) -> FastAPI:
         get_trade_service()
         yield
 
-    app = FastAPI(title="Private Hyperliquid Trade Web", version="0.1.0", lifespan=lifespan)
+    docs = _docs_enabled()
+    app = FastAPI(
+        title="Private Hyperliquid Trade Web",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+    )
+    app.state.token_auth = token_auth or TokenAuth()
 
     @app.get("/api/health")
     def health() -> Dict[str, str]:

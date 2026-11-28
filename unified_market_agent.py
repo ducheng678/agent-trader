@@ -92,6 +92,7 @@ from market_agent.events import (
     parse_utc_iso,
     strip_item_id_for_llm,
 )
+from market_agent.execution.process_guard import GracefulShutdown, SingleInstanceLock
 from market_agent.exchange import HyperliquidExecutor, HyperliquidRestReader
 from market_agent.market_profiles import (
     InstrumentMarketProfile,
@@ -573,14 +574,24 @@ def main() -> None:
     print(f"[configured_trade_symbol] {os.getenv('TRADE_SYMBOL', '')}")
     print(f"[active_search_mode] {os.getenv('OPENAI_ACTIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     print(f"[passive_search_mode] {os.getenv('OPENAI_PASSIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
-    agent = UnifiedMarketAgent(args.query)
+    instance_lock = SingleInstanceLock.for_trader().acquire()
     try:
-        if args.once:
-            agent.run_once()
-        else:
-            agent.run_forever()
+        agent = UnifiedMarketAgent(args.query)
+        shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
+        agent.shutdown_requested = shutdown.requested
+        shutdown.install()
+        try:
+            if args.once:
+                agent.run_once()
+            else:
+                agent.run_forever()
+        except KeyboardInterrupt:
+            print("[shutdown] stopping trader", flush=True)
+        finally:
+            shutdown.restore()
+            agent.shutdown()
     finally:
-        agent.shutdown()
+        instance_lock.release()
 
 
 if __name__ == "__main__":

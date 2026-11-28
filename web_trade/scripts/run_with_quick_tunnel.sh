@@ -32,18 +32,30 @@ fi
 HOST="${WEB_TRADE_HOST:-127.0.0.1}"
 PORT="${WEB_TRADE_PORT:-8787}"
 
+# A quick tunnel publishes this app, which can place real orders, on a
+# public URL with no access control in front of it. Require an explicit
+# opt-in; prefer a Cloudflare Access (or similar) protected tunnel.
+if [[ "${WEB_TRADE_ALLOW_PUBLIC_TUNNEL:-false}" != "true" ]]; then
+  echo "Refusing to open a public quick tunnel to a trading app." >&2
+  echo "Set WEB_TRADE_ALLOW_PUBLIC_TUNNEL=true to accept the risk, or use an access-protected tunnel." >&2
+  exit 1
+fi
+
 if [[ -z "${WEB_ADMIN_TOKEN:-}" ]]; then
   WEB_ADMIN_TOKEN="$(python - <<'PY'
 import secrets
-print(secrets.token_urlsafe(24))
+print(secrets.token_urlsafe(32))
 PY
 )"
   export WEB_ADMIN_TOKEN
-  echo "Generated WEB_ADMIN_TOKEN for this run: ${WEB_ADMIN_TOKEN}"
+  token_file="${WEB_TRADE_ROOT}/runtime/admin_token"
+  mkdir -p "$(dirname "${token_file}")"
+  (umask 077 && printf '%s\n' "${WEB_ADMIN_TOKEN}" > "${token_file}")
+  echo "Generated WEB_ADMIN_TOKEN for this run; it is in ${token_file} (owner-only)."
 fi
 
 if [[ ! -d "${WEB_TRADE_ROOT}/frontend/node_modules" ]]; then
-  (cd "${WEB_TRADE_ROOT}/frontend" && npm install)
+  (cd "${WEB_TRADE_ROOT}/frontend" && npm ci --no-audit --no-fund)
 fi
 
 (cd "${WEB_TRADE_ROOT}/frontend" && npm run build)

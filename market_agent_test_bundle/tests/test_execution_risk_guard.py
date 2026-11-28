@@ -261,3 +261,179 @@ def test_executor_allows_order_inside_envelope(uma, tmp_path):
     result = executor.place_market_order(side="long", notional_usd=500.0, requested_leverage=3, reason="t")
     assert result["risk_guard"]["allowed"] is True
     assert result["accepted"] is True
+
+
+# ---- process guard ---------------------------------------------------------
+
+import os
+import signal as _signal
+import subprocess
+import sys
+import threading
+
+from market_agent.execution.process_guard import (
+    GracefulShutdown,
+    InstanceAlreadyRunning,
+    SingleInstanceLock,
+    trader_lock_name,
+)
+
+
+def test_lock_name_is_per_account_and_network():
+    assert trader_lock_name("0xAbC", "Mainnet") == "trader-mainnet-0xabc.lock"
+    assert trader_lock_name("0xabc", "testnet") != trader_lock_name("0xabc", "mainnet")
+
+
+def test_second_trader_on_same_account_is_refused(tmp_path):
+    env = {"TRADER_LOCK_DIR": str(tmp_path), "HL_ACCOUNT_ADDRESS": "0xabc", "HYPERLIQUID_NETWORK": "testnet"}
+    code = (
+        "import sys; from market_agent.execution.process_guard import SingleInstanceLock, InstanceAlreadyRunning\n"
+        "try:\n    SingleInstanceLock.for_trader(dict(%r)).acquire()\n"
+        "except InstanceAlreadyRunning:\n    sys.exit(3)\n" % (env,)
+    )
+    with SingleInstanceLock.for_trader(env):
+        holder = (tmp_path / "trader-testnet-0xabc.lock").read_text().strip()
+        assert holder == str(os.getpid())
+        result = subprocess.run([sys.executable, "-c", code], cwd=os.getcwd(), timeout=30)
+        assert result.returncode == 3
+    # Released: a new process can take it.
+    result = subprocess.run([sys.executable, "-c", code], cwd=os.getcwd(), timeout=30)
+    assert result.returncode == 0
+
+
+def test_lock_conflict_message_names_holder(tmp_path):
+    first = SingleInstanceLock(tmp_path / "x.lock").acquire()
+    try:
+        # flock locks are per open file description, so a second open in the
+        # same process also conflicts.
+        with pytest.raises(InstanceAlreadyRunning, match=str(os.getpid())):
+            SingleInstanceLock(tmp_path / "x.lock").acquire()
+    finally:
+        first.release()
+
+
+def test_sigterm_requests_shutdown_then_second_signal_forces_exit():
+    woke = threading.Event()
+    shutdown = GracefulShutdown(on_request=woke.set).install([_signal.SIGUSR1])
+    try:
+        os.kill(os.getpid(), _signal.SIGUSR1)
+        assert shutdown.requested.is_set() and woke.is_set()
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), _signal.SIGUSR1)
+    finally:
+        shutdown.restore()
+
+
+def test_loop_wait_honours_shutdown_request(uma):
+    agent = object.__new__(uma.UnifiedMarketAgent)
+    agent.shutdown_requested = threading.Event()
+    agent._passive_event_judge_wake_event = lambda: threading.Event()
+    agent._wait_for_loop_wake(0.0)
+    agent.shutdown_requested.set()
+    with pytest.raises(KeyboardInterrupt):
+        agent._wait_for_loop_wake(0.0)
+
+
+# ---- emergency cancel-all and flatten --------------------------------------
+
+from market_agent.execution.emergency import cancel_all, flatten
+
+
+class EmergencyReader:
+    def __init__(self, orders, positions):
+        self.orders = orders
+        self.positions = positions
+
+    def get_frontend_open_orders(self, symbol=None):
+        return list(self.orders)
+
+    def get_all_positions(self):
+        return {"positions": list(self.positions)}
+
+    def get_position_snapshot(self, symbol):
+        for item in self.positions:
+            if item["symbol"] == symbol:
+                return dict(item)
+        return {"symbol": symbol, "size": 0.0}
+
+
+class EmergencyExecutor:
+    def __init__(self, symbol, log, *, fail_close=False, mode="live"):
+        self.symbol = symbol
+        self.log = log
+        self.fail_close = fail_close
+        self.mode = mode
+
+    def _result_has_exchange_error(self, actions):
+        return any(isinstance(a, dict) and a.get("status") == "err" for a in actions)
+
+    def cancel_entry_order(self, *, oid, reason):
+        self.log.append(("cancel", self.symbol, oid))
+        return {"mode": self.mode, "accepted": True, "actions": [{"status": "ok"}], "message": "Cancelled"}
+
+    def close_position(self, side, reason, position_before=None):
+        self.log.append(("close", self.symbol, side))
+        if self.fail_close:
+            return {"mode": self.mode, "actions": [{"status": "err"}], "message": "rejected"}
+        return {"mode": self.mode, "actions": [{"status": "ok"}], "message": "closed"}
+
+
+def test_flatten_halts_first_then_cancels_then_closes_everything(tmp_path):
+    log = []
+    halt = HaltSwitch(tmp_path / "halt.json")
+    reader = EmergencyReader(
+        orders=[{"coin": "BTC", "oid": 11}, {"coin": "ETH", "oid": 12, "reduceOnly": True}],
+        positions=[{"symbol": "BTC", "size": 0.5}, {"symbol": "ETH", "size": -2.0}, {"symbol": "SOL", "size": 0.0}],
+    )
+    seen_halt_before_actions = []
+
+    def executor_for(symbol):
+        seen_halt_before_actions.append(halt.is_halted())
+        return EmergencyExecutor(symbol, log)
+
+    result = flatten(reader, reason="drill", halt_switch=halt, executor_for=executor_for)
+    assert result["ok"] is True
+    assert all(seen_halt_before_actions)
+    assert log == [("cancel", "BTC", 11), ("cancel", "ETH", 12), ("close", "BTC", "long"), ("close", "ETH", "short")]
+    assert halt.status()["actor"] == "emergency_flatten"
+
+
+def test_flatten_reports_each_failure_and_keeps_going(tmp_path):
+    log = []
+    reader = EmergencyReader(orders=[], positions=[{"symbol": "BTC", "size": 1.0}, {"symbol": "ETH", "size": 1.0}])
+    result = flatten(
+        reader,
+        reason="drill",
+        halt_switch=HaltSwitch(tmp_path / "halt.json"),
+        executor_for=lambda symbol: EmergencyExecutor(symbol, log, fail_close=(symbol == "BTC")),
+    )
+    assert result["ok"] is False
+    assert [item["symbol"] for item in result["failed"]] == ["BTC"]
+    assert [item["symbol"] for item in result["closed"]] == ["ETH"]
+
+
+def test_dry_run_is_reported_not_failed(tmp_path):
+    log = []
+    reader = EmergencyReader(orders=[{"coin": "BTC", "oid": 1}], positions=[{"symbol": "BTC", "size": 1.0}])
+    result = flatten(
+        reader,
+        reason="drill",
+        halt_switch=HaltSwitch(tmp_path / "halt.json"),
+        executor_for=lambda symbol: EmergencyExecutor(symbol, log, mode="dry_run"),
+    )
+    assert result["ok"] is True
+    assert len(result["dry_run"]) == 2 and result["closed"] == [] and result["cancelled"] == []
+
+
+def test_cancel_all_lists_failure_when_orders_cannot_be_read():
+    class Broken:
+        def get_frontend_open_orders(self, symbol=None):
+            raise RuntimeError("info endpoint down")
+
+    result = cancel_all(Broken(), executor_for=lambda symbol: None)
+    assert result["ok"] is False and result["failed"][0]["stage"] == "list_open_orders"
+
+
+def test_destructive_cli_commands_need_confirmation(capsys):
+    assert halt_cli(["flatten", "--reason", "x"]) == 2
+    assert halt_cli(["cancel-all"]) == 2

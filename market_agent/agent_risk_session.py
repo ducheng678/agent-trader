@@ -4017,6 +4017,56 @@ class RiskSessionMixin:
                 "has_modify": bool(hasattr(self.executor, "modify_reduce_only_tpsl_orders")),
             },
         )
+    def _handle_stop_placement_failure(self, session: RiskSession, *, spec: Dict[str, Any], placement: Dict[str, Any]) -> None:
+        """A position must never stay open without a stop on the exchange.
+
+        Software-managed exits only run while the main loop is not blocked by
+        a model call, so they are not enough on their own. Retry the whole
+        exit set once after a short pause; if the stop still cannot be placed,
+        close the position and halt trading. Set RISK_FLATTEN_ON_STOP_FAILURE
+        to false to keep the older behaviour (software-managed exits only).
+        """
+        if str(os.getenv("RISK_FLATTEN_ON_STOP_FAILURE", "true") or "").strip().lower() in {"0", "false", "no", "off"}:
+            return
+        retries = getattr(self, "_stop_placement_retries", None)
+        if retries is None:
+            retries = {}
+            self._stop_placement_retries = retries
+        key = str(session.plan_name or "")
+        attempt = int(retries.get(key, 0))
+        if attempt < 1:
+            retries[key] = attempt + 1
+            self._audit_event("risk_session_stop_placement_retry", {"plan_name": session.plan_name, "attempt": attempt + 1})
+            time.sleep(max(0.0, float(os.getenv("RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS", "1.0") or 1.0)))
+            self._sync_risk_session_resting_orders(session)
+            return
+        retries.pop(key, None)
+        symbol = getattr(session, "symbol", "") or getattr(self.executor, "symbol", "") or getattr(self, "symbol", "")
+        reason = f"stop order for {symbol} could not be placed after retry"
+        close_result: Dict[str, Any] = {}
+        try:
+            close_result = self.executor.close_position(session.side, "stop_placement_failed_flatten", plan_name=session.plan_name)
+        except Exception as exc:  # the halt below must still happen
+            close_result = {"accepted": False, "error": str(exc)}
+        halt_status: Dict[str, Any] = {}
+        guard_getter = getattr(self.executor, "_get_risk_guard", None)
+        if callable(guard_getter):
+            halt_status = guard_getter().halt_switch.halt(reason, actor="risk_session")
+        else:
+            from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+
+            halt_status = HaltSwitch(RiskLimits.from_env().halt_path).halt(reason, actor="risk_session")
+        self._audit_event(
+            "risk_session_stop_placement_failed_flattened",
+            {
+                "plan_name": session.plan_name,
+                "spec": spec,
+                "placement": placement,
+                "close_result": close_result,
+                "halt": halt_status,
+            },
+        )
+
     def _sync_risk_session_resting_orders(self, session: Optional[RiskSession]) -> None:
         if session is None:
             return
@@ -4061,6 +4111,8 @@ class RiskSessionMixin:
                         "result": placement,
                     },
                 )
+                if str(spec.get("tpsl", "") or "") == "sl":
+                    self._handle_stop_placement_failure(session, spec=spec, placement=placement)
                 return
             order_kind = str(placement.get("order_kind", "") or ("limit" if leg_type == "take_profit" and hasattr(self.executor, "place_reduce_only_limit_order") else "trigger"))
             trigger_price = float(placement.get("trigger_price", spec.get("trigger_price", 0.0)) or 0.0)
@@ -4079,6 +4131,7 @@ class RiskSessionMixin:
             })
         session.resting_exit_orders = placed_refs
         session.use_resting_exit_orders = bool(placed_refs)
+        getattr(self, "_stop_placement_retries", {}).pop(str(session.plan_name or ""), None)
         if placed_refs:
             self._audit_event(
                 "risk_session_tpsl_orders_placed",

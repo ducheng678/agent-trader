@@ -338,10 +338,17 @@ class ExecutionLoopMixin:
     def _signal_passive_event_judge_ready(self, _future: Future) -> None:
         self._passive_event_judge_wake_event().set()
 
+    def _raise_if_shutdown_requested(self) -> None:
+        requested = getattr(self, "shutdown_requested", None)
+        if requested is not None and requested.is_set():
+            raise KeyboardInterrupt("shutdown requested")
+
     def _wait_for_loop_wake(self, timeout_seconds: float) -> None:
+        self._raise_if_shutdown_requested()
         wake_event = self._passive_event_judge_wake_event()
         if wake_event.wait(max(0.0, float(timeout_seconds or 0.0))):
             wake_event.clear()
+        self._raise_if_shutdown_requested()
 
     def _shutdown_passive_event_judge_prefetch(self) -> None:
         executor = getattr(self, "_passive_event_judge_executor", None)
