@@ -227,7 +227,7 @@ NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
         # Old relative to now even though the watcher saw it right after publication.
         ({"published_at": _iso(NOW - timedelta(minutes=30)), "seen_at": _iso(NOW - timedelta(minutes=29, seconds=59))},
          False, "published_age_exceeds_threshold"),
-        ({"seen_at": _iso(NOW)}, False, "missing_published_at"),
+        ({"title": "no timestamp at all"}, False, "missing_published_at_and_seen_at"),
         ({"published_at": "yesterday-ish", "seen_at": _iso(NOW)}, False, "unparsable_published_at"),
         ({"published_at": _iso(NOW + timedelta(minutes=10)), "seen_at": _iso(NOW)}, False, "published_at_in_future"),
         ({"published_at": _iso(NOW + timedelta(seconds=5)), "seen_at": _iso(NOW)}, True, "fresh"),
@@ -240,6 +240,14 @@ def test_staleness_gate_uses_wall_clock_and_fails_closed(event, allowed, reason)
     assert debug["allowed"] is allowed
     assert debug["reason"] == reason
     assert debug["age_reference"] == "wall_clock"
+
+
+def test_staleness_gate_falls_back_to_seen_at_when_source_has_no_publish_time():
+    gate = _Gate(NOW)
+    ok, debug = gate._event_allows_passive_realtime_trigger({"seen_at": _iso(NOW - timedelta(seconds=30))})
+    assert ok is True and debug["age_reference"] == "seen_at_wall_clock"
+    ok, debug = gate._event_allows_passive_realtime_trigger({"seen_at": _iso(NOW - timedelta(hours=2))})
+    assert ok is False and debug["reason"] == "published_age_exceeds_threshold"
 
 
 def test_staleness_gate_keeps_disable_knob_and_skew_knob():

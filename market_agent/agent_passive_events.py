@@ -360,7 +360,15 @@ class PassiveEventsMixin:
         raw = raw if isinstance(raw, dict) else {}
         published_at = str(event.get("published_at", "") or raw.get("published_at", "") or "").strip()
         if not published_at:
-            return None, "missing_published_at"
+            # About a dozen watchers (Fed, White House, Treasury, SEC, ...)
+            # publish no timestamp. Their own observation time is still a
+            # wall-clock bound on age, so use it rather than drop every event
+            # from those sources. A missing seen_at is still rejected.
+            seen_at = str(event.get("seen_at", "") or "").strip()
+            seen_dt = parse_utc_iso(seen_at) if seen_at else None
+            if seen_dt is None:
+                return None, "missing_published_at_and_seen_at"
+            return (self._passive_event_wall_clock_now() - seen_dt).total_seconds(), "age_from_seen_at"
         published_dt = parse_utc_iso(published_at)
         if published_dt is None:
             return None, "unparsable_published_at"
@@ -395,6 +403,8 @@ class PassiveEventsMixin:
             debug["allowed"] = False
             debug["reason"] = age_error or "missing_published_at"
             return False, debug
+        if age_error == "age_from_seen_at":
+            debug["age_reference"] = "seen_at_wall_clock"
         if age_seconds < -future_skew_seconds:
             debug["allowed"] = False
             debug["reason"] = "published_at_in_future"
