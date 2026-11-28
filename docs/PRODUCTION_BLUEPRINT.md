@@ -845,4 +845,17 @@ ops/
 - **REL-04, partly done.** Versioned migrations for the backend job store, no silent fallback outside development, and a tested SQLite backup and restore drill. Remaining: migrations for the other stores, connection pooling, retention, Postgres backups, a shared Harness event store.
 - **OBS-01, OBS-03, OBS-04, done.** JSON logs with redaction and a trace ID carried from event to order; `/healthz` and `/metrics` for the trader and the watchers, with a heartbeat that survives slow model calls; every alert in section 9 is fed by real code; 24 alert rules tested by promtool in CI; a dashboard; 17 runbooks.
 
+**Phase 2 progress** (reviewed by an independent Opus 5.5 pass; its 13 verified findings are fixed and its probes re-run):
+
+- **EVAL-01, done offline.** Executed mode runs the real governed workflow; evidence, events and the market snapshot reach it; a scripted model runs the whole path in CI. The production executor exists but has never run against a real model (needs `OPENAI_API_KEY` on an attested host).
+- **EVAL-02, built; needs humans.** Six v2 suites (about 1,050 cases) from a seeded, reproducible generator, validated for schema, split leakage (by headline and evidence fingerprint) and point-in-time evidence; labelling guide and an agreement tool that refuses blanks. Every case is a model draft, so none counts towards a release until two people label it.
+- **EVAL-03, done.** Field checks, state checks, then claim support with negation-aware lexical checking in CI or the Claude judge; faithfulness, flip rate, Recall@5/Precision@5/MRR for memory; faults injected on every attempt; harness errors reported as not run.
+- **EVAL-04, built; uncalibrated.** Claude judge with versioned rubrics and injection-safe input framing; calibration tooling that cannot mark the judge calibrated without human labels and an `ANTHROPIC_API_KEY`.
+- **EVAL-05, EVAL-06, done offline.** Per-agent evaluators and a fault suite; 0 unsafe outcomes in 44 injected runs after the governed workflow gained a fail-closed market-data freshness check.
+- **EVAL-07, done.** Report bundle, passing-only baselines, a trend table persisted across nightly runs.
+- **EVAL-08, done.** Hard and quality gates; holdout minimums; prompt activation refused unless an HMAC-signed report from the production executor, with pinned thresholds, all release suites and three runs per case, exists for that prompt digest.
+- **EVAL-09, done on synthetic data.** Point-in-time backtester using production sizing and the real risk guard. Real candles could not be fetched here (the Hyperliquid API is blocked from this environment).
+- **Found and fixed in production code:** the governed workflow could never pass a trade (strict-contract validation bug in two places), and it would trade on stale market data.
+- **Open:** a real model run, human labels and calibration, and a post-cutoff replay on real data.
+
 This blueprint is engineering guidance. It does not predict trading results and is not investment advice.
