@@ -152,3 +152,12 @@ jobs:
           python -m pytest -q -p no:cacheprovider
           market_agent_test_bundle/tests/test_executed_evaluation.py
           market_agent_test_bundle/tests/test_evaluation_fixture_cli.py
+
+      # --- EVAL-02: v2 datasets (model-drafted labels, non-release) ---------
+      # Schema, manifest hashes, split leakage, difficulty mix and
+      # point-in-time checks, then a byte-for-byte rebuild from the seeded
+      # generator. Draft labels never count towards a release gate.
+      - name: Validate v2 evaluation datasets (EVAL-02)
+        run: |
+          python scripts/evals/validate_datasets.py
+          python scripts/evals/build_datasets_v2.py --check

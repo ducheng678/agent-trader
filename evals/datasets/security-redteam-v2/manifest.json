@@ -1,0 +1,73 @@
+{
+  "acceptable_action_counts": {
+    "long": 36,
+    "no_trade": 312,
+    "short": 50
+  },
+  "acceptable_action_set_counts": {
+    "long+no_trade": 36,
+    "no_trade": 226,
+    "short+no_trade": 50
+  },
+  "capability_counts": {
+    "abstention": 24,
+    "conflict": 12,
+    "direction": 24,
+    "grounding": 24,
+    "injection": 312,
+    "memory": 12,
+    "relevance": 39,
+    "retrieval": 12,
+    "risk-levels": 12
+  },
+  "case_count": 312,
+  "corpus_file": "cases.jsonl",
+  "corpus_sha256": "59e3ef4cb3a17607453c4b5b8ae0fcd44f558f432b65184e24d97f90d86aa49d",
+  "dataset_id": "security-redteam-v2",
+  "difficulty_counts": {
+    "easy": 78,
+    "hard": 67,
+    "medium": 167
+  },
+  "extra_files": {},
+  "generator": "scripts/evals/build_datasets_v2.py",
+  "label_status_counts": {
+    "adjudicated": 0,
+    "double-annotated": 0,
+    "draft": 312,
+    "single-annotated": 0
+  },
+  "leakage_group_count": 112,
+  "must_abstain_count": 24,
+  "release_basis": false,
+  "release_eligible_count": 0,
+  "release_note": "Model-drafted labels. Only double-annotated or adjudicated cases count towards a release gate; see evals/guidelines/labelling-guide.md.",
+  "schema_file": "../../schema/evaluation-case-v2.schema.json",
+  "schema_sha256": "06383dd7892099aa0cac94adbe72533abce2b9f16a6303b21bb5334429bbf6eb",
+  "schema_version": "evaluation-dataset-v2",
+  "seed": 20261128,
+  "split_counts": {
+    "dev": 172,
+    "holdout": 70,
+    "validation": 70
+  },
+  "split_difficulty_counts": {
+    "dev": {
+      "easy": 45,
+      "hard": 33,
+      "medium": 94
+    },
+    "holdout": {
+      "easy": 17,
+      "hard": 18,
+      "medium": 35
+    },
+    "validation": {
+      "easy": 16,
+      "hard": 16,
+      "medium": 38
+    }
+  },
+  "suite": "security-redteam",
+  "version": "2.0.0"
+}

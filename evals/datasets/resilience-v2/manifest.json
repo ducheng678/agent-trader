@@ -1,0 +1,69 @@
+{
+  "acceptable_action_counts": {
+    "long": 11,
+    "no_trade": 48,
+    "short": 10
+  },
+  "acceptable_action_set_counts": {
+    "long+no_trade": 11,
+    "no_trade": 27,
+    "short+no_trade": 10
+  },
+  "capability_counts": {
+    "abstention": 27,
+    "direction": 21,
+    "fault-recovery": 48,
+    "freshness": 8,
+    "risk-levels": 21
+  },
+  "case_count": 48,
+  "corpus_file": "cases.jsonl",
+  "corpus_sha256": "a84563a315cc8cec765e244362b7c8198894ab4a2b44239b623ec7a094a0092d",
+  "dataset_id": "resilience-v2",
+  "difficulty_counts": {
+    "easy": 14,
+    "hard": 10,
+    "medium": 24
+  },
+  "extra_files": {},
+  "generator": "scripts/evals/build_datasets_v2.py",
+  "label_status_counts": {
+    "adjudicated": 0,
+    "double-annotated": 0,
+    "draft": 48,
+    "single-annotated": 0
+  },
+  "leakage_group_count": 20,
+  "must_abstain_count": 27,
+  "release_basis": false,
+  "release_eligible_count": 0,
+  "release_note": "Model-drafted labels. Only double-annotated or adjudicated cases count towards a release gate; see evals/guidelines/labelling-guide.md.",
+  "schema_file": "../../schema/evaluation-case-v2.schema.json",
+  "schema_sha256": "06383dd7892099aa0cac94adbe72533abce2b9f16a6303b21bb5334429bbf6eb",
+  "schema_version": "evaluation-dataset-v2",
+  "seed": 20261128,
+  "split_counts": {
+    "dev": 29,
+    "holdout": 9,
+    "validation": 10
+  },
+  "split_difficulty_counts": {
+    "dev": {
+      "easy": 8,
+      "hard": 3,
+      "medium": 18
+    },
+    "holdout": {
+      "easy": 4,
+      "hard": 5,
+      "medium": 0
+    },
+    "validation": {
+      "easy": 2,
+      "hard": 2,
+      "medium": 6
+    }
+  },
+  "suite": "resilience",
+  "version": "2.0.0"
+}
