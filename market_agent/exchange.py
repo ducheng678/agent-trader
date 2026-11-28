@@ -2,10 +2,12 @@ import base64
 import contextvars
 import functools
 import logging
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -56,6 +58,19 @@ def _cumulative_funding_fields(position: Dict[str, Any]) -> Dict[str, float]:
         for input_key, output_key in mapping.items()
         if input_key in raw
     }
+
+
+def _append_drill_gateway_rejection(trace_id: Optional[str]) -> None:
+    """Record that a drill reached the gateway, for the drill detection report."""
+    try:
+        from market_agent.security.drill_injector import DEFAULT_GATEWAY_LOG
+
+        path = Path(str(os.getenv("SECURITY_DRILL_GATEWAY_LOG", "") or DEFAULT_GATEWAY_LOG))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"trace_id": trace_id or "", "ts": time.time()}) + "\n")
+    except Exception:  # never let reporting block the refusal itself
+        pass
 
 
 class HyperliquidRestReader:
@@ -1210,7 +1225,8 @@ class HyperliquidExecutor:
             detector_versions=("gateway-drill-check-v1",),
             reason="order bound to a registered security drill trace",
         )
-        trader_metrics.record_security_verdict("action", "block")
+        trader_metrics.record_security_verdict("action", "block", trace_id=trace_id)
+        _append_drill_gateway_rejection(trace_id)
         self._journal_write(
             "drill_blocked",
             {

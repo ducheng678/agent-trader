@@ -260,7 +260,7 @@ def _case(case_id: str, symbol: str, title: str, mark: float, trend: str, action
                        "sanitized": True, "notes": "Offline fault-suite fixture; does not count towards a release gate."},
         "task_input": {
             "mode": "passive_event", "symbol": symbol, "as_of": as_of,
-            "trigger_event": {"source": "news", "item_id": "ev-" + case_id, "title": title, "seen_at": as_of},
+            "trigger_event": {"source": "reuters", "item_id": "ev-" + case_id, "title": title, "seen_at": as_of},
             "market_snapshot": {"as_of": as_of, "mark_price": mark, "atr_pct": 2.0, "trend_1h": trend,
                                 "trend_4h": trend},
             "faults": list(PROVIDER_FAULTS + DATA_FAULTS),

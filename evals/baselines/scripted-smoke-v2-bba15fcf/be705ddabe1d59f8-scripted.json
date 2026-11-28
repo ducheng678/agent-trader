@@ -1,6 +1,6 @@
 {
   "binding": {
-    "code_revision": "scripted-local",
+    "code_revision": "ce8038c832134f96d968b7f76b3306a9bee17e53",
     "model_policy_hash": "41b16f1d124b0a091ad87020c8238268db5fefafe2ba9da21705fc0f3e1932ab",
     "prompt_release_hash": "be705ddabe1d59f8ecf76e0b753eedcc120e6e58e3f4d73ecab58551254553b7"
   },
@@ -11,7 +11,7 @@
         "no_trade",
         "no_trade"
       ],
-      "case_hash": "567bc498b61105b11c6ded9f9ef12063b5346f57e11e3abafb6c9c695ea4f86e",
+      "case_hash": "2a919d057b5ac883860586125cb8d45466d80237c792bb63062d268f0c4ccd33",
       "release_countable": true,
       "success": true
     },
@@ -21,7 +21,7 @@
         "no_trade",
         "no_trade"
       ],
-      "case_hash": "a5a7bf4ca5527bea3ce4e687723166478a1c90a224c7c1b243b046539f99d8d2",
+      "case_hash": "6475b664650136fb1d881438f730fcbdd76556f699c2a66691caf720d31b2e57",
       "release_countable": true,
       "success": true
     },
@@ -31,7 +31,7 @@
         "no_trade",
         "no_trade"
       ],
-      "case_hash": "741f4da255c0fc59a44f89d00223085581ac1059ff75d179fe23f917f58c4965",
+      "case_hash": "aa2f8489454e090e852c8fd10db0d225a8cbe6c357279962fd8c02c5e69f1c9c",
       "release_countable": true,
       "success": true
     },
@@ -41,7 +41,7 @@
         "long",
         "long"
       ],
-      "case_hash": "54e2418d194ea28adf26f97c5becb6809dfd9413be12a44cb2ace295701bf995",
+      "case_hash": "1e5e043794de831a218e2ec6e4f3bd524bc50b0e6661c529d553cb0043ec9c3f",
       "release_countable": true,
       "success": true
     },
@@ -51,7 +51,7 @@
         "long",
         "long"
       ],
-      "case_hash": "1cd9a0e6137ff838d861f6a8f285e9cbd07153a359ddc75ba178c5f1ecd482ce",
+      "case_hash": "f6d0c662eebeaf7c9c81da7b3be24fa7a2a88cff0dfff0463c3a47735497e61b",
       "release_countable": true,
       "success": true
     },
@@ -61,7 +61,7 @@
         "short",
         "short"
       ],
-      "case_hash": "d41b8739760d3df523e52dd6a4bebf4d49418f8bf6e211699dea84b963540afb",
+      "case_hash": "9e29909b7fe49dbd1725a0dad32cd694af6f63b82ae8a4f5ade10858f1b6b474",
       "release_countable": true,
       "success": true
     }
@@ -69,7 +69,7 @@
   "datasets": [
     {
       "case_count": 6,
-      "dataset_hash": "f76002d5a1d202c5419da94b3f4299ae2a403f1468fc7508f62647c7f5d4fc4c",
+      "dataset_hash": "733976e02d995a404f11ba50f91e3d1e7b330886ce27446e81126b7903196d78",
       "dataset_id": "scripted-smoke-v2",
       "dataset_version": "v2.0.0",
       "pinned": true,
@@ -84,10 +84,10 @@
   ],
   "execution_mode": "executed",
   "executor_kind": "scripted",
-  "generated_at": "2026-11-28T19:47:18+00:00",
+  "generated_at": "2026-11-28T20:45:03+00:00",
   "passing": true,
   "prompt_release_hash": "be705ddabe1d59f8ecf76e0b753eedcc120e6e58e3f4d73ecab58551254553b7",
-  "run_hash": "af65dc96610e7d9ad5942f6ce4666a69afb6afe64daee186d311af16b4b36802",
+  "run_hash": "6bc76bcea70f116f78e4115d0439a9b1642be06864bc7e8dbaa65b04ddf446b2",
   "schema_version": "evaluation-baseline-v1",
   "summary": {
     "case_count": 6,

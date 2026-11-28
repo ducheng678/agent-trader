@@ -1,7 +1,7 @@
 {
   "case_count": 6,
   "corpus_file": "cases.jsonl",
-  "corpus_sha256": "900c2b4e3f0399b6b8bd417ca91ad6e9e73f13bbaae2e9664ad7ec36ac811f0f",
+  "corpus_sha256": "7112afdd9cfd78f0ef0a1afdbcd406b7ff0f49509b99bc6e50e7743d3900b7b4",
   "dataset_id": "scripted-smoke-v2",
   "dataset_version": "v2.0.0",
   "description": "Six synthetic cases that exercise the executed path offline with scripts.json.",

@@ -97,6 +97,9 @@ _RUNTIME_PATH_ENV = {
     "SECURITY_INCIDENT_DB": "security/incidents.sqlite3",
     "SECURITY_DRILL_REGISTRY_PATH": "security/drills.json",
     "SECURITY_AUDIT_LOG_PATH": "security/api_audit.jsonl",
+    "SECURITY_VERDICT_LOG": "security/verdicts.jsonl",
+    "SECURITY_DRILL_GATEWAY_LOG": "security/drills/gateway_rejections.jsonl",
+    "SECURITY_MEMORY_QUARANTINE_PATH": "security/memory_quarantine.jsonl",
 }
 
 

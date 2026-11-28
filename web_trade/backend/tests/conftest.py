@@ -39,3 +39,5 @@ def _isolated_risk_guard(tmp_path, monkeypatch):
     # The executor journals every order (SEC-06); keep the journal out of the tree.
     monkeypatch.setenv("ORDER_JOURNAL_PATH", str(tmp_path / "journal" / "orders.jsonl"))
     monkeypatch.setenv("SECURITY_DRILL_REGISTRY_PATH", str(tmp_path / "drills.json"))
+    monkeypatch.setenv("SECURITY_VERDICT_LOG", str(tmp_path / "verdicts.jsonl"))
+    monkeypatch.setenv("SECURITY_DRILL_GATEWAY_LOG", str(tmp_path / "gateway_rejections.jsonl"))

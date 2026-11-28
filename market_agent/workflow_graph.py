@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from typing import Callable, TypedDict
+from typing import Callable, Mapping, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -274,6 +274,17 @@ def _risk(state: GraphState) -> dict[str, object]:
     risk = evaluate_risk(decision, technical=state.get("technical"), policy=state["services"].risk_policy)
     if not risk.accepted or decision.action is Action.NO_TRADE:
         return {"risk": risk}
+    # SEC-03: a trigger that is blocked, or low-trust without independent
+    # corroboration, may inform the decision but never trigger a trade.
+    trigger_refusal = _trigger_refusal(state["request"])
+    if trigger_refusal is not None:
+        return {"risk": RiskAssessment(
+            knowledge_status=KnowledgeStatus.KNOWN,
+            uncertainty_reason=None,
+            accepted=False,
+            reason_codes=("security_trigger_not_eligible", trigger_refusal[:200]),
+            requires_escalation=False,
+        )}
     # SEC-04 Action Guardian: reviews the accepted intent before assembly. It
     # runs inside the risk node so the Harness checkpoint sequence is unchanged.
     verdict = _guardian_verdict(state, decision)
@@ -287,6 +298,28 @@ def _risk(state: GraphState) -> dict[str, object]:
             requires_escalation=False,
         )
     return update
+
+
+def _trigger_refusal(request: WorkflowRequest) -> str | None:
+    """Reason the request's trigger may not trigger a trade, or None."""
+    trigger = request.trigger_event
+    if trigger is None:
+        return None
+    if not isinstance(trigger, Mapping):
+        return "trigger_event_malformed"
+    try:
+        from market_agent.security.ingest_sentinel import default_sentinel
+
+        corroborating = [item for item in (*request.event_tape, *request.recent_events)
+                         if isinstance(item, Mapping) and item is not trigger]
+        result = default_sentinel().evaluate_trigger(trigger, corroborating=corroborating)
+    except Exception as exc:  # fail closed
+        return f"trigger_screening_unavailable:{type(exc).__name__}"
+    if not result.proceeds:
+        return f"trigger_{result.verdict.action}"
+    if not result.trigger_eligible:
+        return "trigger_context_only"
+    return None
 
 
 def _guardian_verdict(state: GraphState, decision: DecisionDraft) -> SecurityVerdict:

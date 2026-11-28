@@ -107,6 +107,7 @@ def strip_item_id_for_llm(value: Any) -> Any:
                 "item_id",
                 "event_id",
                 "trace_id",
+                "security_drill",
                 "url",
                 "raw",
                 "attachments",

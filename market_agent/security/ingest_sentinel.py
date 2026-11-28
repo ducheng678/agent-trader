@@ -266,6 +266,25 @@ class IngestSentinel:
         self._after(result, item, role)
         return result
 
+    def evaluate_trigger(
+        self,
+        item: Any,
+        *,
+        corroborating: Iterable[Mapping[str, Any]] = (),
+        now: Optional[datetime] = None,
+    ) -> IngestResult:
+        """Re-check a trigger without side effects (no quarantine write, no metric).
+
+        Used where a decision must be refused for a trigger that was already
+        screened once on the way in, e.g. the governed workflow's risk node.
+        """
+        sid = subject_id_for(item) if isinstance(item, Mapping) else "item-invalid"
+        try:
+            return self._screen(item, role="trigger", corroborating=list(corroborating), subject_id=sid, now=now)
+        except Exception as exc:
+            return IngestResult(verdict=fail_closed(sid, "ingest", f"detector error: {type(exc).__name__}: {exc}"),
+                                item=None)
+
     def screen_items(self, items: Sequence[Any], *, role: str = "context",
                      now: Optional[datetime] = None) -> List[IngestResult]:
         """Screen a batch; floods of near-identical items beyond the threshold are quarantined."""

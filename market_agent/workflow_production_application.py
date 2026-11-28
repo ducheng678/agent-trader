@@ -1176,6 +1176,11 @@ def _retrieve_core_memory(
     repository = dependencies.memory_repository
     if repository is None:
         return None
+    # SEC-05: quarantined knowledge, or knowledge whose evidence is
+    # quarantined, never reaches a prompt.
+    from market_agent.security.memory_warden import QuarantineFilteredRepository, QuarantineStore
+
+    repository = QuarantineFilteredRepository(repository, QuarantineStore.from_env())
     now = datetime.fromtimestamp(dependencies.clock(), timezone.utc)
     try:
         embedding: tuple[float, ...] = ()

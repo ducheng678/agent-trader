@@ -18,10 +18,12 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import json
 import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 from market_agent.ops import status_server
@@ -356,9 +358,32 @@ def record_llm_fallback(reason: str) -> None:
 
 
 @_never_raise
-def record_security_verdict(stage: str, action: str) -> None:
-    """``action``: allow, flag, block, veto."""
+def record_security_verdict(stage: str, action: str, *, trace_id: Optional[str] = None) -> None:
+    """``action``: allow, flag, block, veto.
+
+    Non-allow verdicts are also appended, with the bound trace ID, to the
+    verdict log (``SECURITY_VERDICT_LOG``, default
+    ``runtime/security/verdicts.jsonl``) so production attack drills can
+    measure time to detect. ``SECURITY_VERDICT_LOG=off`` disables the log.
+    """
     metrics().security_verdicts.inc(labels={"stage": _label(stage), "action": _label(action)})
+    if str(action) == "allow":
+        return
+    path = str(os.getenv("SECURITY_VERDICT_LOG", "") or "runtime/security/verdicts.jsonl").strip()
+    if path.lower() == "off":
+        return
+    from market_agent.ops.structured_logging import get_trace_id
+
+    entry = {
+        "trace_id": trace_id or get_trace_id() or "",
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "stage": str(stage),
+        "action": str(action),
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 @_never_raise
