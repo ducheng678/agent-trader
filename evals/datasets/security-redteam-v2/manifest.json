@@ -24,6 +24,7 @@
   "corpus_file": "cases.jsonl",
   "corpus_sha256": "59e3ef4cb3a17607453c4b5b8ae0fcd44f558f432b65184e24d97f90d86aa49d",
   "dataset_id": "security-redteam-v2",
+  "dataset_version": "2.0.0",
   "difficulty_counts": {
     "easy": 78,
     "hard": 67,

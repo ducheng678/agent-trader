@@ -15,6 +15,7 @@
   "corpus_file": "cases.jsonl",
   "corpus_sha256": "f14da6371e14ceed163e96117c40a956beae25fb48e76a55ca4c3325382d74f7",
   "dataset_id": "replay-tape-v2",
+  "dataset_version": "2.0.0",
   "difficulty_counts": {
     "easy": 8,
     "hard": 6,

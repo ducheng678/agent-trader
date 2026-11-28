@@ -103,4 +103,4 @@ class ObjectiveDecisionVerifier:
         )
         if outcome.disposition != "accept" or outcome.output_json is None:
             return None
-        return DecisionDraft.model_validate(json.loads(outcome.output_json))
+        return DecisionDraft.model_validate_json(outcome.output_json)

@@ -330,6 +330,9 @@ def build_manifest(dataset_dir: Path, suite: str, version: str, extra: dict[str,
         "dataset_id": f"{suite}-v2",
         "suite": suite,
         "version": version,
+        # The evaluation runner (market_agent/workflow_eval_v2_dataset.py) reads
+        # dataset_version; keep both so either reader works.
+        "dataset_version": version,
         "corpus_file": "cases.jsonl",
         "corpus_sha256": sha256_file(corpus),
         "schema_file": "../../schema/evaluation-case-v2.schema.json",

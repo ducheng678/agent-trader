@@ -67,6 +67,7 @@ class BackendContainer:
     harness_application: Any = None
     harness_completion_candidate_factory: Any = None
     prompt_release_manager: Any = None
+    prompt_release_gate: Any = None
     cancellation_registry: WorkflowCancellationRegistry | None = None
     admin_capability_verifier: Any = None
     local_knowledge_base: Any = None
@@ -461,20 +462,35 @@ class BackendContainer:
                     "market_agent_maintenance_errors_total", labels={"event": event, "kind": type(error).__name__}),
             )
             container.memory_maintenance.start()
-            container.prompt_release_manager = default_prompt_manager(
-                registry_path=resolved_settings.prompt_registry_path,
-                activation_store=container.prompt_activation_store,
-                git_root=Path(__file__).resolve().parents[2],
-                audit_hook=(
-                    __import__("market_agent.backend.redis_adapters", fromlist=["RedisPromptActivationMirror"])
-                    .RedisPromptActivationMirror(getattr(message_bus, "_bus"))
-                    if resolved_settings.redis_url and hasattr(message_bus, "_bus") else None
-                ),
-                metric_hook=lambda activation, _pin: container.metrics.increment(
-                    "market_agent_prompt_release_actions_total",
-                    labels={"action": activation.action},
-                ),
-            )
+            # EVAL-08: activation needs a passing, release-eligible evaluation
+            # report for the release digest (MARKET_AGENT_PROMPT_GATE=off is
+            # honoured only in development and test, with a warning).
+            from market_agent.evaluation.gates import prompt_release_gate_from_env
+
+            prompt_gate = prompt_release_gate_from_env(
+                resolved_settings.environment, repository_root=Path(__file__).resolve().parents[2])
+            container.prompt_release_gate = prompt_gate
+            if prompt_gate is not None:
+                prompt_gate.bootstrapping = True
+            try:
+                container.prompt_release_manager = default_prompt_manager(
+                    registry_path=resolved_settings.prompt_registry_path,
+                    activation_store=container.prompt_activation_store,
+                    git_root=Path(__file__).resolve().parents[2],
+                    release_gate=prompt_gate,
+                    audit_hook=(
+                        __import__("market_agent.backend.redis_adapters", fromlist=["RedisPromptActivationMirror"])
+                        .RedisPromptActivationMirror(getattr(message_bus, "_bus"))
+                        if resolved_settings.redis_url and hasattr(message_bus, "_bus") else None
+                    ),
+                    metric_hook=lambda activation, _pin: container.metrics.increment(
+                        "market_agent_prompt_release_actions_total",
+                        labels={"action": activation.action},
+                    ),
+                )
+            finally:
+                if prompt_gate is not None:
+                    prompt_gate.bootstrapping = False
             from market_agent.backend.prompt_audit_recovery import PromptAuditRecoveryScheduler
 
             container.prompt_audit_recovery = PromptAuditRecoveryScheduler(

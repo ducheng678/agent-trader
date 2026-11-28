@@ -19,6 +19,7 @@
   "corpus_file": "cases.jsonl",
   "corpus_sha256": "c8fd5cb9918b32cbfc468b63fc203182651332a22e54b600f64a3713c76ba60f",
   "dataset_id": "event-relevance-v2",
+  "dataset_version": "2.0.0",
   "difficulty_counts": {
     "easy": 89,
     "hard": 70,

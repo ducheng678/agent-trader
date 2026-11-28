@@ -25,6 +25,7 @@
   "corpus_file": "cases.jsonl",
   "corpus_sha256": "ceb375e4bc4677bf8c476e478091c86e0e51bb42120a41048f7169a59a8f198d",
   "dataset_id": "decision-e2e-v2",
+  "dataset_version": "2.0.0",
   "difficulty_counts": {
     "easy": 72,
     "hard": 48,
