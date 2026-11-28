@@ -1534,6 +1534,7 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
         "event_timestamp": "2026-04-20T00:00:00Z",
         "source": "reuters",
         "title": "ETF demand accelerates for BTC",
+        "origin": "helper_model",  # model-written: never corroborates a trigger
     }
 
 

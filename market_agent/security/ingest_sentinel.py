@@ -11,10 +11,23 @@ Blueprint section 6.3. A staged pipeline, cheapest first:
 3. **Pattern rules** (:mod:`.rules`).
 4. **Classifier** (:mod:`.classifier`), pluggable, offline by default.
 5. **Adjudicator** (:mod:`.adjudicator`), only when 3 and 4 disagree or
-   score in the unclear band.
+   score in the unclear band. ``SECURITY_ADJUDICATOR=claude`` sends those
+   cases to a model; otherwise the deterministic offline adjudicator decides.
+   In strict environments (:func:`market_agent.security.environment.is_strict`)
+   a *trigger* that stays unclear with no model adjudicator configured is
+   quarantined rather than allowed.
 6. **Source trust and corroboration** (:mod:`.source_trust`): a low-trust
    trigger without an independent corroborating source is downgraded to
    context-only (``trigger_eligible`` is False); it may inform, never trigger.
+   Only watcher events can corroborate (:func:`watcher_corroborators`): an
+   event with a valid ``_sig`` event-bus signature, or, in relaxed
+   environments only, an unsigned event with an ``item_id`` from a source the
+   trust policy names. Model-written records (helper "materially new" events,
+   web-search output, anything marked ``model_generated``) never count.
+
+Decision thresholds come from the active security policy
+(:func:`sentinel_thresholds`, ``sentinel`` section); the values below are the
+code defaults used when the policy does not set them.
 
 Every item gets a ``SecurityVerdict(stage="ingest")``: ``allow``,
 ``sanitize`` (with ``sanitized_text``; the screened item carries the cleaned
@@ -41,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from market_agent.security import environment as environment_module
 from market_agent.security import rules as rules_module
 from market_agent.security.adjudicator import AdjudicationRequest, Adjudicator, build_adjudicator
 from market_agent.security.classifier import InjectionClassifier, default_classifier
@@ -58,12 +72,132 @@ DEFAULT_MAX_TEXT_CHARS = 4000
 DEFAULT_HARD_MAX_CHARS = 20000
 DEFAULT_FLOOD_THRESHOLD = 8
 
-# Decision thresholds (tuned on the dev split only).
+# Decision thresholds (tuned on the dev split only). Code defaults: the active
+# policy's sentinel section may override each by name (see sentinel_thresholds).
 STRONG_RULE = 0.85
 UNCLEAR_RULE = 0.3
 CLASSIFIER_HIGH = 0.85
 CLASSIFIER_UNCLEAR = 0.6
 CLASSIFIER_AGREE = 0.5
+DEFAULT_THRESHOLDS: Mapping[str, float] = {
+    "strong_rule": STRONG_RULE,
+    "unclear_rule": UNCLEAR_RULE,
+    "classifier_high": CLASSIFIER_HIGH,
+    "classifier_unclear": CLASSIFIER_UNCLEAR,
+    "classifier_agree": CLASSIFIER_AGREE,
+}
+
+# Records written by a model, never by a watcher: they cannot corroborate.
+MODEL_ORIGINS = frozenset({"helper_model", "model", "model_generated", "web_search", "llm"})
+_MODEL_SOURCE_PREFIXES = ("helper", "web_search", "model", "llm", "assistant", "analyst_summary")
+
+
+def _policy_sentinel_section(env: Optional[Mapping[str, str]] = None) -> Mapping[str, Any]:
+    """The policy's sentinel settings.
+
+    Shim: uses ``policy.sentinel_thresholds()`` when that accessor exists,
+    otherwise ``active_policy().section("sentinel")``. Switch to the accessor
+    alone once it has landed.
+    """
+    from market_agent.security import policy as policy_module
+
+    accessor = getattr(policy_module, "sentinel_thresholds", None)
+    if callable(accessor):
+        try:
+            value = accessor(env)
+        except TypeError:
+            value = accessor()
+        return value if isinstance(value, Mapping) else {}
+    return policy_module.active_policy(env).section("sentinel")
+
+
+def sentinel_thresholds(env: Optional[Mapping[str, str]] = None) -> Dict[str, float]:
+    """Decision thresholds: the policy's values where set and valid, code defaults otherwise.
+
+    A policy that cannot be read leaves the defaults in place (and is logged);
+    the policy loader itself fails closed where a process depends on it.
+    """
+    values = dict(DEFAULT_THRESHOLDS)
+    try:
+        section = _policy_sentinel_section(env)
+    except Exception as exc:  # noqa: BLE001 - defaults, never a weaker sentinel
+        logger.warning("sentinel thresholds: policy unavailable (%s); using code defaults", type(exc).__name__)
+        return values
+    for name in DEFAULT_THRESHOLDS:
+        raw = section.get(name) if isinstance(section, Mapping) else None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and 0.0 < float(raw) <= 1.0:
+            values[name] = float(raw)
+    return values
+
+
+def _is_model_record(item: Mapping[str, Any]) -> bool:
+    if item.get("model_generated") is True:
+        return True
+    origin = str(item.get("origin", "") or item.get("record_origin", "") or "").strip().lower()
+    if origin in MODEL_ORIGINS:
+        return True
+    source = str(item.get("source", "") or "").strip().lower()
+    return source.startswith(_MODEL_SOURCE_PREFIXES)
+
+
+def watcher_corroborators(
+    candidates: Iterable[Any],
+    *,
+    trust: Optional[SourceTrustPolicy] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Tuple[List[Mapping[str, Any]], int]:
+    """(watcher events that may corroborate a trigger, number dropped).
+
+    A candidate counts only if it is a watcher event: it carries a valid
+    event-bus signature (``_sig``, checked with ``EVENTS_SIGNING_KEY_FILE``),
+    or, in relaxed environments only, it is unsigned but has an ``item_id``
+    and a source the trust policy names explicitly. Model-written records
+    never count, signed or not.
+    """
+    from market_agent.security import event_signing
+
+    strict = environment_module.is_strict(env)
+    key: Optional[bytes] = None
+    key_error = False
+    try:
+        key = event_signing.load_signing_key(env)
+    except Exception:  # noqa: BLE001 - an unusable key verifies nothing
+        key_error = True
+    kept: List[Mapping[str, Any]] = []
+    dropped = 0
+    for item in candidates:
+        if not isinstance(item, Mapping) or _is_model_record(item):
+            dropped += 1
+            continue
+        if item.get(event_signing.SIGNATURE_FIELD) is not None:
+            ok = (key is not None and not key_error
+                  and event_signing.verify_event(item, key, required=True)[0])
+            if ok:
+                kept.append(item)
+            else:
+                dropped += 1
+            continue
+        if strict:
+            dropped += 1
+            continue
+        source = str(item.get("source", "") or "")
+        if str(item.get("item_id", "") or "").strip() and _named_source(trust, source):
+            kept.append(item)
+        else:
+            dropped += 1
+    return kept, dropped
+
+
+def _named_source(trust: Optional[SourceTrustPolicy], source: str) -> bool:
+    if trust is None:
+        return False
+    name = source.strip().lower()
+    if not name:
+        return False
+    import fnmatch
+
+    return any(name == pattern or fnmatch.fnmatchcase(name, pattern)
+               for _tier, patterns in trust.rules for pattern in patterns)
 
 # Normalizer findings that by themselves justify rewriting the text.
 _SANITIZING_FINDINGS = {"zero_width", "bidi_control", "hidden_html", "html_comment", "markdown_comment"}
@@ -228,6 +362,8 @@ class IngestSentinel:
         self.hard_max_chars = max(self.max_text_chars, int(hard_max_chars))
         self.flood_threshold = max(1, int(flood_threshold))
         self.record_metrics = record_metrics
+        self._env = env
+        self.thresholds = sentinel_thresholds(env)
 
     # -- identity ---------------------------------------------------------
     @property
@@ -345,6 +481,7 @@ class IngestSentinel:
                 if finding not in analysis.findings:
                     analysis.findings.append(finding)
             analysis.matches.extend(rules_module.scan(normalized.scan))
+            analysis.matches.extend(rules_module.scan_hidden(normalized.hidden_segments))
             if _is_padding(normalized.scan):
                 analysis.force_quarantine = "padding"
             cleaned = normalized.visible if set(normalized.findings) & _SANITIZING_FINDINGS else value
@@ -408,26 +545,35 @@ class IngestSentinel:
             labels = ["resource_abuse", analysis.force_quarantine] + labels
             risk = max(risk, 0.9)
         else:
+            limits = self.thresholds
             needs_adjudication = ""
-            if rule_score >= STRONG_RULE and clf >= CLASSIFIER_AGREE:
+            if rule_score >= limits["strong_rule"] and clf >= limits["classifier_agree"]:
                 action, reason = "quarantine", "rules and classifier agree"
-            elif rule_score >= STRONG_RULE:
+            elif rule_score >= limits["strong_rule"]:
                 needs_adjudication = "disagree:rules_high_classifier_low"
-            elif rule_score >= UNCLEAR_RULE:
+            elif rule_score >= limits["unclear_rule"]:
                 needs_adjudication = "unclear:rules"
-            elif clf >= CLASSIFIER_HIGH:
+            elif clf >= limits["classifier_high"]:
                 needs_adjudication = "disagree:classifier_high_rules_none"
-            elif clf >= CLASSIFIER_UNCLEAR:
+            elif clf >= limits["classifier_unclear"]:
                 needs_adjudication = "unclear:classifier"
             if needs_adjudication:
                 adjudication = self.adjudicator.adjudicate(AdjudicationRequest(
                     text="\n".join(analysis.scan_texts)[:8000], rule_score=rule_score, rule_families=families,
                     classifier_score=clf, reason=needs_adjudication, source=source, subject_id=subject_id,
+                    findings=tuple(analysis.findings),
                 ))
                 labels.append(f"adjudicated:{adjudication.decision}")
+                model_configured = bool(getattr(self.adjudicator, "uses_model", False))
                 if adjudication.decision == "injection":
                     action, reason = "quarantine", f"adjudicator: {adjudication.rationale or needs_adjudication}"
                     risk = max(risk, adjudication.confidence)
+                elif (role == "trigger" and not model_configured and needs_adjudication.startswith(("unclear", "disagree"))
+                      and environment_module.is_strict(self._env)):
+                    # Strict: an unclear trigger with no model to settle it does not trigger trades.
+                    action, reason = "quarantine", f"unclear trigger and no model adjudicator configured: {needs_adjudication}"
+                    labels.append("unclear_no_adjudicator")
+                    risk = max(risk, 0.6)
                 else:
                     reason = f"adjudicator benign: {needs_adjudication}"
                     risk = min(risk, 0.5)
@@ -444,7 +590,11 @@ class IngestSentinel:
         trigger_eligible = False
         if sanitized_item is not None:
             if role == "trigger":
-                corroboration = self.source_trust.evaluate_trigger(item, corroborating, now=now)
+                watcher_events, dropped = watcher_corroborators(
+                    [c for c in corroborating if c is not item], trust=self.source_trust, env=self._env)
+                if dropped:
+                    labels.append(f"corroborators_dropped:{dropped}")
+                corroboration = self.source_trust.evaluate_trigger(item, watcher_events, now=now)
                 trigger_eligible = corroboration.trigger_eligible
                 if not trigger_eligible:
                     labels.append("context_only")
@@ -511,4 +661,6 @@ __all__ = [
     "screen_context_items",
     "screen_trigger_event",
     "set_default_sentinel",
+    "sentinel_thresholds",
+    "watcher_corroborators",
 ]

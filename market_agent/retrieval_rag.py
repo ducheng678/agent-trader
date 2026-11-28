@@ -66,7 +66,81 @@ from market_agent.utils import safe_float
 
 from market_agent.model_routing import bump_reasoning_effort_one_level
 from market_agent.security.framing import DATA_ONLY_RULE, frame_untrusted
+from market_agent.security import memory_warden
 from market_agent.security.ingest_sentinel import default_sentinel
+
+# Blueprint 6.4: citations of web-search output are kept only from these
+# domains (and their subdomains). The active policy's
+# ``web_search.allowed_domains`` replaces this list when it is set.
+DEFAULT_WEB_SEARCH_ALLOWED_DOMAINS: Tuple[str, ...] = (
+    # Wires and major newsrooms
+    "reuters.com", "bloomberg.com", "wsj.com", "ft.com", "nytimes.com", "apnews.com", "afp.com", "axios.com",
+    "cnbc.com", "bbc.co.uk", "bbc.com", "economist.com", "marketwatch.com", "barrons.com", "washingtonpost.com",
+    "nikkei.com", "scmp.com", "mnimarkets.com", "politico.com", "theguardian.com",
+    # Crypto trade press
+    "coindesk.com", "theblock.co", "decrypt.co", "cointelegraph.com",
+    # Official sources
+    "federalreserve.gov", "treasury.gov", "whitehouse.gov", "sec.gov", "cftc.gov", "bls.gov", "bea.gov",
+    "census.gov", "dol.gov", "ecb.europa.eu", "boj.or.jp", "bankofengland.co.uk", "pbc.gov.cn", "imf.org",
+    "worldbank.org", "congress.gov", "federalregister.gov", "eia.gov",
+    # Market data and exchanges
+    "cmegroup.com", "hyperliquid.xyz", "conference-board.org", "spglobal.com", "adpemploymentreport.com",
+)
+
+
+def web_search_allowed_domains(env: Optional[Dict[str, str]] = None) -> Tuple[str, ...]:
+    """The citation allowlist: the policy's ``web_search.allowed_domains``, else the code default."""
+    try:
+        from market_agent.security.policy import active_policy
+
+        section = active_policy(env).data.get("web_search")
+        domains = section.get("allowed_domains") if hasattr(section, "get") else None
+        if domains:
+            return tuple(str(item).strip().lower() for item in domains if str(item).strip())
+    except Exception:  # noqa: BLE001 - the default list still applies
+        pass
+    return DEFAULT_WEB_SEARCH_ALLOWED_DOMAINS
+
+
+def domain_allowed(domain: str, allowed: Tuple[str, ...]) -> bool:
+    name = str(domain or "").strip().lower().rstrip(".")
+    if name.startswith("www."):
+        name = name[4:]
+    return bool(name) and any(name == item or name.endswith("." + item) for item in allowed)
+
+
+def filter_citations_to_allowlist(record: Dict[str, Any], allowed: Optional[Tuple[str, ...]] = None) -> Tuple[Dict[str, Any], int]:
+    """(record with only allowlisted citations, number dropped)."""
+    domains = allowed if allowed is not None else web_search_allowed_domains()
+    citations = list(record.get("citations") or []) if isinstance(record, dict) else []
+    kept = [item for item in citations if isinstance(item, dict) and domain_allowed(str(item.get("domain", "")), domains)]
+    dropped = len(citations) - len(kept)
+    if not dropped:
+        return record, 0
+    print_line(f"[security] web search citations dropped (domain not allowlisted): {dropped}")
+    return {**record, "citations": kept}, dropped
+
+
+def screen_web_search_output(mainline: str, events: List[Dict[str, Any]], *, sentinel: Any = None) -> Dict[str, Any]:
+    """Screen web-search output (mainline text and helper events) through the Ingest Sentinel.
+
+    Returns ``{"mainline_proceeds", "mainline_action", "events", "events_dropped"}``;
+    sanitized text is not reused (the mainline is either kept or dropped).
+    """
+    guard = sentinel or default_sentinel()
+    mainline_action = ""
+    proceeds = True
+    if str(mainline or "").strip():
+        result = guard.screen_item({"source": "web_search", "item_id": "helper-market-mainline", "text": str(mainline)})
+        mainline_action = result.verdict.action
+        proceeds = result.proceeds
+    kept: List[Dict[str, Any]] = []
+    for index, event in enumerate(events or []):
+        probe = {"source": "web_search", "item_id": f"helper-event-{index}", "title": str(event.get("title", "") or "")}
+        if guard.screen_item(probe).proceeds:
+            kept.append(event)
+    return {"mainline_proceeds": proceeds, "mainline_action": mainline_action, "events": kept,
+            "events_dropped": len(list(events or [])) - len(kept)}
 
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)\s]+(?:\s+\"[^\"]*\")?\)")
 BARE_URL_RE = re.compile(r"https?://\S+")
@@ -438,6 +512,16 @@ class RetrievalRAGMixin:
             trade_symbol=trade_symbol,
         )
         materially_new_first_events = self._normalize_helper_materiality_events(raw_output.get("materially_new_first_events") or [])
+        # Blueprint 6.4: web-search output is untrusted. Screen the mainline text
+        # and the helper's event list through the Ingest Sentinel before they
+        # are used or persisted; quarantined or blocked text is dropped.
+        web_screen = screen_web_search_output(
+            str(raw_market_mainline_context.get("current_move_logic_mainline", "") or ""),
+            materially_new_first_events, sentinel=sentinel,
+        )
+        materially_new_first_events = web_screen["events"]
+        if not web_screen["mainline_proceeds"]:
+            parsed_output["current_move_logic_mainline"] = ""
         # SEC-05: the mainline becomes a structured, expiring record with its
         # citations kept, screened by the Memory Warden before it is cached or
         # persisted. Instruction-like text is dropped from this call as well.
@@ -447,6 +531,19 @@ class RetrievalRAGMixin:
             response=response,
             web_search_calls=web_search_calls,
         )
+        mainline_record, citations_dropped = filter_citations_to_allowlist(mainline_record)
+        if citations_dropped:
+            mainline_verdict = memory_warden.screen_web_search_memory(mainline_record)
+        if not web_screen["mainline_proceeds"] and mainline_verdict.proceeds:
+            # The sentinel refused the text: nothing of it is cached or persisted.
+            from market_agent.security.verdicts import SecurityVerdict
+
+            mainline_verdict = SecurityVerdict(
+                subject_id=mainline_verdict.subject_id, stage="memory", action="quarantine", risk_score=0.9,
+                labels=("instruction_like_content", "ingest_sentinel:" + web_screen["mainline_action"]),
+                detector_versions=tuple(mainline_verdict.detector_versions), policy_version=mainline_verdict.policy_version,
+                reason="web search output refused by the Ingest Sentinel",
+            )
         if "instruction_like_content" in mainline_verdict.labels:
             parsed_output["current_move_logic_mainline"] = ""
         self.latest_helper_market_mainline_context = dict(parsed_output) if mainline_verdict.proceeds else {}
@@ -480,6 +577,11 @@ class RetrievalRAGMixin:
                 "recent_events_dropped": len(tape_results) - len(screened_recent_events),
                 "prior_events_dropped": len(prior_results) - len(prior_materially_new_events),
                 "actions": [result.verdict.action for result in tape_results],
+                "web_search_output": {
+                    "mainline_action": web_screen["mainline_action"],
+                    "events_dropped": web_screen["events_dropped"],
+                    "citations_dropped": citations_dropped,
+                },
             },
         }
         self._persist_helper_market_mainline_snapshot(self.latest_helper_market_mainline_context, self.latest_helper_market_mainline_debug)

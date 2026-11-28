@@ -29,6 +29,10 @@ token) so the lock file does not depend on the machine that builds it.
 ``--check`` fails when the regenerated inventory differs from the committed
 lock (commit the regenerated file with the change) and when any element is
 matched by no threat's ``surfaces`` selector in security/threat-model.yaml.
+High-impact elements (watcher, egress, model, tool, order, secret,
+authority) must be named exactly by a threat: a wildcard never models them,
+so new high-impact drift fails until a threat names it. Catch-all selectors
+(``watcher:*``, ``*``) fail the check.
 """
 
 from __future__ import annotations
@@ -415,12 +419,29 @@ def matches(element: str, selector: str) -> bool:
     return fnmatch.fnmatchcase(element, selector)
 
 
-def unmodeled(elements: Iterable[str], selectors: Mapping[str, Sequence[str]]) -> List[str]:
-    patterns = [pattern for group in selectors.values() for pattern in group]
-    return sorted(element for element in elements if not any(matches(element, pattern) for pattern in patterns))
-
-
 HIGH_IMPACT_KINDS = frozenset({"watcher", "tool", "model", "egress", "order", "secret", "authority"})
+_CATCH_ALL = re.compile(r"^(?:[*?]+|[a-z]+:[*?]+)$")
+
+
+def catch_all_selectors(selectors: Mapping[str, Sequence[str]]) -> List[str]:
+    """Selectors such as ``watcher:*`` or ``*`` that would model every element of a kind."""
+    return sorted({f"{threat}: {pattern}" for threat, group in selectors.items() for pattern in group
+                   if _CATCH_ALL.match(pattern)})
+
+
+def unmodeled(elements: Iterable[str], selectors: Mapping[str, Sequence[str]]) -> List[str]:
+    """Elements no threat models. A high-impact element counts only when a
+    threat names it exactly; other kinds may be matched by a narrow pattern."""
+    patterns = [pattern for group in selectors.values() for pattern in group if not _CATCH_ALL.match(pattern)]
+    exact = set(patterns)
+    out = []
+    for element in elements:
+        if element.split(":", 1)[0] in HIGH_IMPACT_KINDS:
+            if element not in exact:
+                out.append(element)
+        elif not any(matches(element, pattern) for pattern in patterns):
+            out.append(element)
+    return sorted(out)
 
 
 def high_impact(elements: Iterable[str]) -> List[str]:
@@ -471,8 +492,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             problems += [f"  new surface: {item}" for item in added]
             problems += [f"  removed surface: {item}" for item in removed]
-    for element in unmodeled(inventory, load_selectors(args.threat_model)):
-        problems.append(f"unmodeled surface: {element} (add it to a threat's surfaces in {args.threat_model.name})")
+    selectors = load_selectors(args.threat_model)
+    for selector in catch_all_selectors(selectors):
+        problems.append(f"catch-all selector {selector} models nothing; name elements or use a narrow pattern")
+    for element in unmodeled(inventory, selectors):
+        how = "name it exactly" if element.split(":", 1)[0] in HIGH_IMPACT_KINDS else "add it"
+        problems.append(f"unmodeled surface: {element} ({how} in a threat's surfaces in {args.threat_model.name})")
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:
