@@ -1,0 +1,10 @@
+{
+  "schema_version": "gate-thresholds-allowlist-v1",
+  "description": "Gate thresholds a release-eligible report may use, by thresholds_digest (market_agent.evaluation.gates). The pinned defaults (GateThresholds()) are always approved and need no entry. Adding a digest is a reviewed change: a report evaluated with relaxed thresholds must never unlock prompt activation.",
+  "approved": [
+    {
+      "digest": "84b6c085ff120a944480290cd8f15d1439be8e513da32bc643e6439d5e820fd6",
+      "note": "GateThresholds() defaults (blueprint 5.3/5.5 targets, holdout minimums), listed for reference"
+    }
+  ]
+}

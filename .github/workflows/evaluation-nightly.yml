@@ -44,6 +44,16 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements.lock
       - name: Keep the trend table out of the checkout
         run: echo "MARKET_AGENT_EVAL_TREND_DB=${RUNNER_TEMP}/evaluation_trend.sqlite3" >> "$GITHUB_ENV"
+      # The trend table accumulates across nightly runs: restore the newest
+      # table saved for this branch, append this run, save it under a new key
+      # (cache entries are immutable, so the key carries the run id).
+      - name: Restore the trend table
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/evaluation_trend.sqlite3
+          key: evaluation-trend-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            evaluation-trend-${{ github.ref_name }}-
       - name: Scripted smoke fixture (must pass its gate)
         run: >-
           python -m market_agent.evaluation_cli run
@@ -83,6 +93,12 @@ jobs:
             [ -f "$card" ] && cat "$card" >> "$GITHUB_STEP_SUMMARY"
           done
           python -m market_agent.evaluation_cli trend --last 10 >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Save the trend table
+        if: always()
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/evaluation_trend.sqlite3
+          key: evaluation-trend-${{ github.ref_name }}-${{ github.run_id }}
       - name: Upload report bundles
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

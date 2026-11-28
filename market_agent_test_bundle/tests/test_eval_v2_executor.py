@@ -72,7 +72,7 @@ def test_seeded_reflection_defect_is_caught(executor):
                                     "cases": {"smoke-long-etf-inflow": scripts}})
     built = scripted_executor()
     try:
-        built._tap._client._book = book  # swap scripts on the same composition
+        built._tap.client.client._book = book  # swap scripts (tap -> fault script -> provider)
         observation = built.run_case(_cases()["smoke-long-etf-inflow"], 0)
     finally:
         built.close()

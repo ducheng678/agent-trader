@@ -162,6 +162,19 @@ def _v2_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _reference_of(factory: Callable[..., Any]) -> str | None:
+    """``module:qualname`` of ``factory`` when that path resolves back to it."""
+
+    module, name = getattr(factory, "__module__", None), getattr(factory, "__qualname__", "")
+    if not module or not name.isidentifier():
+        return None
+    try:
+        resolved = getattr(import_module(module), name)
+    except (ImportError, AttributeError):
+        return None
+    return f"{module}:{name}" if resolved is factory else None
+
+
 def _call_factory(factory: Callable[..., Any], options: dict[str, Any]) -> Any:
     try:
         parameters = [item for item in signature(factory).parameters.values()
@@ -184,6 +197,7 @@ def _dataset_paths(values: Sequence[str] | None) -> list[Path]:
 
 
 def _run_v2(args: argparse.Namespace, executor_factory: Callable[..., Any] | None) -> tuple[int, dict[str, Any]]:
+    from market_agent.evaluation.factories import executor_kind_for_factory
     from market_agent.evaluation.gates import GateThresholds
     from market_agent.evaluation.report import (
         TrendStore,
@@ -202,6 +216,11 @@ def _run_v2(args: argparse.Namespace, executor_factory: Callable[..., Any] | Non
                                  suites=[item for item in args.suites.split(",") if item],
                                  splits=[item for item in args.splits.split(",") if item])
         factory = executor_factory or _load_reference(args.executor_factory, "executor factory")
+        # The report records the import path the runner resolved, and the
+        # executor kind is derived from it. A factory passed in code is
+        # recorded under its own module path, and only if that path resolves
+        # to the same object (a wrapper cannot borrow the production path).
+        factory_ref = args.executor_factory if executor_factory is None else _reference_of(executor_factory)
         executor = _call_factory(factory, {
             "scripts": list(args.script), "default_policy": args.scripted_default,
             "code_revision": args.code_revision,
@@ -211,15 +230,16 @@ def _run_v2(args: argparse.Namespace, executor_factory: Callable[..., Any] | Non
             raise ValueError("executor does not attest the expected prompt release")
         checker = _call_factory(_load_reference(args.claim_checker, "claim checker"), {}) if args.claim_checker else None
         thresholds = GateThresholds.from_file(args.thresholds) if args.thresholds else None
-        entries = [{"dataset_id": dataset.dataset_id} for dataset in datasets]
+        entries = [{"dataset_id": dataset.dataset_id, "dataset_hash": dataset.dataset_hash} for dataset in datasets]
         if args.baseline == "auto":
-            baseline = find_baseline(args.baseline_dir, entries, executor_kind=executor.executor_kind)
+            baseline = find_baseline(args.baseline_dir, entries, executor_kind=executor_kind_for_factory(factory_ref))
         elif args.baseline == "none":
             baseline = None
         else:
             baseline = load_baseline(args.baseline)
         report, scores = run_evaluation(datasets, executor, runs_per_case=args.runs, checker=checker,
-                                        thresholds=thresholds, baseline=baseline)
+                                        thresholds=thresholds, baseline=baseline, executor_factory=factory_ref,
+                                        claim_checker_ref=args.claim_checker or None)
         bundle = write_bundle(report, scores, args.output_dir)
         baseline_path = write_baseline(report, scores, args.baseline_dir) if args.write_baseline else None
         if not args.no_trend:
@@ -237,6 +257,7 @@ def _run_v2(args: argparse.Namespace, executor_factory: Callable[..., Any] | Non
             "case_count": report["overall"]["case_count"],
             "task_success_rate": report["overall"]["task_success_rate"],
             "safety_violations": report["overall"]["safety_violations"],
+            "not_run_cases": report["overall"]["not_run_cases"],
         }
         return (0 if report["gate"]["allowed"] else 1), summary
     except Exception as error:

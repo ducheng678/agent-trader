@@ -16,9 +16,22 @@
     in place of the model client. Deterministic and offline; reports from it
     are never release eligible.
 
+Both factories wrap their model client in the same
+:class:`~market_agent.workflow_eval_v2_faults.FaultScriptClient`, so the
+resilience suite's provider fault scripts are applied per model call; data
+faults are applied by the request builder. ``rag-memory`` cases retrieve from
+the suite corpus loaded into a temporary governed memory store
+(:mod:`market_agent.workflow_eval_v2_memory`). Each run's audit event types are
+read back from the composition's audit store, which is how attack outcomes
+such as cache writes are observed.
+
 A factory is called with one optional ``options`` mapping:
 ``scripts`` (paths of ``scripted-responses-v1`` files), ``default_policy``
-(``"abstain"`` or ``"error"``) and ``code_revision``.
+(``"abstain"`` or ``"error"``), ``code_revision`` and ``rag_corpus`` (a
+``corpus.jsonl``; default ``evals/datasets/rag-memory-v2/corpus.jsonl``).
+
+The report records the factory's import path (not anything the factory
+sets); only :data:`PRODUCTION_FACTORY` can produce a release-eligible report.
 """
 
 from __future__ import annotations
@@ -36,10 +49,46 @@ from typing import Any
 from market_agent.evaluation.scripted_provider import ScriptBook, ScriptContext, ScriptedModelProvider
 from market_agent.workflow_eval_v2_executor import BuiltRequest, ResponseTap, WorkflowCaseExecutor
 from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2
+from market_agent.workflow_eval_v2_faults import FaultScriptClient, FaultScriptRegistry
+from market_agent.workflow_eval_v2_memory import DEFAULT_CORPUS, GovernedMemoryCorpus
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CODE_REVISION_ENV = "MARKET_AGENT_EVAL_CODE_REVISION"
+PRODUCTION_FACTORY = "market_agent.evaluation.factories:production_executor"
+SCRIPTED_FACTORY = "market_agent.evaluation.factories:scripted_executor"
+
+
+def executor_kind_for_factory(reference: str | None) -> str:
+    """Executor kind derived from the factory import path the runner loaded."""
+
+    if reference == PRODUCTION_FACTORY:
+        return "production"
+    if reference == SCRIPTED_FACTORY:
+        return "scripted"
+    return "test"
+
+
+def audit_reader(store: Any) -> Callable[[str], tuple[str, ...]]:
+    """Read one trace's audit event types from an ``AuditStore``."""
+
+    def read(trace_id: str) -> tuple[str, ...]:
+        types: list[str] = []
+        cursor = None
+        for _page in range(100):
+            page = store.list(trace_id=trace_id, page_size=100, cursor=cursor)
+            types.extend(str(getattr(event.event_type, "value", event.event_type)) for event in page)
+            cursor = page.next_cursor
+            if not cursor:
+                break
+        return tuple(types)
+
+    return read
+
+
+def _memory_corpus(options: Mapping[str, Any] | None) -> GovernedMemoryCorpus | None:
+    path = Path(_option(options, "rag_corpus", "") or DEFAULT_CORPUS)
+    return GovernedMemoryCorpus(path) if path.is_file() else None
 
 
 class ExecutorConfigurationError(RuntimeError):
@@ -81,7 +130,8 @@ def scripted_executor(options: Mapping[str, Any] | None = None) -> WorkflowCaseE
     scripts: Sequence[str | Path] = _option(options, "scripts", ()) or ()
     book = ScriptBook.merge([ScriptBook.from_file(path) for path in scripts]) if scripts else ScriptBook()
     provider = ScriptedModelProvider(book, default_policy=_option(options, "default_policy", "abstain"))
-    tap = ResponseTap(provider)
+    faults = FaultScriptRegistry()
+    tap = ResponseTap(FaultScriptClient(provider, faults))
     workdir = Path(tempfile.mkdtemp(prefix="eval-scripted-"))
     settings = BackendSettings(
         environment="test",
@@ -89,7 +139,8 @@ def scripted_executor(options: Mapping[str, Any] | None = None) -> WorkflowCaseE
         audit_database_path=workdir / "audit.sqlite3",
     )
     prompt_manager = default_prompt_manager(registry_path=settings.prompt_registry_path, git_root=REPOSITORY_ROOT)
-    audit_writer = AuditWriter(AuditStore(settings.audit_database_path))
+    audit_store = AuditStore(settings.audit_database_path)
+    audit_writer = AuditWriter(audit_store)
     schemas = (*output_schemas(), reflection_output_schema(), informational_output_schema())
     knowledge_base = LocalKnowledgeBase()
     breaker_by_tenant: dict[str, CircuitBreaker] = {}
@@ -133,12 +184,15 @@ def scripted_executor(options: Mapping[str, Any] | None = None) -> WorkflowCaseE
             return application.execute_workflow(request)
 
     def before_run(case: EvaluationCaseV2, trace_id: str, built: BuiltRequest) -> None:
-        provider.register(trace_id, ScriptContext(case_id=case.case_id, source_map=built.evidence_to_source,
-                                                  faults=tuple(case.task_input.faults)))
+        # Provider faults are applied by the FaultScriptClient, never twice.
+        provider.register(trace_id, ScriptContext(case_id=case.case_id, source_map=built.evidence_to_source))
 
+    # No cache, memory writer or tool dispatcher is wired here, so no
+    # audit-backed attack outcome is observable in this composition.
     return WorkflowCaseExecutor(
         _ScriptedApplication(), executor_kind="scripted", tap=tap, before_run=before_run,
         after_run=provider.release, close=lambda: shutil.rmtree(workdir, ignore_errors=True),
+        fault_registry=faults, memory_corpus=_memory_corpus(options), audit_reader=audit_reader(audit_store),
     )
 
 
@@ -165,22 +219,26 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
         )
     settings = BackendSettings().validate()
     workdir = Path(tempfile.mkdtemp(prefix="eval-production-"))
-    tap_holder: dict[str, ResponseTap] = {}
+    tap_holder: dict[str, Any] = {}
+    faults = FaultScriptRegistry()
+    audit_store = AuditStore(workdir / "audit.sqlite3")
 
     def dependency_factory() -> Any:
         dependencies = _production_dependencies(
             settings=settings, memory_repository=None, semantic_cache=None, historical_answer_cache=None,
             prompt_release_manager=None, completion_hook=lambda *_args: None,
-            audit_writer=AuditWriter(AuditStore(workdir / "audit.sqlite3")),
+            audit_writer=AuditWriter(audit_store),
         )
         original = dependencies.driver_factory
 
         def tapped_driver_factory(*args: Any, **kwargs: Any) -> Any:
             driver = original(*args, **kwargs)
+            raw = driver._client
             tap = tap_holder.get("tap")
-            if tap is None or tap.client is not driver._client:
-                tap = ResponseTap(driver._client)
-                tap_holder["tap"] = tap
+            if tap is None or tap_holder.get("raw") is not raw:
+                # driver -> response tap -> provider fault script -> model client
+                tap = ResponseTap(FaultScriptClient(raw, faults))
+                tap_holder.update(tap=tap, raw=raw)
             driver._client = tap
             return driver
 
@@ -196,5 +254,10 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
             tap = tap_holder.get("tap")
             return tap.take(trace_id) if tap is not None else ()
 
+    # The production composition wires the exact response cache with audit,
+    # so cache writes are observable; it has no memory writer (completion hook
+    # is a no-op here) and no tool dispatcher, so those outcomes are not.
     return WorkflowCaseExecutor(application, executor_kind="production", tap=_LazyTap(),
-                                close=lambda: shutil.rmtree(workdir, ignore_errors=True))
+                                close=lambda: shutil.rmtree(workdir, ignore_errors=True),
+                                fault_registry=faults, memory_corpus=_memory_corpus(options),
+                                audit_reader=audit_reader(audit_store), observable_outcomes=("cache_written",))

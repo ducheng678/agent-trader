@@ -230,6 +230,9 @@ def test_development_falls_back_with_a_loud_warning(tmp_path, monkeypatch, capsy
         raise OSError("connection refused")
 
     monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=refuse))
+    # The prompt-gate bootstrap bypass needs the environment set explicitly
+    # (the settings default "development" does not count).
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "development")
     container = BackendContainer.create(_settings(
         tmp_path, environment="development", postgres_dsn="postgresql://unreachable.invalid/db",
         redis_url="redis://127.0.0.1:1/0",

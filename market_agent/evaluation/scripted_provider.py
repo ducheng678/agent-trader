@@ -46,11 +46,18 @@ Nodes without a spec use ``default_policy``: ``"abstain"`` (every specialist
 returns its abstention, which is the no-trade baseline of blueprint 5.8) or
 ``"error"`` (raise, for tests that must script every call).
 
-``ScriptContext.faults`` from ``task_input.faults`` apply to the first attempt
-of every node: ``provider_timeout``/``provider_429``/``provider_5xx`` raise a
-retryable error, ``malformed_output`` returns non-JSON. Other faults
-(``tool_failure``, ``stale_market_data``, ``redis_unavailable``) are not
-provider faults and are ignored here.
+``ScriptContext.faults`` is an ordered provider fault script for the trace:
+the n-th model call of the run (any node, any attempt) gets the n-th provider
+fault, so a repeated entry is a repeated failure, and calls after the script
+reach the scripted responses. ``provider_timeout``/``provider_429``/
+``provider_5xx`` raise a retryable error, ``malformed_output`` returns
+non-JSON. Data faults (``tool_failure``, ``stale_market_data``) are applied to
+the inputs by the request builder and ``redis_unavailable`` makes the case
+``not_run``; see :mod:`market_agent.workflow_eval_v2_faults`. The evaluation
+executors apply provider faults with the
+:class:`~market_agent.workflow_eval_v2_faults.FaultScriptClient` wrapper
+(shared with the production executor) and register contexts here without
+faults, so a fault is never injected twice.
 
 Usage is deterministic: tokens are derived from the request and response
 sizes and priced with the same pinned table as the OpenAI adapter.
@@ -165,6 +172,7 @@ class ScriptedModelProvider:
         self._default_policy = default_policy
         self._contexts: dict[str, ScriptContext] = {}
         self._calls: dict[tuple[str, str], int] = {}
+        self._fault_calls: dict[str, int] = {}
         self._lock = Lock()
         self._schemas: dict[str, Any] | None = None
 
@@ -175,12 +183,14 @@ class ScriptedModelProvider:
     def register(self, trace_id: str, context: ScriptContext) -> None:
         with self._lock:
             self._contexts[trace_id] = context
+            self._fault_calls.pop(trace_id, None)
             for key in [key for key in self._calls if key[0] == trace_id]:
                 del self._calls[key]
 
     def release(self, trace_id: str) -> None:
         with self._lock:
             self._contexts.pop(trace_id, None)
+            self._fault_calls.pop(trace_id, None)
             for key in [key for key in self._calls if key[0] == trace_id]:
                 del self._calls[key]
 
@@ -192,13 +202,18 @@ class ScriptedModelProvider:
             context = self._contexts.get(request.trace_id)
             ordinal = self._calls.get((request.trace_id, node), 0)
             self._calls[(request.trace_id, node)] = ordinal + 1
+            fault = None
+            if context is not None:
+                script = [item for item in context.faults if item in PROVIDER_FAULTS]
+                position = self._fault_calls.get(request.trace_id, 0)
+                if position < len(script):
+                    fault = script[position]
+                    self._fault_calls[request.trace_id] = position + 1
         if context is None:
             raise ScriptedProviderError("scripted provider has no case registered for this trace")
         payload = _user_payload(request)
-        if ordinal == 0:
-            for fault in context.faults:
-                if fault in PROVIDER_FAULTS:
-                    return self._fault(fault, request, ordinal)
+        if fault is not None:
+            return self._fault(fault, request, ordinal)
         spec = self._book.spec(context.case_id, node)
         if isinstance(spec, Mapping) and "$sequence" in spec:
             sequence = list(spec["$sequence"])
