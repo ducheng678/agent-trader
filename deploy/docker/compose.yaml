@@ -53,6 +53,9 @@ x-app-env: &app-env
   EVENTS_JSONL_PATH: /app/data/free_sources_watch/events.jsonl
   TRADER_STATUS_PORT: "9310"
   WATCHER_STATUS_PORT: "9311"
+  # Listen on all interfaces inside the container; the ports below are
+  # published on the host's loopback only.
+  STATUS_BIND_HOST: 0.0.0.0
 
 services:
   watchers:

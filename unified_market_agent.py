@@ -94,6 +94,7 @@ from market_agent.events import (
 )
 from market_agent.execution.process_guard import GracefulShutdown, SingleInstanceLock
 from market_agent.ops import structured_logging, trader_metrics
+from market_agent.runtime_config import RuntimeConfigError, validate_live_runtime_config
 from market_agent.exchange import HyperliquidExecutor, HyperliquidRestReader
 from market_agent.market_profiles import (
     InstrumentMarketProfile,
@@ -576,6 +577,12 @@ def main() -> None:
     print(f"[active_search_mode] {os.getenv('OPENAI_ACTIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     print(f"[passive_search_mode] {os.getenv('OPENAI_PASSIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     structured_logging.configure_process_logging("trader")
+    try:
+        runtime_config = validate_live_runtime_config()
+    except RuntimeConfigError as exc:
+        print(exc, file=sys.stderr, flush=True)
+        raise SystemExit(2)
+    print(f"[runtime_config] {runtime_config.summary()}", flush=True)
     instance_lock = SingleInstanceLock.for_trader().acquire()
     try:
         trader_metrics.start_trader_status_server()

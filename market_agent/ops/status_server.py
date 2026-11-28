@@ -240,7 +240,7 @@ def start_status_server(
     service: str,
     *,
     port: Optional[int] = None,
-    host: str = DEFAULT_HOST,
+    host: Optional[str] = None,
     registry: Optional[MetricsRegistry] = None,
     health: Optional[Callable[[], Mapping[str, Any]]] = None,
     before_scrape: Optional[list[Callable[[], None]]] = None,
@@ -258,6 +258,10 @@ def start_status_server(
         return None
     if chosen is None:
         return None
+    if host is None:
+        # Loopback unless explicitly widened, e.g. inside a container whose
+        # published port is itself bound to the host's loopback.
+        host = str((env if env is not None else os.environ).get("STATUS_BIND_HOST", "") or DEFAULT_HOST).strip()
     try:
         server = StatusServer(
             service, host=host, port=chosen, registry=registry, health=health, before_scrape=before_scrape

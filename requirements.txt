@@ -20,14 +20,14 @@ hyperliquid-python-sdk==0.23.0
 eth-account==0.13.7
 
 # Production API and runtime
-fastapi==0.124.2
+fastapi==0.165.0
 uvicorn[standard]==0.38.0
 redis==5.3.1
 psycopg[binary]==3.3.9
 
 # Chart rendering
 matplotlib==3.10.9
-pillow==12.1.1
+pillow==13.0.0
 
 # Test runner
 pytest==9.0.3

@@ -40,6 +40,8 @@ jobs:
       # Scope comes from [tool.mypy] files in pyproject.toml.
       - name: Mypy (market_agent/execution)
         run: mypy
+      - name: Every environment variable the code reads is documented
+        run: python scripts/config/env_inventory.py --check
 
   python-tests:
     runs-on: ubuntu-latest
