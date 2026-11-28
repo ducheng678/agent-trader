@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from market_agent.constants import EVENT_TIME_KEYS
+from market_agent.ops import structured_logging
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ def strip_item_id_for_llm(value: Any) -> Any:
             not in {
                 "item_id",
                 "event_id",
+                "trace_id",
                 "url",
                 "raw",
                 "attachments",
@@ -696,6 +698,7 @@ class EventFileWatcher:
                         self.stats["duplicates"] += 1
                         continue
                     normalized = normalize_event_record(obj, seen_at=self.current_utc_iso())
+                    structured_logging.ensure_event_trace_id(normalized)
                     if line_start < self._backlog_end_offset and self.resume_max_age_seconds > 0:
                         age = self._event_age_seconds(obj)
                         if age is None or age > self.resume_max_age_seconds:

@@ -21,6 +21,7 @@ from market_agent.constants import (
     MANAGEMENT_EXPOSURE_ACTION_VALUES,
 )
 from market_agent.execution.key_custody import load_signing_key
+from market_agent.ops import trader_metrics
 from market_agent.execution.risk_guard import PreTradeGuard, require_explicit_network, verify_signer_is_not_account
 from market_agent.models import ManagementDecision, StrategyDecision
 from market_agent.positions import normalize_spot_user_state, snapshot_has_open_position
@@ -1095,6 +1096,7 @@ class HyperliquidExecutor:
             account_equity_usd=snapshot.get("account_equity_usd"),
         )
         result["risk_guard"] = decision.as_dict()
+        trader_metrics.record_guard_decision(decision)
         if decision.allowed:
             return True
         result["accepted"] = False
@@ -1445,6 +1447,7 @@ class HyperliquidExecutor:
                 "mid": mid,
             }
         )
+        trader_metrics.record_order("market", "accepted" if result["accepted"] else "rejected")
         if result["accepted"]:
             result["message"] = str(open_attempt.get("message", "") or "Placed market order.")
         else:

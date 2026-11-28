@@ -63,7 +63,24 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
+from market_agent.openai_usage import extract_response_usage, get_openai_model_pricing
+from market_agent.ops import trader_metrics
 
+
+
+def _response_cost_usd(model: str, response: Any) -> float:
+    try:
+        usage = extract_response_usage(response)
+        pricing = get_openai_model_pricing(model) or {}
+        input_tokens = float(usage.get("input_tokens", 0) or 0)
+        cached = min(input_tokens, float(usage.get("cached_input_tokens", 0) or 0))
+        return (
+            (input_tokens - cached) * float(pricing.get("input", 0.0) or 0.0)
+            + cached * float(pricing.get("cached_input", pricing.get("input", 0.0)) or 0.0)
+            + float(usage.get("output_tokens", 0) or 0) * float(pricing.get("output", 0.0) or 0.0)
+        ) / 1_000_000.0
+    except Exception:
+        return 0.0
 
 
 class ToolCallingMixin:
@@ -78,6 +95,8 @@ class ToolCallingMixin:
         retry_delay_seconds = max(0.0, float(getattr(self, "openai_retry_delay_seconds", 0.0) or 0.0))
         quiet_success_log = phase in {"passive_event_judge"}
         last_exc: Optional[Exception] = None
+        model_label = str(request_kwargs.get("model", "") or "unknown")
+        call_started = time.monotonic()
         for attempt in range(1, max_attempts + 1):
             if not quiet_success_log:
                 print_line(f"[openai_call_start] phase={phase} attempt={attempt}/{max_attempts}")
@@ -102,9 +121,16 @@ class ToolCallingMixin:
                         time.sleep(retry_in_seconds)
                     continue
                 print_line(f"[openai_call_failed] phase={phase} attempt={attempt}/{max_attempts} error={message}")
+                trader_metrics.record_llm_call(
+                    model_label, "error", agent=phase, duration_seconds=time.monotonic() - call_started
+                )
                 raise RuntimeError(f"OpenAI {phase} failed after {max_attempts} attempts: {message}") from exc
             if not quiet_success_log:
                 print_line(f"[openai_call_done] phase={phase} attempt={attempt}/{max_attempts}")
+            trader_metrics.record_llm_call(
+                model_label, "success", _response_cost_usd(model_label, response),
+                agent=phase, duration_seconds=time.monotonic() - call_started,
+            )
             return response
         if last_exc is not None:
             raise RuntimeError(f"OpenAI {phase} failed after {max_attempts} attempts") from last_exc

@@ -1,4 +1,5 @@
 from concurrent.futures import Future, ThreadPoolExecutor
+from market_agent.ops import trader_metrics
 import inspect
 import json
 from threading import Event
@@ -2089,6 +2090,8 @@ class ExecutionLoopMixin:
                             else:
                                 passive_prefetch_started_this_loop = True
                 new_events = self.events.poll()
+                for _event in new_events or []:
+                    trader_metrics.record_event_received(_event)
                 if new_events:
                     latest_event = new_events[-1]
                     print(f"[new_events] count={len(new_events)} latest={_status_event_brief(latest_event)}")
@@ -2304,10 +2307,12 @@ class ExecutionLoopMixin:
                         prefetched_passive_event_judge=prefetched_passive_event_judge,
                     )
                     time.sleep(max(0.0, self.fast_replan_delay_seconds))
+                trader_metrics.record_loop_tick()
                 self._wait_for_loop_wake(self.loop_sleep_seconds)
             except KeyboardInterrupt:
                 raise
             except Exception as exc:
+                trader_metrics.record_error("main_loop")
                 sleep_seconds = self._runtime_error_sleep_seconds(exc)
                 self._record_runtime_error(
                     "main_loop",
