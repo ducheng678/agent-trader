@@ -19,6 +19,8 @@ EnvironmentFile=/etc/agent-trader/agent-trader.env
 # API token, admin secret and Postgres DSN (with its password): owner-only file.
 EnvironmentFile=/etc/agent-trader/backend.secrets.env
 Environment=PYTHONUNBUFFERED=1
+# JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
+Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib
 UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
 

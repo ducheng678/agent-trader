@@ -56,6 +56,9 @@ x-app-env: &app-env
   # Listen on all interfaces inside the container; the ports below are
   # published on the host's loopback only.
   STATUS_BIND_HOST: 0.0.0.0
+  # One JSON object per line (market_agent/ops/structured_logging.py) for
+  # every process, so logs can be shipped and queried by trace_id.
+  LOG_FORMAT: json
 
 services:
   watchers:

@@ -122,47 +122,91 @@ def _as_mapping(value: Any) -> Mapping[str, Any]:
 
 # --------------------------------------------------------------------------- redaction
 
+# A field name is a credential when one of its segments says so outright...
 _SENSITIVE_SEGMENTS = {
-    "key",
-    "apikey",
-    "privatekey",
     "secret",
-    "token",
     "password",
     "passwd",
+    "passphrase",
     "cookie",
     "authorization",
+    "credential",
+    "credentials",
+    "apikey",
+    "privatekey",
+    "secretkey",
+    "accesskey",
+    "signingkey",
 }
+# ...or when ``key`` follows one of these (``api_key``, ``HL_PRIVATE_KEY``, ``x-api-key``).
+# A bare ``key`` segment is NOT sensitive: ``event_key`` and ``candidate_key`` are join keys.
+_KEY_QUALIFIERS = {"api", "private", "secret", "access", "signing", "encryption", "auth", "client", "wallet"}
+# ``*_token`` (``access_token``, ``auth_token``) and ``token`` itself; ``input_tokens`` stays visible.
+_TOKEN_SEGMENTS = {"token", "accesstoken", "refreshtoken", "authtoken", "apitoken", "bearertoken"}
 _SEGMENT_SPLIT = re.compile(r"[_\-\s.:]+|(?<=[a-z0-9])(?=[A-Z])")
 _PRIVATE_KEY_RE = re.compile(r"(?<![0-9A-Za-z])0x[0-9a-fA-F]{64}(?![0-9A-Za-z])")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
+_CREDENTIAL_NAME = (
+    r"(?:[a-z0-9]+[_\-.])*"
+    r"(?:(?:api|private|secret|access|signing|encryption|auth|client|wallet)[_\-]?key"
+    r"|secret|token|password|passwd|passphrase|cookie|authorization|credentials?)"
+    r"(?![a-z0-9_])"
+)
+# ``api_key=...`` / ``password: ...`` in free text.
 _ASSIGNMENT_RE = re.compile(
-    r"(?i)\b((?:[a-z0-9]+[_\-])*(?:api[_\-]?key|private[_\-]?key|key|secret|token|password|passwd|cookie|authorization))"
+    r"(?i)\b(" + _CREDENTIAL_NAME + r")"
     r"(\s*[=:]\s*)"
     r"(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
 )
+# ``"api_key": "sk-..."`` in JSON (or a Python dict repr) embedded in a message.
+_QUOTED_ASSIGNMENT_RE = re.compile(
+    r"(?i)([\"'])(" + _CREDENTIAL_NAME + r")\1(\s*:\s*)"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s,}\]]+)"
+)
+# ``scheme://user:password@host``: keep the user, mask the password.
+_URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@]*):([^/\s@]+)@")
 
 
 def is_sensitive_key(key: Any) -> bool:
     """True when a field name names a credential (``api_key``, ``HL_SECRET_KEY``, ``set-cookie``...).
 
-    Matches whole name segments, so ``input_tokens`` or ``keyword`` stay visible.
+    Matches whole name segments, so ``input_tokens``, ``keyword``, ``event_key``
+    or ``trade_symbol_key`` stay visible.
     """
     text = str(key or "")
     if not text:
         return False
     segments = [part.lower() for part in _SEGMENT_SPLIT.split(text) if part]
+    if not segments:
+        return False
     if any(part in _SENSITIVE_SEGMENTS for part in segments):
         return True
-    return "".join(segments) in _SENSITIVE_SEGMENTS
+    if any(part == "key" and index > 0 and segments[index - 1] in _KEY_QUALIFIERS
+           for index, part in enumerate(segments)):
+        return True
+    if segments[-1] in _TOKEN_SEGMENTS:
+        return True
+    joined = "".join(segments)
+    return joined in _SENSITIVE_SEGMENTS or joined in _TOKEN_SEGMENTS
+
+
+def _mask_quoted(match: re.Match[str]) -> str:
+    value = match.group(4)
+    if value[:1] in ("\"", "'"):
+        masked = value[0] + REDACTED + value[0]
+    else:
+        masked = REDACTED
+    return f"{match.group(1)}{match.group(2)}{match.group(1)}{match.group(3)}{masked}"
 
 
 def redact_text(text: str) -> str:
-    """Mask private keys, bearer tokens and ``secret=...`` style assignments in free text."""
+    """Mask private keys, bearer tokens, URL passwords and ``secret=...`` / ``"secret": ...`` in free text."""
     if not text:
         return text
     masked = _PRIVATE_KEY_RE.sub(REDACTED, text)
     masked = _BEARER_RE.sub("Bearer " + REDACTED, masked)
+    masked = _URL_CREDENTIALS_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}:{REDACTED}@", masked)
+    masked = _QUOTED_ASSIGNMENT_RE.sub(_mask_quoted, masked)
     masked = _ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", masked)
     return masked
 
@@ -438,6 +482,13 @@ class StdoutJsonBridge:
         return len(text)
 
     def flush(self) -> None:
+        # ``print(..., end="")`` followed by a flush must still reach the log:
+        # emit this thread's partial line as its own record.
+        buffer = getattr(self._local, "buffer", "")
+        if buffer:
+            self._local.buffer = ""
+            if buffer.strip():
+                emit_console_line(buffer, logger_name=self._logger_name)
         try:
             self._market_agent_original.flush()
         except Exception:
@@ -462,4 +513,5 @@ def install_stdout_bridge(logger_name: str = "market_agent.stdout") -> StdoutJso
 def uninstall_stdout_bridge() -> None:
     current = sys.stdout
     if isinstance(current, StdoutJsonBridge):
+        current.flush()
         sys.stdout = current._market_agent_original

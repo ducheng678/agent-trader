@@ -108,13 +108,17 @@ def test_values_are_parsed_from_strings():
     assert config.model.active_model == "gpt-5.4-mini"
 
 
-def test_blank_values_take_the_default():
-    config = validate_live_runtime_config(
-        base_env(HYPERLIQUID_SLIPPAGE="  ", RISK_MAX_LEVERAGE="", MAIN_LOOP_SLEEP_SECONDS=" "),
-        check_filesystem=False,
-    )
-    assert config.exchange.slippage == pytest.approx(0.01)
-    assert config.risk_guard.max_leverage == 5
+def test_blank_numeric_values_are_rejected():
+    # Set-but-blank numbers used to take the default here, but the trading code
+    # calls float(os.getenv(...)) and crashes on "" (review finding 3).
+    with pytest.raises(RuntimeConfigError) as excinfo:
+        validate_live_runtime_config(
+            base_env(HYPERLIQUID_SLIPPAGE="  ", RISK_MAX_LEVERAGE="", MAIN_LOOP_SLEEP_SECONDS=" "),
+            check_filesystem=False,
+        )
+    message = str(excinfo.value)
+    for name in ("HYPERLIQUID_SLIPPAGE", "RISK_MAX_LEVERAGE", "MAIN_LOOP_SLEEP_SECONDS"):
+        assert f"{name}: is set but blank" in message
 
 
 def test_config_is_frozen():

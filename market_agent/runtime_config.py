@@ -14,8 +14,12 @@ Call it before the trader takes its instance lock or builds the agent::
 
 Rules worth knowing:
 
-* An unset or blank variable takes the same default the trading code uses, and
-  the same legacy fallbacks (``MAX_PLANNED_LOSS_FRACTION`` and so on).
+* An unset variable takes the same default the trading code uses, and the same
+  legacy fallbacks (``MAX_PLANNED_LOSS_FRACTION`` and so on). A numeric
+  variable that is *set but blank* is an error: ``os.getenv`` returns ``""``
+  for it and the trading code's ``float("")``/``int("")`` would crash.
+* Integer settings must be written as integers (``5``, not ``5.0``), because
+  the trading code parses them with ``int()``.
 * Values the code would silently clamp (a negative fraction, a TP2 below TP1)
   are rejected here instead.
 * ``ENABLE_LIVE_TRADING`` and the other ``ENABLE_*`` switches that the code
@@ -117,6 +121,23 @@ def _parse_symbols(value: Any) -> Any:
     return tuple(item.strip().upper() for item in str(value).split(",") if item.strip())
 
 
+_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+def _parse_strict_int(value: Any) -> Any:
+    """Integers exactly as ``int(text.strip())`` in the trading code accepts them."""
+
+    if isinstance(value, bool):
+        raise ValueError("must be a whole number")
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not _INT_RE.fullmatch(text):
+        raise ValueError("must be a whole number such as 5 (the trading code parses it with int(), so 5.0 crashes)")
+    return int(text)
+
+
+StrictInt = Annotated[int, BeforeValidator(_parse_strict_int)]
 Flag = Annotated[bool, BeforeValidator(_parse_flag)]
 Switch = Annotated[bool, BeforeValidator(_parse_exact_switch)]
 Symbols = Annotated[Tuple[str, ...], BeforeValidator(_parse_symbols)]
@@ -179,13 +200,13 @@ class LossLimitConfig(_Section):
 class RiskGuardConfig(_Section):
     """Mirrors ``market_agent.execution.risk_guard.RiskLimits`` (0 disables a cap)."""
 
-    max_leverage: int = _num("RISK_MAX_LEVERAGE", 5, ge=0, le=50)
+    max_leverage: StrictInt = _num("RISK_MAX_LEVERAGE", 5, ge=0, le=50)
     max_position_notional_to_equity: float = _num("RISK_MAX_POSITION_NOTIONAL_TO_EQUITY", 3.0, ge=0.0, le=50.0)
     max_order_notional_usd: float = _num("RISK_MAX_ORDER_NOTIONAL_USD", 0.0, ge=0.0)
     max_position_notional_usd: float = _num("RISK_MAX_POSITION_NOTIONAL_USD", 0.0, ge=0.0)
     daily_loss_limit_ratio: float = _num("RISK_DAILY_LOSS_LIMIT_RATIO", 0.03, ge=0.0, le=1.0)
     max_drawdown_ratio: float = _num("RISK_MAX_DRAWDOWN_RATIO", 0.10, ge=0.0, le=1.0)
-    max_risk_orders_per_minute: int = _num("RISK_MAX_RISK_ORDERS_PER_MINUTE", 6, ge=0, le=600)
+    max_risk_orders_per_minute: StrictInt = _num("RISK_MAX_RISK_ORDERS_PER_MINUTE", 6, ge=0, le=600)
     symbol_allowlist: Symbols = _field("RISK_SYMBOL_ALLOWLIST", ())
     halt_path: str = _field("TRADING_HALT_PATH", "runtime/trading_halt.json", min_length=1)
     state_path: str = _field("RISK_GUARD_STATE_PATH", "runtime/risk_guard_state.json", min_length=1)
@@ -205,8 +226,8 @@ class RiskManagementConfig(_Section):
     post_tp1_stop_r_multiple: float = _num("RISK_POST_TP1_STOP_R_MULTIPLE", -0.40, ge=-1.0, le=50.0)
     post_tp2_locked_r_multiple: float = _num("RISK_POST_TP2_LOCKED_R_MULTIPLE", 1.0, ge=-1.0, le=50.0)
     trailing_timeframe: str = _field("RISK_TRAILING_TIMEFRAME", "15m")
-    trailing_atr_period: int = _num("RISK_TRAILING_ATR_PERIOD", 14, ge=1, le=500)
-    trailing_atr_lookback_bars: int = _num("RISK_TRAILING_ATR_LOOKBACK_BARS", 200, ge=1, le=5000)
+    trailing_atr_period: StrictInt = _num("RISK_TRAILING_ATR_PERIOD", 14, ge=1, le=500)
+    trailing_atr_lookback_bars: StrictInt = _num("RISK_TRAILING_ATR_LOOKBACK_BARS", 200, ge=1, le=5000)
     trailing_soft_atr_multiple: float = _num("RISK_TRAILING_SOFT_ATR_MULTIPLE", 2.5, ge=0.1, le=50.0)
     trailing_hard_atr_multiple: float = _num("RISK_TRAILING_HARD_ATR_MULTIPLE", 3.5, ge=0.1, le=50.0)
     soft_stop_enabled: Flag = _field("RISK_SOFT_STOP_ENABLED", True)
@@ -279,7 +300,7 @@ class ModelConfig(_Section):
     passive_model: str = _field("OPENAI_PASSIVE_MODEL", "gpt-5.4")
     active_request_timeout_seconds: float = _num("OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", 180.0, ge=1.0, le=900.0)
     passive_request_timeout_seconds: float = _num("OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", 60.0, ge=1.0, le=900.0)
-    max_attempts: int = _num("OPENAI_MAX_ATTEMPTS", 3, ge=1, le=10)
+    max_attempts: StrictInt = _num("OPENAI_MAX_ATTEMPTS", 3, ge=1, le=10)
     retry_delay_seconds: float = _num("OPENAI_RETRY_DELAY_SECONDS", 2.0, ge=0.0, le=120.0)
 
 
@@ -293,7 +314,7 @@ class LoopConfig(_Section):
     )
     playbook_poll_seconds: float = _num("PLAYBOOK_POLL_SECONDS", 5.0, gt=0.0, le=3600.0)
     risk_poll_seconds: float = _num("RISK_POLL_SECONDS", 2.0, gt=0.0, le=60.0)
-    price_history_seconds: int = _num("PRICE_HISTORY_SECONDS", 1800, ge=60, le=7 * 86400)
+    price_history_seconds: StrictInt = _num("PRICE_HISTORY_SECONDS", 1800, ge=60, le=7 * 86400)
     position_size_change_tol: float = _num("POSITION_SIZE_CHANGE_TOL", 1e-8, ge=0.0, le=1.0)
     active_query_interval_seconds: float = _num("ACTIVE_QUERY_INTERVAL_SECONDS", 180.0, ge=1.0, le=86400.0)
     # None means "twice the active interval", as in the trading code.
@@ -308,7 +329,7 @@ class LoopConfig(_Section):
     enable_passive_event_query: Switch = _field("ENABLE_PASSIVE_EVENT_QUERY", False)
     requery_on_playbook_end: Switch = _field("REQUERY_ON_PLAYBOOK_END", True)
     recent_event_window_hours: float = _num("RECENT_EVENT_WINDOW_HOURS", 72.0, ge=0.0, le=24.0 * 365)
-    recent_event_max_items: int = _num("RECENT_EVENT_MAX_ITEMS", 20, ge=0, le=10000)
+    recent_event_max_items: StrictInt = _num("RECENT_EVENT_MAX_ITEMS", 20, ge=0, le=10000)
     passive_max_published_age_on_seen_hours: float = _num("PASSIVE_MAX_PUBLISHED_AGE_ON_SEEN_HOURS", 0.05, ge=0.0)
     user_fills_websocket_enabled: Switch = _field("ENABLE_HYPERLIQUID_USER_FILLS_WEBSOCKET", True)
     user_fills_reconcile_grace_seconds: float = _num("HYPERLIQUID_USER_FILLS_RECONCILE_GRACE_SECONDS", 3.0, ge=0.1, le=600.0)
@@ -404,6 +425,27 @@ def _lookup(source: Mapping[str, str], name: str) -> Tuple[Optional[str], str]:
     return None, name
 
 
+def _blank_numeric(source: Mapping[str, str], name: str) -> Optional[str]:
+    """The variable that ``os.getenv`` would return blank for, if any.
+
+    The trading code reads numbers as ``float(os.getenv(NAME, os.getenv(LEGACY, default)))``:
+    the first candidate that is *set* wins, even when it is blank.
+    """
+
+    for candidate in (name,) + FALLBACKS.get(name, ()):
+        raw = source.get(candidate)
+        if raw is None:
+            continue
+        return candidate if not str(raw).strip() else None
+    return None
+
+
+def _is_numeric_field(annotation: Any) -> bool:
+    if annotation in (int, float):
+        return True
+    return annotation == Optional[float]
+
+
 def _collect(
     model: Type[_Section],
     source: Mapping[str, str],
@@ -412,10 +454,18 @@ def _collect(
 ) -> Optional[_Section]:
     raw: Dict[str, Any] = {}
     origin: Dict[str, str] = {}
+    blank_found = False
     for field_name, info in model.model_fields.items():
         alias = info.alias
         if not alias:
             continue
+        if _is_numeric_field(info.annotation):
+            blank = _blank_numeric(source, alias)
+            if blank is not None:
+                label = alias if blank == alias else f"{alias} (from {blank})"
+                problems.append(f"{label}: is set but blank; unset it or give a number (the trading code crashes on '')")
+                blank_found = True
+                continue
         value, came_from = _lookup(source, alias)
         if value is None:
             continue
@@ -423,7 +473,8 @@ def _collect(
         origin[alias] = came_from
     raw.update(extra or {})
     try:
-        return model.model_validate(raw)
+        validated = model.model_validate(raw)
+        return None if blank_found else validated
     except ValidationError as exc:
         for error in exc.errors():
             alias = str(error["loc"][0]) if error.get("loc") else model.__name__
@@ -468,7 +519,7 @@ def _check_exchange(source: Mapping[str, str], live: bool, problems: List[str]) 
     _check_address("HL_USER_FILLS_ADDRESS", _lookup(source, "HL_USER_FILLS_ADDRESS")[0] or "", problems, required=False)
 
 
-def _check_key_file(path_text: str, problems: List[str]) -> None:
+def _check_key_file(path_text: str, problems: List[str], env: Optional[Mapping[str, str]] = None) -> None:
     """The checks ``key_custody.load_signing_key`` makes, without reading the file."""
 
     path = Path(path_text).expanduser()
@@ -483,17 +534,23 @@ def _check_key_file(path_text: str, problems: List[str]) -> None:
     if not stat.S_ISREG(info.st_mode):
         problems.append(f"HL_SECRET_KEY_FILE: {path} is not a regular file")
         return
-    if info.st_mode & 0o077:
-        problems.append(f"HL_SECRET_KEY_FILE: {path} is readable by group or others; run chmod 600 on it")
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
-        problems.append(f"HL_SECRET_KEY_FILE: {path} is not owned by the user running the trader (uid {os.getuid()})")
+    from market_agent.execution.key_custody import key_file_permission_problems
+
+    for problem in key_file_permission_problems(path, info, env):
+        problems.append(f"HL_SECRET_KEY_FILE: {problem}")
     if info.st_size == 0:
         problems.append(f"HL_SECRET_KEY_FILE: {path} is empty")
     if not os.access(path, os.R_OK):
         problems.append(f"HL_SECRET_KEY_FILE: {path} is not readable by the trader")
 
 
-def _check_signing_key(cfg: SigningKeyConfig, live: bool, check_filesystem: bool, problems: List[str]) -> None:
+def _check_signing_key(
+    cfg: SigningKeyConfig,
+    live: bool,
+    check_filesystem: bool,
+    problems: List[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> None:
     if cfg.key_file and cfg.env_key_present:
         problems.append("HL_SECRET_KEY / HL_SECRET_KEY_FILE: set only one; remove HL_SECRET_KEY from the environment")
     if not live:
@@ -503,7 +560,7 @@ def _check_signing_key(cfg: SigningKeyConfig, live: bool, check_filesystem: bool
     elif not cfg.key_file and cfg.require_key_file:
         problems.append("HL_SECRET_KEY_FILE: HL_REQUIRE_KEY_FILE=true forbids HL_SECRET_KEY; point HL_SECRET_KEY_FILE at a key file")
     if cfg.key_file and check_filesystem:
-        _check_key_file(cfg.key_file, problems)
+        _check_key_file(cfg.key_file, problems, env)
 
 
 def _label(source: Mapping[str, str], name: str) -> str:
@@ -695,7 +752,7 @@ def validate_live_runtime_config(
 
     _check_exchange(source, live, problems)
     if isinstance(key, SigningKeyConfig):
-        _check_signing_key(key, live, check_filesystem, problems)
+        _check_signing_key(key, live, check_filesystem, problems, source)
     if isinstance(loss, LossLimitConfig):
         _check_loss_limits(loss, guard if isinstance(guard, RiskGuardConfig) else None, live, source, problems)
     if isinstance(guard, RiskGuardConfig):

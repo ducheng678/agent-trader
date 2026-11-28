@@ -63,22 +63,25 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
-from market_agent.openai_usage import extract_response_usage, get_openai_model_pricing
 from market_agent.ops import trader_metrics
 
 
 
 def _response_cost_usd(model: str, response: Any) -> float:
+    """Estimated USD cost of one response, including web-search tool calls.
+
+    Uses the same estimator as the per-decision cost reports so the daily
+    budget metric and alert agree with them.
+    """
     try:
-        usage = extract_response_usage(response)
-        pricing = get_openai_model_pricing(model) or {}
-        input_tokens = float(usage.get("input_tokens", 0) or 0)
-        cached = min(input_tokens, float(usage.get("cached_input_tokens", 0) or 0))
-        return (
-            (input_tokens - cached) * float(pricing.get("input", 0.0) or 0.0)
-            + cached * float(pricing.get("cached_input", pricing.get("input", 0.0)) or 0.0)
-            + float(usage.get("output_tokens", 0) or 0) * float(pricing.get("output", 0.0) or 0.0)
-        ) / 1_000_000.0
+        estimate = estimate_openai_usage_cost(
+            model=model,
+            usage=extract_response_usage(response),
+            web_search_tool_calls=count_web_search_tool_calls(response),
+        )
+        if not estimate.get("known"):
+            return 0.0
+        return float(estimate.get("estimated_total_cost_usd", 0.0) or 0.0)
     except Exception:
         return 0.0
 

@@ -24,8 +24,9 @@ include = ["market_agent*", "funding_fee_avoidance*", "cross_asset*", "evaluatio
 # ---------------------------------------------------------------------------
 # Lockfile. Regenerate after editing requirements.txt (Python 3.11, Linux):
 #   pip install pip-tools
-#   pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header \
-#     --output-file requirements.lock requirements.txt
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras \
+#     --output-file=requirements.lock requirements.txt
+# (keep the header pip-compile writes; see CONTRIBUTING.md)
 # ---------------------------------------------------------------------------
 [tool.pip-tools]
 generate-hashes = true

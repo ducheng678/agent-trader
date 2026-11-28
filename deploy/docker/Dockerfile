@@ -32,8 +32,10 @@ RUN groupadd --system --gid "${APP_GID}" agent \
 WORKDIR /app
 
 # Dependencies first so code changes do not invalidate the pip layer.
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+# Install the fully resolved, hash-locked set: any package whose hash does not
+# match requirements.lock (or any unpinned transitive dependency) fails the build.
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
 
 # Code is owned by root and read-only to the runtime user.
 COPY . /app

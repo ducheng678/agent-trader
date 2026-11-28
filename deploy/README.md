@@ -26,8 +26,33 @@ by every watcher, and watchers parse untrusted web content. Both options force
 `HL_REQUIRE_KEY_FILE=true` and point `HL_SECRET_KEY_FILE` at a mounted file.
 The trader refuses a key file that is not a regular file, is readable by group
 or others, or is not owned by the user the trader runs as
-(`market_agent/execution/key_custody.py`). Use a Hyperliquid API wallet, not the
-account's own key.
+(`market_agent/execution/key_custody.py`). The one documented exception is a
+key file inside systemd's `$CREDENTIALS_DIRECTORY` (see Option 2). Use a
+Hyperliquid API wallet, not the account's own key.
+
+**Dependencies are installed from the hash-locked `requirements.lock`** with
+`pip install --require-hashes -r requirements.lock`, in the image and on the
+host. After changing `requirements.txt` (including a Dependabot pip pull
+request, which fails the lock-sync check until this is done) regenerate it with
+Python 3.11:
+
+```bash
+pip-compile --generate-hashes --allow-unsafe --strip-extras \
+  --output-file=requirements.lock requirements.txt
+python scripts/security/check_lock_sync.py
+```
+
+**Prompt manifests are verified at start-up.** The backend loads
+`prompts/*.json` only if they are tracked by git or, where there is no `.git`
+or no git binary (the Docker image), only if every manifest matches
+`prompts/MANIFEST.sha256` (same file set, same SHA-256). It refuses to start
+otherwise. Regenerate the digest with `python scripts/prompts/manifest_digest.py`
+after editing a manifest; CI runs it with `--check`.
+
+**Logs are JSON lines.** Compose and the systemd units set `LOG_FORMAT=json`
+for the trader, watchers and backend (`market_agent/ops/structured_logging.py`):
+one object per line with `ts`, `level`, `service`, `trace_id` and `message`,
+secrets redacted.
 
 **Orders are dry runs unless `ENABLE_LIVE_TRADING=true`.** Compose pins it to
 `false` unless the shell that runs compose sets it; a value in `.env` is not
@@ -101,7 +126,7 @@ Layout assumed by the units (edit them if yours differs):
 
 ```
 /opt/agent-trader/                 checkout, owned by root, read-only to the service
-/opt/agent-trader/.venv/           python -m venv .venv && .venv/bin/pip install -r requirements.txt
+/opt/agent-trader/.venv/           python -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock
 /opt/agent-trader/{runtime,logs,data}/   owned by agent-trader, mode 0750 (the only writable paths)
 /etc/agent-trader/agent-trader.env        non-secret settings, root:agent-trader 0640
 /etc/agent-trader/backend.secrets.env     MARKET_AGENT_API_TOKEN, MARKET_AGENT_ADMIN_CAPABILITY_SECRET,
@@ -123,12 +148,16 @@ journalctl -u agent-trader-trader -f
   (`$CREDENTIALS_DIRECTORY`, `%d` in the unit) that only this service can read,
   and `HL_SECRET_KEY_FILE` points there. Do not set `HL_SECRET_KEY` or
   `HL_SECRET_KEY_FILE` in `agent-trader.env`; `EnvironmentFile=` would override
-  the unit's value. The watchers and backend units unset both. The key-custody
-  check requires the file the trader opens to be a regular file owned by the
-  `agent-trader` user with no group or other permission bits; check this once on
-  your systemd version (for example with `systemd-run -p User=agent-trader
-  -p LoadCredential=...`) before relying on it, because the trader refuses to
-  sign otherwise.
+  the unit's value. The watchers and backend units unset both.
+  **Credentials-directory mode:** depending on the systemd version, the
+  credential copy may be owned by root with a read ACL for the service user
+  (mode `0440`). When `HL_SECRET_KEY_FILE` resolves to a file inside
+  `$CREDENTIALS_DIRECTORY`, the key-custody check (and the start-up config
+  check) therefore accepts any owner as long as the file has no write bit for
+  anyone and no permission bits for others. A key file anywhere else must still
+  be owned by the trader's user with mode `0600`. Check once on your systemd
+  version (for example with `systemd-run -p User=agent-trader
+  -p LoadCredential=...`) that the trader starts.
 * Do not keep a `.env` in `/opt/agent-trader`: the processes still call
   `load_dotenv()` and would read it.
 * Hardening: `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths`

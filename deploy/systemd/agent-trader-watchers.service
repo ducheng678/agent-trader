@@ -16,6 +16,8 @@ Group=agent-trader
 WorkingDirectory=/opt/agent-trader
 EnvironmentFile=/etc/agent-trader/agent-trader.env
 Environment=PYTHONUNBUFFERED=1
+# JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
+Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib
 # Make sure no signing key reaches a process that parses untrusted web content.
 UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY

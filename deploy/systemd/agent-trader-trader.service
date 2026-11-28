@@ -25,6 +25,8 @@ WorkingDirectory=/opt/agent-trader
 # HL_SECRET_KEY_FILE in this file: EnvironmentFile= overrides Environment=.
 EnvironmentFile=/etc/agent-trader/agent-trader.env
 Environment=PYTHONUNBUFFERED=1
+# JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
+Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib
 Environment=HL_REQUIRE_KEY_FILE=true
 # The signing key: copied by systemd into a private, non-swappable credentials

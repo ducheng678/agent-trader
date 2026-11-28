@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 from threading import RLock
@@ -157,25 +158,85 @@ class ReleaseHook(Protocol):
     def __call__(self, activation: PromptActivation, pin: PromptPin) -> object: ...
 
 
+MANIFEST_DIGEST_FILENAME = "MANIFEST.sha256"
+_DIGEST_LINE = re.compile(r"^([0-9a-f]{64})  (\S(?:.*\S)?)$")
+
+
+def _git_available(repository: Path) -> bool:
+    return shutil.which("git") is not None and (repository / ".git").exists()
+
+
+def render_manifest_digest(*, prompts_root: Path, git_root: Path) -> str:
+    """Return the canonical ``MANIFEST.sha256`` text for every prompt manifest."""
+
+    root = prompts_root.resolve(strict=True)
+    repository = git_root.resolve(strict=True)
+    lines = []
+    for path in sorted(root.rglob("*.json")):
+        relative = path.resolve(strict=True).relative_to(repository).as_posix()
+        lines.append(f"{sha256(path.read_bytes()).hexdigest()}  {relative}")
+    return "".join(line + "\n" for line in lines)
+
+
+def _read_manifest_digest(root: Path) -> dict[str, str]:
+    digest_path = root / MANIFEST_DIGEST_FILENAME
+    if digest_path.is_symlink() or not digest_path.is_file():
+        raise PromptConfigurationError(
+            "git is unavailable and the committed prompt manifest digest file is missing; "
+            "refusing to load unverified prompt manifests")
+    entries: dict[str, str] = {}
+    for line in digest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = _DIGEST_LINE.fullmatch(line)
+        if match is None or match.group(2) in entries:
+            raise PromptConfigurationError("prompt manifest digest file is malformed")
+        entries[match.group(2)] = match.group(1)
+    if not entries:
+        raise PromptConfigurationError("prompt manifest digest file lists no manifests")
+    return entries
+
+
 def load_git_tracked_releases(*, prompts_root: Path, git_root: Path) -> tuple[PromptReleaseManifest, ...]:
+    """Load prompt manifests whose integrity is proven by git or the committed digest.
+
+    In a checkout, every manifest must be tracked by git. In an exported tree
+    without ``.git`` or without a git binary (for example the Docker image),
+    every manifest must instead match ``prompts/MANIFEST.sha256`` exactly: same
+    file set and the same SHA-256 content digests. CI checks that this file
+    matches ``git ls-files`` and the tracked content. If neither check can pass
+    the loader refuses to start.
+    """
+
     root = prompts_root.resolve(strict=True)
     repository = git_root.resolve(strict=True)
     if root != repository and repository not in root.parents:
         raise PromptConfigurationError("prompts root must be inside the git root")
+    use_git = _git_available(repository)
+    expected_digests = None if use_git else _read_manifest_digest(root)
+    seen: set[str] = set()
     manifests: list[PromptReleaseManifest] = []
     for path in sorted(root.rglob("*.json")):
         if path.is_symlink() or not path.is_file():
             raise PromptConfigurationError("prompt manifest must be a regular tracked file")
         relative = path.resolve(strict=True).relative_to(repository).as_posix()
-        completed = subprocess.run(
-            ("git", "-C", str(repository), "ls-files", "--error-unmatch", "--", relative),
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        if completed.returncode != 0:
-            raise PromptConfigurationError(f"prompt manifest is not git tracked: {relative}")
+        if expected_digests is None:
+            completed = subprocess.run(
+                ("git", "-C", str(repository), "ls-files", "--error-unmatch", "--", relative),
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            if completed.returncode != 0:
+                raise PromptConfigurationError(f"prompt manifest is not git tracked: {relative}")
+        else:
+            expected = expected_digests.get(relative)
+            if expected is None:
+                raise PromptConfigurationError(f"prompt manifest is not listed in the committed digest: {relative}")
+            if sha256(path.read_bytes()).hexdigest() != expected:
+                raise PromptConfigurationError(f"prompt manifest does not match the committed digest: {relative}")
+            seen.add(relative)
         try:
             decoded = json.loads(path.read_text(encoding="utf-8"))
             release = decoded.get("release") if isinstance(decoded, dict) else None
@@ -193,6 +254,8 @@ def load_git_tracked_releases(*, prompts_root: Path, git_root: Path) -> tuple[Pr
             manifests.append(PromptReleaseManifest.model_validate(decoded))
         except Exception as error:
             raise PromptConfigurationError(f"invalid prompt manifest: {relative}") from error
+    if expected_digests is not None and seen != set(expected_digests):
+        raise PromptConfigurationError("prompt manifests listed in the committed digest are missing")
     if not manifests:
         raise PromptConfigurationError("no git-tracked prompt manifests were found")
     identifiers = tuple(item.release.release_id for item in manifests)
