@@ -20,6 +20,7 @@ from market_agent.constants import (
     SEARCH_MODES,
 )
 from market_agent.events import _iter_jsonl_lines_reverse, parse_utc_iso, strip_item_id_for_llm
+from market_agent.retrieval_rag import strip_links_for_llm_text
 from market_agent.logging_utils import print_line
 from market_agent.models import (
     Condition,
@@ -63,6 +64,7 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
+from market_agent.security import memory_warden
 
 
 
@@ -118,10 +120,10 @@ class MemoryStateMixin:
         return normalized
     @staticmethod
     def _sanitize_passive_recent_event_for_llm(event: Dict[str, Any]) -> Dict[str, Any]:
+        # ``source`` and ``event_timestamp`` are kept: the judge prompt frames
+        # events as data with their provenance and time (SEC-02).
         cleaned = strip_item_id_for_llm(dict(event))
         if isinstance(cleaned, dict):
-            for key in ("source", "event_timestamp"):
-                cleaned.pop(key, None)
             return cleaned
         return {}
     def _load_passive_recent_events_from_helper_materiality(
@@ -242,11 +244,23 @@ class MemoryStateMixin:
             return {}, {}
         if not isinstance(payload, dict):
             return {}, {}
+        # Only a structured record that is unexpired and passes the Memory
+        # Warden again is rehydrated. Legacy free-text snapshots are ignored.
+        record = payload.get("market_mainline_record")
+        if not isinstance(record, dict):
+            return {}, {}
+        verdict = memory_warden.screen_web_search_memory(record)
+        if not verdict.proceeds:
+            return {}, {}
         context = self._normalize_market_mainline_context(
-            payload.get("market_mainline_context") or {},
+            {
+                "current_move_logic_mainline": record.get("summary", ""),
+                "diagnostic_instruments": list(payload.get("diagnostic_instruments") or []),
+            },
             diagnostic_universe=getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE),
         )
         debug = dict(payload.get("market_mainline_call_debug") or {})
+        debug["market_mainline_record"] = dict(record)
         return context, debug
     def _hydrate_helper_context_from_disk(self) -> None:
         context, debug = self._load_latest_helper_market_mainline_context_from_disk()
@@ -254,16 +268,60 @@ class MemoryStateMixin:
             self.latest_helper_market_mainline_context = context
             self.latest_helper_market_mainline_debug = debug
         self.latest_helper_materially_new_first_events = self._load_helper_materially_new_first_events()
+    # Free-text fields of the helper debug that are never written to disk:
+    # only the screened, structured record persists across restarts.
+    _MAINLINE_DEBUG_UNPERSISTED_KEYS = ("raw_output_text", "parsed_output", "web_search_calls", "market_mainline_context")
+
+    def _build_market_mainline_memory_record(
+        self,
+        *,
+        raw_mainline: str,
+        trade_symbol: str,
+        response: Any = None,
+        web_search_calls: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[Dict[str, Any], Any]:
+        """Structured web-search memory {summary, citations, created_at, expires_at,
+        symbol} and the Memory Warden verdict on it. Citations (source domain +
+        url) come from the mainline text, the web search sources and the
+        response's url citations, so stripping links from the summary no longer
+        removes provenance."""
+        sources: List[Any] = []
+        for call in list(web_search_calls or []):
+            raw = call.get("raw") if isinstance(call, dict) else None
+            action = (raw or {}).get("action") if isinstance(raw, dict) else None
+            if isinstance(action, dict):
+                sources.extend(list(action.get("sources") or []))
+        for item in list(_response_attr(response, "output", []) or []) if response is not None else []:
+            for content in list(_response_attr(item, "content", []) or []):
+                for annotation in list(_response_attr(content, "annotations", []) or []):
+                    if str(_response_attr(annotation, "type", "") or "") == "url_citation":
+                        sources.append(annotation)
+        citations = memory_warden.extract_citations(raw_mainline, sources)
+        record = memory_warden.build_web_search_memory_record(
+            summary=strip_links_for_llm_text(raw_mainline),
+            citations=citations,
+            symbol=trade_symbol,
+        )
+        return record, memory_warden.screen_web_search_memory(record)
+
     def _persist_helper_market_mainline_snapshot(self, context: Dict[str, Any], debug: Dict[str, Any]) -> None:
         path = getattr(self, "helper_market_mainline_latest_path", None)
         if not isinstance(path, Path):
             return
+        record = (debug or {}).get("market_mainline_record")
+        if not isinstance(record, dict) or not memory_warden.screen_web_search_memory(record).proceeds:
+            return  # nothing unscreened, uncited or expired is ever persisted
+        normalized = self._normalize_market_mainline_context(
+            context or {},
+            diagnostic_universe=getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE),
+        )
         payload = {
-            "market_mainline_context": self._normalize_market_mainline_context(
-                context or {},
-                diagnostic_universe=getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE),
-            ),
-            "market_mainline_call_debug": dict(debug or {}),
+            "market_mainline_record": dict(record),
+            "diagnostic_instruments": list(normalized.get("diagnostic_instruments") or []),
+            "market_mainline_call_debug": {
+                key: value for key, value in dict(debug or {}).items()
+                if key not in self._MAINLINE_DEBUG_UNPERSISTED_KEYS and key != "market_mainline_record"
+            },
         }
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -301,6 +359,12 @@ class MemoryStateMixin:
                 cached_context = dict(context)
                 cached_debug = dict(debug)
         if not cached_context:
+            return None, {}
+        cached_record = cached_debug.get("market_mainline_record")
+        if isinstance(cached_record, dict) and memory_warden.web_memory_expired(cached_record):
+            # Expired web-search memory is never reused in a prompt.
+            self.latest_helper_market_mainline_context = {}
+            self.latest_helper_market_mainline_debug = {}
             return None, {}
         active = canonicalize_execution_symbol(active_symbol)
         context = trade_symbol_context if isinstance(trade_symbol_context, dict) else {}

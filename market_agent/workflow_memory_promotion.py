@@ -15,6 +15,7 @@ from market_agent.workflow_long_term_memory import (
     WriteArguments, content_hash,
 )
 from market_agent.workflow_contracts import ContractModel, Digest, ShortText
+from market_agent.security.memory_warden import MemoryWarden, QuarantineStore
 
 
 class PromotionEvaluation(ContractModel):
@@ -46,7 +47,8 @@ class PromotionScheduler:
     def __init__(self, *, repository: MemoryRepository, authority: object,
                  tenant_id: str, max_candidates_per_run: int = 10,
                  evaluation_observer: Callable[[PromotionEvaluation], object],
-                 cursor_store: PromotionCursorStore | None = None) -> None:
+                 cursor_store: PromotionCursorStore | None = None,
+                 warden: MemoryWarden | None = None) -> None:
         if repository is None or authority is None or not tenant_id.strip():
             raise ValueError("promotion scheduler requires host-owned dependencies")
         if type(max_candidates_per_run) is not int or not 1 <= max_candidates_per_run <= 100:
@@ -59,6 +61,10 @@ class PromotionScheduler:
         self._max_candidates = max_candidates_per_run
         self._observer = evaluation_observer
         self._cursor_store = cursor_store
+        # SEC-05: every eligible candidate is screened before promotion; a
+        # failing one is quarantined instead of promoted.
+        self._warden = warden if warden is not None else MemoryWarden(
+            repository=repository, tenant_id=tenant_id, quarantine=QuarantineStore.from_env())
         self._promoted: dict[str, KnowledgeRevision] = {}
 
     def evaluate(self, candidates: Iterable[KnowledgeRevision], *, now: datetime,
@@ -120,6 +126,10 @@ class PromotionScheduler:
             if self._cursor_store is not None and self._cancelled(cancellation_check):
                 self._emit(candidate, trace_id, now, evaluation_id, "rejected", "cancelled")
                 break
+            if reason is None and not self._warden.screen_and_quarantine(candidate, now=now).proceeds:
+                # Recorded with its labels in the quarantine store; the audit
+                # observer sees the existing registry code for gate failures.
+                reason = "repository_rejected"
             if reason is not None:
                 self._emit(candidate, trace_id, now, evaluation_id, "rejected", reason)
                 if not checkpoint(candidate):

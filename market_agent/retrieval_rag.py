@@ -424,7 +424,18 @@ class RetrievalRAGMixin:
             trade_symbol=trade_symbol,
         )
         materially_new_first_events = self._normalize_helper_materiality_events(raw_output.get("materially_new_first_events") or [])
-        self.latest_helper_market_mainline_context = dict(parsed_output)
+        # SEC-05: the mainline becomes a structured, expiring record with its
+        # citations kept, screened by the Memory Warden before it is cached or
+        # persisted. Instruction-like text is dropped from this call as well.
+        mainline_record, mainline_verdict = self._build_market_mainline_memory_record(
+            raw_mainline=str(raw_market_mainline_context.get("current_move_logic_mainline", "") or ""),
+            trade_symbol=trade_symbol,
+            response=response,
+            web_search_calls=web_search_calls,
+        )
+        if "instruction_like_content" in mainline_verdict.labels:
+            parsed_output["current_move_logic_mainline"] = ""
+        self.latest_helper_market_mainline_context = dict(parsed_output) if mainline_verdict.proceeds else {}
         self.latest_helper_materially_new_first_events = list(materially_new_first_events)
         self.latest_helper_market_mainline_debug = {
             "response_id": str(_response_attr(response, "id", "") or ""),
@@ -448,6 +459,8 @@ class RetrievalRAGMixin:
             "phase": "market_news_context",
             "trigger_reason": trigger_reason,
             "active_symbol": active_symbol,
+            "market_mainline_record": mainline_record,
+            "market_mainline_memory_verdict": mainline_verdict.as_dict(),
         }
         self._persist_helper_market_mainline_snapshot(self.latest_helper_market_mainline_context, self.latest_helper_market_mainline_debug)
         self._persist_helper_materiality_events(self.latest_helper_materially_new_first_events)

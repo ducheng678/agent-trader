@@ -398,7 +398,9 @@ def _run_full_chain_case(uma, monkeypatch, case):
             "position_management_session": getattr(agent, "position_management_session", None) is not None,
             "executor_actions": executor.actions,
             "step_statuses": step_statuses,
-            "audit_events": [item["event"] for item in audit_events],
+            # The Action Guardian runs in shadow mode by default and only adds an
+            # audit record; leaving it out shows shadow mode changes nothing else.
+            "audit_events": [item["event"] for item in audit_events if item["event"] != "security_guardian_verdict"],
         }
     )
 

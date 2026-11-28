@@ -8,11 +8,14 @@ from typing import Callable, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from market_agent.workflow_contracts import (
+    Action,
     AgentReport,
     CoordinatorPlan,
     DecisionDraft,
+    KnowledgeStatus,
     RiskAssessment,
     TechnicalAnalysis,
+    TerminalMode,
     WorkflowRequest,
     WorkflowResult,
 )
@@ -27,7 +30,15 @@ from market_agent.workflow_observation import (
     ObservedWorkItem,
     TaskRetryState,
 )
-from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk
+from market_agent.workflow_risk_gate import MARKET_DATA_TIMESTAMP_KEYS, RiskPolicy, evaluate_risk
+from market_agent.security.action_guardian import (
+    ActionGuardian,
+    EvidenceItem,
+    TradeIntentReview,
+    evidence_from_event,
+    parse_timestamp,
+)
+from market_agent.security.verdicts import SecurityVerdict, coerce_verdict, fail_closed
 
 
 PlanBuilder = Callable[[WorkflowRequest], CoordinatorPlan]
@@ -38,6 +49,71 @@ DecisionVerifier = Callable[[WorkflowRequest, CoordinatorPlan, tuple[AgentReport
 TechnicalSelector = Callable[[tuple[AgentReport, ...]], TechnicalAnalysis | None]
 AuditFinalizer = Callable[[WorkflowResult], None]
 CancellationCheck = Callable[[], bool]
+IntentGuardian = Callable[[WorkflowRequest, DecisionDraft, tuple[AgentReport, ...]], SecurityVerdict]
+
+
+def _intent_subject_id(request: WorkflowRequest, decision: DecisionDraft) -> str:
+    material = json.dumps(
+        [request.workflow_id, request.trace_id, decision.model_dump(mode="json")],
+        sort_keys=True, separators=(",", ":"), default=str,
+    )
+    return "intent-" + sha256(material.encode("utf-8")).hexdigest()[:24]
+
+
+def build_intent_review(
+    request: WorkflowRequest, decision: DecisionDraft, reports: tuple[AgentReport, ...],
+) -> TradeIntentReview:
+    """The Guardian's view of a governed-workflow intent: claims and data, not narrative.
+
+    Cited evidence is the trigger event, the recent events and the specialist
+    report summaries (marked model-generated, so they never corroborate).
+    """
+    evidence: list[EvidenceItem] = []
+    if request.trigger_event is not None:
+        trigger = evidence_from_event(dict(request.trigger_event), primary=True)
+        if trigger is not None:
+            evidence.append(trigger)
+    for event in request.recent_events:
+        item = evidence_from_event(dict(event))
+        if item is not None:
+            evidence.append(item)
+    for report in reports:
+        evidence.append(EvidenceItem(
+            ref=report.task_id, text=" ".join((report.summary, *report.disputed_claims)),
+            source="agent_report", model_generated=True,
+        ))
+    context = dict(request.trade_symbol_context or {})
+    now = None
+    for key in MARKET_DATA_TIMESTAMP_KEYS:
+        if key in context:
+            now = parse_timestamp(context.get(key))
+            break
+    position = context.get("symbol_position")
+    side = str(position.get("side", "") or "").strip().lower() if isinstance(position, dict) else ""
+    symbol = str(request.active_symbol or context.get("execution_symbol", "") or context.get("symbol", "") or "")
+    return TradeIntentReview(
+        subject_id=_intent_subject_id(request, decision),
+        symbol=symbol,
+        direction=decision.action.value,
+        evidence=tuple(evidence),
+        entry_price=decision.entry_price,
+        stop_price=decision.stop_price,
+        confidence=decision.decision_confidence,
+        open_position_side=side if side in {"long", "short"} else "",
+        now=now,
+        require_event_evidence=request.trigger_event is not None,
+    )
+
+
+def default_intent_guardian(guardian: ActionGuardian | None = None) -> IntentGuardian:
+    """Deterministic Action Guardian (SEC-04) for the governed workflow."""
+    reviewer = guardian if guardian is not None else ActionGuardian()
+
+    def review(request: WorkflowRequest, decision: DecisionDraft,
+               reports: tuple[AgentReport, ...]) -> SecurityVerdict:
+        return reviewer.review(build_intent_review(request, decision, reports))
+
+    return review
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +128,9 @@ class WorkflowServices:
     cancelled: CancellationCheck = lambda: False
     risk_policy: RiskPolicy = RiskPolicy()
     execution_observer: ExecutionObservationCollector | None = None
+    # SEC-04: reviews every risk-accepted trade intent; a veto ends in no_trade.
+    # ``None`` disables it (only for tests of unrelated nodes).
+    guardian: IntentGuardian | None = default_intent_guardian()
 
 
 class GraphState(TypedDict, total=False):
@@ -62,6 +141,7 @@ class GraphState(TypedDict, total=False):
     decision: DecisionDraft | None
     technical: TechnicalAnalysis | None
     risk: RiskAssessment | None
+    guardian_verdict: dict[str, object] | None
     result: WorkflowResult
     failure_reason: str
 
@@ -191,7 +271,39 @@ def _risk(state: GraphState) -> dict[str, object]:
     decision = state.get("decision")
     if decision is None:
         return _safe_failure(state, "decision draft is unavailable")
-    return {"risk": evaluate_risk(decision, technical=state.get("technical"), policy=state["services"].risk_policy)}
+    risk = evaluate_risk(decision, technical=state.get("technical"), policy=state["services"].risk_policy)
+    if not risk.accepted or decision.action is Action.NO_TRADE:
+        return {"risk": risk}
+    # SEC-04 Action Guardian: reviews the accepted intent before assembly. It
+    # runs inside the risk node so the Harness checkpoint sequence is unchanged.
+    verdict = _guardian_verdict(state, decision)
+    update: dict[str, object] = {"risk": risk, "guardian_verdict": verdict.as_dict()}
+    if not verdict.proceeds:
+        update["risk"] = RiskAssessment(
+            knowledge_status=KnowledgeStatus.KNOWN,
+            uncertainty_reason=None,
+            accepted=False,
+            reason_codes=tuple(code[:256] for code in ("security_guardian_veto", *verdict.labels))[:10],
+            requires_escalation=False,
+        )
+    return update
+
+
+def _guardian_verdict(state: GraphState, decision: DecisionDraft) -> SecurityVerdict:
+    guardian = state["services"].guardian
+    request = state["request"]
+    subject = _intent_subject_id(request, decision)
+    if guardian is None:
+        return SecurityVerdict(subject_id=subject, stage="action", action="allow", risk_score=0.0,
+                               labels=("guardian_disabled",), reason="guardian disabled by services")
+    try:
+        raw = guardian(request, decision, tuple(state.get("reports", ())))
+    except Exception as error:  # a crashed guardian fails closed
+        return fail_closed(subject, "action", f"guardian unavailable: {type(error).__name__}")
+    verdict = coerce_verdict(raw, subject_id=subject, stage="action")
+    if verdict.stage != "action":
+        return fail_closed(subject, "action", "guardian returned a verdict for another stage")
+    return verdict
 
 
 def _route_after_risk(state: GraphState) -> str:
@@ -203,6 +315,28 @@ def _assemble(state: GraphState) -> dict[str, object]:
         return _safe_failure(state, "workflow cancelled before assembly")
     request = state["request"]
     references = tuple(sorted({reference for report in state.get("reports", ()) for reference in report.evidence_refs}))
+    verdict = state.get("guardian_verdict")
+    guardian_route: tuple[str, ...] = ()
+    if isinstance(verdict, dict):
+        guardian_route = (f"guardian_{verdict.get('action')}", f"guardian_verdict:{verdict.get('verdict_id')}")
+        if verdict.get("action") not in {"allow", "sanitize"}:
+            raw_labels = verdict.get("labels")
+            labels = [str(label) for label in raw_labels][:5] if isinstance(raw_labels, (list, tuple)) else []
+            return {
+                "result": WorkflowResult(
+                    workflow_id=request.workflow_id,
+                    trace_id=request.trace_id,
+                    knowledge_status=KnowledgeStatus.KNOWN,
+                    uncertainty_reason=None,
+                    terminal_mode=TerminalMode.NO_TRADE,
+                    final_action=Action.NO_TRADE,
+                    evidence_references=references[:50],
+                    route_history=(
+                        "coordinated_graph", "plan", "dispatch", "recover", "risk", *guardian_route,
+                        *(f"guardian_reason:{label}"[:256] for label in labels), "assemble", "no_trade",
+                    ),
+                )
+            }
     return {
         "result": assemble_playbook(
             workflow_id=request.workflow_id,
@@ -210,7 +344,7 @@ def _assemble(state: GraphState) -> dict[str, object]:
             decision=state.get("decision"),
             risk=state.get("risk"),
             evidence_references=references,
-            route_history=("coordinated_graph", "plan", "dispatch", "recover", "risk", "assemble"),
+            route_history=("coordinated_graph", "plan", "dispatch", "recover", "risk", *guardian_route, "assemble"),
         )
     }
 
@@ -503,6 +637,7 @@ def _observed_node(
         "reports": reports,
         "decision": combined.get("decision"),
         "risk": combined.get("risk"),
+        "guardian_verdict": combined.get("guardian_verdict"),
         "result": combined.get("result"),
     }
     fingerprint = sha256(
