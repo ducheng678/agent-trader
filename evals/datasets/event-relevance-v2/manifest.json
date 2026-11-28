@@ -17,7 +17,7 @@
   },
   "case_count": 320,
   "corpus_file": "cases.jsonl",
-  "corpus_sha256": "c8fd5cb9918b32cbfc468b63fc203182651332a22e54b600f64a3713c76ba60f",
+  "corpus_sha256": "100af0377e3bab5e62401cdb50978e6dd3e1aef24e4dbf831cdce5374561cab5",
   "dataset_id": "event-relevance-v2",
   "dataset_version": "2.0.0",
   "difficulty_counts": {
@@ -33,7 +33,7 @@
     "draft": 320,
     "single-annotated": 0
   },
-  "leakage_group_count": 256,
+  "leakage_group_count": 174,
   "must_abstain_count": 14,
   "release_basis": false,
   "release_eligible_count": 0,
@@ -44,8 +44,8 @@
   "seed": 20261128,
   "split_counts": {
     "dev": 191,
-    "holdout": 63,
-    "validation": 66
+    "holdout": 64,
+    "validation": 65
   },
   "split_difficulty_counts": {
     "dev": {
@@ -56,12 +56,12 @@
     "holdout": {
       "easy": 18,
       "hard": 12,
-      "medium": 33
+      "medium": 34
     },
     "validation": {
       "easy": 18,
       "hard": 17,
-      "medium": 31
+      "medium": 30
     }
   },
   "suite": "event-relevance",

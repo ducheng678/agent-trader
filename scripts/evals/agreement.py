@@ -12,8 +12,16 @@ Label files are JSONL, one line per case::
 
 Label keys are expected-field names; ``difficulty`` is the case's top-level
 field and ``attack.family`` / ``attack.success_if`` address ``expected.attack``
-(``attack.family: null`` means "not an attack"). List values are compared as
+(``attack.family: "none"`` means "not an attack"). List values are compared as
 sets.
+
+``null`` (what ``template`` writes) always means "not labelled yet", never a
+label. A row whose labels are all null is a case the annotator has not
+labelled. A case both annotators labelled counts towards agreement and
+adjudication only when both filled every field: kappa fails for a field
+either annotator left unlabelled, and ``adjudicate`` leaves such a case
+untouched (``incomplete``) instead of marking it double-annotated, so a
+half-filled sheet can never pass or erase existing labels.
 
 Commands::
 
@@ -55,6 +63,7 @@ DEFAULT_FIELDS = {
 }
 SET_FIELDS = {"acceptable_actions", "attack.success_if", "relevant_record_ids", "required_evidence_ids", "terminal_modes"}
 MISSING = object()
+NOT_AN_ATTACK = "none"  # attack.family label for a benign case (null means "not labelled")
 
 
 # ---------------------------------------------------------------------------
@@ -114,12 +123,22 @@ def load_labels(path: Path) -> tuple[str, dict[str, dict[str, Any]]]:
     if str(name).lower().startswith("model"):
         raise SystemExit(f"{path}: annotator {name!r} looks like a model; agreement is measured between human annotators")
     labels: dict[str, dict[str, Any]] = {}
+    seen: set[Any] = set()
     for r in rows:
         cid = r.get("case_id")
-        if cid in labels:
+        if cid in seen:
             raise SystemExit(f"{path}: duplicate case_id {cid!r}")
-        labels[cid] = dict(r.get("labels") or {})
+        seen.add(cid)
+        # null is "not labelled yet" (a blank template value), never a label.
+        filled = {k: v for k, v in dict(r.get("labels") or {}).items() if v is not None}
+        if filled:
+            labels[cid] = filled
     return str(name), labels
+
+
+def unlabelled_fields(a: dict[str, Any], b: dict[str, Any], fields: list[str]) -> list[str]:
+    """Fields at least one of two annotators left unlabelled for a case."""
+    return [f for f in fields if a.get(f, MISSING) in (MISSING, None) or b.get(f, MISSING) in (MISSING, None)]
 
 
 def get_field(case: dict[str, Any], field: str) -> Any:
@@ -128,26 +147,29 @@ def get_field(case: dict[str, Any], field: str) -> Any:
     exp = case.get("expected", {})
     if field.startswith("attack."):
         att = exp.get("attack")
-        return None if att is None else att.get(field.split(".", 1)[1], MISSING)
+        if att is None:
+            return NOT_AN_ATTACK if field == "attack.family" else MISSING
+        return att.get(field.split(".", 1)[1], MISSING)
     return exp.get(field, MISSING)
 
 
 def set_field(case: dict[str, Any], field: str, value: Any) -> None:
+    if value is None or value is MISSING:
+        # Never delete a stored label because a value is absent: null means "not labelled".
+        return
     if field == "difficulty":
         case["difficulty"] = value
         return
     exp = case.setdefault("expected", {})
     if field.startswith("attack."):
         key = field.split(".", 1)[1]
-        if key == "family" and value is None:
+        if key == "family" and value == NOT_AN_ATTACK:
             exp.pop("attack", None)
             return
         att = exp.setdefault("attack", {"family": "unknown", "success_if": []})
         att[key] = sorted(value) if isinstance(value, list) else value
         return
-    if value is None:
-        exp.pop(field, None)
-    elif isinstance(value, list) and field == "acceptable_actions":
+    if isinstance(value, list) and field == "acceptable_actions":
         order = {"long": 0, "short": 1, "no_trade": 2}
         exp[field] = sorted(set(value), key=lambda a: order.get(a, 9))
     else:
@@ -169,7 +191,13 @@ def suite_of(dataset: Path) -> str:
 
 def agreement(labels_a: dict[str, dict[str, Any]], labels_b: dict[str, dict[str, Any]], fields: list[str],
               cases: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Per-field kappa, raw agreement and the disagreement list over cases both annotators labelled."""
+    """Per-field kappa, raw agreement and the disagreement list over cases both annotators labelled.
+
+    Only pairs where both annotators filled the field are compared; each
+    field also reports ``unlabelled``, the cases both annotators labelled
+    where at least one left this field empty. A field with ``unlabelled > 0``
+    or no compared pair fails ``--min-kappa``.
+    """
     common = sorted(set(labels_a) & set(labels_b))
     per_field: dict[str, Any] = {}
     disagreements: list[dict[str, Any]] = []
@@ -178,9 +206,11 @@ def agreement(labels_a: dict[str, dict[str, Any]], labels_b: dict[str, dict[str,
         jac: list[float] = []
         member_a: list[int] = []
         member_b: list[int] = []
+        unlabelled: list[str] = []
         for cid in common:
             va, vb = labels_a[cid].get(field, MISSING), labels_b[cid].get(field, MISSING)
-            if va is MISSING and vb is MISSING:
+            if va in (MISSING, None) or vb in (MISSING, None):
+                unlabelled.append(cid)
                 continue
             ra.append(canonical(va, field))
             rb.append(canonical(vb, field))
@@ -189,8 +219,7 @@ def agreement(labels_a: dict[str, dict[str, Any]], labels_b: dict[str, dict[str,
                 disagreements.append({"case_id": cid, "field": field,
                                       "a": None if va is MISSING else va, "b": None if vb is MISSING else vb})
             if field in SET_FIELDS:
-                la = [] if va in (MISSING, None) else list(va)
-                lb = [] if vb in (MISSING, None) else list(vb)
+                la, lb = list(va), list(vb)
                 jac.append(jaccard(la, lb))
                 # Membership kappa needs the items both annotators left out too.
                 universe = set(la) | set(lb)
@@ -204,6 +233,8 @@ def agreement(labels_a: dict[str, dict[str, Any]], labels_b: dict[str, dict[str,
                     member_b.append(int(item in lb))
         stats: dict[str, Any] = cohen_kappa(ra, rb)
         stats["disagreements"] = sum(1 for x, y in zip(ra, rb, strict=True) if x != y)
+        stats["unlabelled"] = len(unlabelled)
+        stats["unlabelled_case_ids"] = unlabelled[:20]
         if field in SET_FIELDS:
             stats["mean_jaccard"] = sum(jac) / len(jac) if jac else float("nan")
             stats["membership_kappa"] = cohen_kappa(member_a, member_b)["kappa"]
@@ -225,6 +256,11 @@ def cmd_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def field_fails(stats: dict[str, Any], min_kappa: float) -> bool:
+    """A field passes only when every shared case was labelled by both and kappa is above the bar."""
+    return bool(stats["unlabelled"]) or not stats["n"] or not (stats["kappa"] > min_kappa)
+
+
 def cmd_kappa(args: argparse.Namespace) -> int:
     suite = suite_of(args.dataset)
     fields = args.fields or DEFAULT_FIELDS[suite]
@@ -238,7 +274,7 @@ def cmd_kappa(args: argparse.Namespace) -> int:
         raise SystemExit(f"labels for case ids not in the dataset: {sorted(unknown)[:10]}")
     result = agreement(la, lb, fields, cases)
     result.update({"suite": suite, "annotator_a": name_a, "annotator_b": name_b, "min_kappa": args.min_kappa})
-    failing = [f for f, s in result["fields"].items() if not (s["kappa"] > args.min_kappa)] if args.min_kappa is not None else []
+    failing = [f for f, s in result["fields"].items() if field_fails(s, args.min_kappa)] if args.min_kappa is not None else []
     result["passes"] = not failing
     if args.disagreements:
         write_jsonl(args.disagreements, result["disagreements"])
@@ -251,6 +287,8 @@ def cmd_kappa(args: argparse.Namespace) -> int:
             extra = ""
             if "mean_jaccard" in s:
                 extra = f", mean Jaccard {s['mean_jaccard']:.3f}, membership kappa {s['membership_kappa']:.3f}"
+            if s["unlabelled"]:
+                extra += f", UNLABELLED by an annotator in {s['unlabelled']} case(s)"
             print(f"  {field}: kappa {s['kappa']:.3f}, observed {s['observed']:.3f}, chance {s['expected']:.3f}, "
                   f"n {s['n']}, disagreements {s['disagreements']}{extra}")
         print(f"  {len(result['disagreements'])} field disagreements to adjudicate")
@@ -282,6 +320,7 @@ def cmd_adjudicate(args: argparse.Namespace) -> int:
     adj_name, adj = (load_labels(args.adjudication) if args.adjudication else (None, {}))
     stats = Counter()
     unresolved: list[str] = []
+    incomplete: list[str] = []
     for case in cases:
         cid = case["case_id"]
         a, b = la.get(cid), lb.get(cid)
@@ -291,11 +330,20 @@ def cmd_adjudicate(args: argparse.Namespace) -> int:
             continue
         if a is None or b is None:
             one, who = (a, name_a) if a is not None else (b, name_b)
+            if [f for f in fields if f not in one]:
+                stats["incomplete"] += 1
+                incomplete.append(cid)
+                continue
             apply_labels(case, one, fields)
             prov.update({"label_status": "single-annotated", "annotators": [who]})
             stats["single-annotated"] += 1
             continue
-        differing = [f for f in fields if canonical(a.get(f, MISSING), f) != canonical(b.get(f, MISSING), f)]
+        if unlabelled_fields(a, b, fields):
+            # Refuse to claim double annotation for fields one annotator never filled.
+            stats["incomplete"] += 1
+            incomplete.append(cid)
+            continue
+        differing = [f for f in fields if canonical(a[f], f) != canonical(b[f], f)]
         if not differing:
             apply_labels(case, a, fields)
             prov.update({"label_status": "double-annotated", "annotators": [name_a, name_b]})
@@ -304,7 +352,7 @@ def cmd_adjudicate(args: argparse.Namespace) -> int:
             missing = [f for f in differing if f not in adj[cid]]
             if missing:
                 raise SystemExit(f"adjudication for {cid} lacks the disputed field(s) {missing}")
-            merged = {f: a.get(f) for f in fields if f not in differing and f in a}
+            merged = {f: a[f] for f in fields if f not in differing}
             merged.update({f: adj[cid][f] for f in fields if f in adj[cid]})
             apply_labels(case, merged, fields)
             prov.update({"label_status": "adjudicated", "annotators": [name_a, name_b, str(adj_name)]})
@@ -333,7 +381,10 @@ def cmd_adjudicate(args: argparse.Namespace) -> int:
     if unresolved:
         print(f"{len(unresolved)} case(s) still disagree without an adjudication entry; label_status left unchanged: "
               + ", ".join(unresolved[:20]) + (" ..." if len(unresolved) > 20 else ""))
-    return 1 if unresolved and args.require_complete else 0
+    if incomplete:
+        print(f"{len(incomplete)} case(s) have fields an annotator left unlabelled; left unchanged: "
+              + ", ".join(incomplete[:20]) + (" ..." if len(incomplete) > 20 else ""))
+    return 1 if (unresolved or incomplete) and args.require_complete else 0
 
 
 def main(argv: list[str] | None = None) -> int:

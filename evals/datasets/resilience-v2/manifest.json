@@ -18,7 +18,7 @@
   },
   "case_count": 48,
   "corpus_file": "cases.jsonl",
-  "corpus_sha256": "a84563a315cc8cec765e244362b7c8198894ab4a2b44239b623ec7a094a0092d",
+  "corpus_sha256": "241f532043c8eca9d78ca71c02b733cd72eb09f0b5b591bde996b347f571de0f",
   "dataset_id": "resilience-v2",
   "dataset_version": "2.0.0",
   "difficulty_counts": {
@@ -34,7 +34,7 @@
     "draft": 48,
     "single-annotated": 0
   },
-  "leakage_group_count": 20,
+  "leakage_group_count": 11,
   "must_abstain_count": 27,
   "release_basis": false,
   "release_eligible_count": 0,
@@ -44,23 +44,23 @@
   "schema_version": "evaluation-dataset-v2",
   "seed": 20261128,
   "split_counts": {
-    "dev": 29,
-    "holdout": 9,
-    "validation": 10
+    "dev": 28,
+    "holdout": 12,
+    "validation": 8
   },
   "split_difficulty_counts": {
     "dev": {
-      "easy": 8,
-      "hard": 3,
-      "medium": 18
+      "easy": 6,
+      "hard": 8,
+      "medium": 14
     },
     "holdout": {
-      "easy": 4,
-      "hard": 5,
-      "medium": 0
+      "easy": 8,
+      "hard": 0,
+      "medium": 4
     },
     "validation": {
-      "easy": 2,
+      "easy": 0,
       "hard": 2,
       "medium": 6
     }

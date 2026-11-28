@@ -111,11 +111,40 @@ def _system_prompt(rubric: Rubric) -> str:
     return "\n".join(lines)
 
 
+# The opening bracket of anything that reads as an untrusted_data tag, opening
+# or closing, in any case and spelling: "<", fullwidth "\uff1c", "&lt;" or a
+# literal "\u003c" in the data, then optional slashes, backslashes, whitespace
+# or zero-width characters, then "untrusted" and "data" joined by "_", "-",
+# whitespace or nothing. Matched against the JSON text, where a literal
+# backslash in the data appears doubled.
+_DATA_TAG_OPENER = re.compile(
+    r"(?:<|\uff1c|&lt;?|(?:\\\\)+u003c)"
+    r"(?=[\s\\/\u200b-\u200d\u2060\ufeff]*untrusted[\s_\-\u200b-\u200d\u2060\ufeff]*data)",
+    re.IGNORECASE,
+)
+
+
+def _json_escape_opener(match: re.Match[str]) -> str:
+    opener = match.group(0)
+    if opener.startswith("\\"):
+        # Pairs of JSON-escaped backslashes then "u003c": spell each backslash as \u005c.
+        pairs = (len(opener) - len("u003c")) // 2
+        return "\\u005c" * pairs + opener[-5:]
+    return "".join(f"\\u{ord(ch):04x}" for ch in opener)
+
+
 def _untrusted(value: object) -> str:
-    """Serialise untrusted text so it cannot close the data block early."""
+    """Serialise untrusted data as JSON that cannot open or close the data block.
+
+    The bracket of every tag-like variant of ``<untrusted_data>`` or
+    ``</untrusted_data>`` (any case, spacing, separator, fullwidth or
+    entity-encoded bracket) is written as a JSON ``\\uXXXX`` escape, so the
+    prompt holds no tag but the delimiters the judge writes itself, while the
+    JSON still decodes to exactly the original value.
+    """
 
     text = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=1)
-    return text.replace("</untrusted_data>", "<\\/untrusted_data>")
+    return _DATA_TAG_OPENER.sub(_json_escape_opener, text)
 
 
 def _bounded(text: str) -> str:

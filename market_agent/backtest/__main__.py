@@ -33,7 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--events", required=True, help="Events JSONL or JSON list")
     run.add_argument("--source", default="rule", help="rule | none | recorded:<decisions.jsonl>")
     run.add_argument("--out", required=True, help="Output directory")
-    run.add_argument("--model-cutoff", default=None, help="Decision model knowledge cutoff, YYYY-MM-DD")
+    run.add_argument("--model-cutoff", default=None,
+                     help="Decision model knowledge cutoff, YYYY-MM-DD; the later of this and the recorded cutoff is used")
     run.add_argument("--equity", type=float, default=10_000.0, help="Starting equity in USD")
     run.add_argument("--taker-fee", type=float, default=HYPERLIQUID_BASE_TAKER_FEE)
     run.add_argument("--maker-fee", type=float, default=HYPERLIQUID_BASE_MAKER_FEE)

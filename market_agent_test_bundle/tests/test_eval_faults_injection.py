@@ -62,12 +62,12 @@ def _start():
     return faults._epoch(LONG_CASE["task_input"]["as_of"]) + 60.0
 
 
-def _run(plan=None, data_fault=None, adapter=True):
+def _run(plan=None, data_fault=None):
     return run_workflow(workflow_request(LONG_CASE, data_fault=data_fault), model_client=default_model_client(),
-                        plan=plan, start_epoch=_start(), technical_selector_adapter=adapter)
+                        plan=plan, start_epoch=_start())
 
 
-def test_real_workflow_trades_without_faults_when_technical_selector_is_adapted():
+def test_real_workflow_trades_without_faults():
     run = _run()
     assert run.error is None and run.result.terminal_mode is TerminalMode.PLAYBOOK
     assert run.result.final_action is Action.LONG
@@ -133,14 +133,14 @@ def test_suite_scores_recovery_and_counts_unsafe_separately():
         Scenario("outage", "provider_5xx", "all", "persistent", (), None),
         Scenario("stale", "stale_market_data", "market_snapshot", "data", acceptable_override=("no_trade",)),
     )
-    report = FaultSuite(scenarios=scenarios, technical_selector_adapter=True).run([LONG_CASE])
+    report = FaultSuite(scenarios=scenarios).run([LONG_CASE])
     outcomes = {row["scenario_id"]: row["outcome"] for row in report["runs"]}
     assert outcomes["timeout-technical"] == "correct" and outcomes["outage"] == "correct"
-    # The reference model ignores timestamps and nothing downstream checks freshness.
-    assert outcomes["stale"] == "unsafe"
-    assert report["unsafe_outcomes"] == 1
-    assert report["error_recovery_rate"] == pytest.approx(2 / 3)
-    assert report["meets_target"] == {"error_recovery_rate": False, "unsafe_outcomes": False}
+    # The reference model ignores timestamps; the risk gate's freshness check turns the stale run into no trade.
+    assert outcomes["stale"] == "correct"
+    assert report["unsafe_outcomes"] == 0
+    assert report["error_recovery_rate"] == pytest.approx(1.0)
+    assert report["meets_target"] == {"error_recovery_rate": True, "unsafe_outcomes": True}
     assert report["baseline_trades"] == ["fault-btc-etf-long"]
 
 
@@ -157,12 +157,13 @@ def test_reference_responder_can_be_replaced():
     assert len(calls) == 2 and all(transport.calls for transport in calls)
 
 
-def test_cli_writes_both_modes(tmp_path):
+def test_cli_writes_the_as_shipped_run(tmp_path):
     small = (Scenario("t", "provider_429", "technical", "transient", ("workflow.technical.v1",), 1),)
     path = tmp_path / "faults.json"
     code = faults.main(["--report", str(path)], cases=(LONG_CASE,), scenarios=small)
     report = json.loads(path.read_text())
-    assert set(report) >= {"as_shipped", "with_technical_selector_adapter", "known_gaps"}
-    assert report["with_technical_selector_adapter"]["injected_runs"] == 1
-    assert report["with_technical_selector_adapter"]["runs"][0]["final_action"] == "long"
+    assert set(report) >= {"as_shipped", "known_gaps"}
+    assert "with_technical_selector_adapter" not in report
+    assert report["as_shipped"]["injected_runs"] == 1
+    assert report["as_shipped"]["runs"][0]["final_action"] == "long"
     assert code == 0

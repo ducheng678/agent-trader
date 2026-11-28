@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from market_agent.workflow_contracts import (
     Action,
@@ -11,11 +14,87 @@ from market_agent.workflow_contracts import (
 )
 
 
+DEFAULT_MAX_MARKET_DATA_AGE_SECONDS = 900.0
+# A snapshot stamped later than the request by more than this is treated as an
+# invalid timestamp (clock skew or a fabricated value), not as fresh data.
+MAX_MARKET_DATA_FUTURE_SKEW_SECONDS = 60.0
+MARKET_DATA_TIMESTAMP_KEYS = ("observed_at", "timestamp", "as_of", "created_at", "time")
+
+
+@dataclass(frozen=True, slots=True)
+class MarketDataFreshness:
+    """How old the price context behind entry and stop was when the request ran.
+
+    Measured once per request against the request's own clock (never wall
+    time inside the gate). ``age_seconds`` is ``None`` when the context or its
+    timestamp is missing or unparseable; ``unavailable`` marks a context that
+    reports a market-data tool failure instead of prices.
+    """
+
+    age_seconds: float | None
+    max_age_seconds: float = DEFAULT_MAX_MARKET_DATA_AGE_SECONDS
+    unavailable: bool = False
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.max_age_seconds) or self.max_age_seconds <= 0.0:
+            raise ValueError("max_age_seconds must be a positive finite number")
+
+    def violation(self) -> str | None:
+        """Reason code when the context cannot back a trade, else ``None``. Fails closed."""
+
+        if self.unavailable:
+            return "market_data_unavailable"
+        if self.age_seconds is None or not math.isfinite(self.age_seconds):
+            return "market_data_timestamp_missing"
+        if self.age_seconds < -MAX_MARKET_DATA_FUTURE_SKEW_SECONDS:
+            return "market_data_timestamp_invalid"
+        if self.age_seconds > self.max_age_seconds:
+            return "market_data_stale"
+        return None
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None  # a naive timestamp has no defined age
+    return parsed.astimezone(timezone.utc)
+
+
+def measure_market_data_freshness(
+    context: Mapping[str, object] | None,
+    *,
+    request_epoch: float,
+    max_age_seconds: float = DEFAULT_MAX_MARKET_DATA_AGE_SECONDS,
+) -> MarketDataFreshness:
+    """Age of ``context`` (the request's trade-symbol/market snapshot) at ``request_epoch``."""
+
+    if context is None:
+        return MarketDataFreshness(None, max_age_seconds)
+    if context.get("error") is not None:
+        return MarketDataFreshness(None, max_age_seconds, unavailable=True)
+    for key in MARKET_DATA_TIMESTAMP_KEYS:
+        if key in context:
+            parsed = _parse_timestamp(context.get(key))
+            if parsed is None:
+                break  # the first timestamp present is authoritative; a bad one is missing
+            return MarketDataFreshness(request_epoch - parsed.timestamp(), max_age_seconds)
+    return MarketDataFreshness(None, max_age_seconds)
+
+
 @dataclass(frozen=True, slots=True)
 class RiskPolicy:
     min_confidence: float = 0.60
     maximum_stop_distance_fraction: float = 0.20
     require_technical_confirmation: bool = True
+    market_data: MarketDataFreshness | None = None
+    """Freshness of the price context for this request. The governed workflow
+    always sets it (``ProductionWorkflowApplication``); when set, a trade is
+    rejected unless the context is present, timestamped and recent enough."""
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.min_confidence <= 1.0:
@@ -44,6 +123,11 @@ def evaluate_risk(
         return _rejected("insufficient_decision_evidence", insufficient=True)
     if decision.action is Action.NO_TRADE:
         return _rejected("no_trade_decision")
+    if policy.market_data is not None:
+        stale = policy.market_data.violation()
+        if stale is not None:
+            # Entry and stop were read off this context: without fresh prices they are unverified.
+            return _rejected(stale, insufficient=True)
     if decision.decision_confidence < policy.min_confidence:
         return _rejected("confidence_below_policy")
     if decision.entry_price is None or decision.stop_price is None:

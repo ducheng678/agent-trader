@@ -39,7 +39,8 @@ class BacktestConfig:
     exchange_max_leverage: int = 40
     max_holding_minutes: int = 24 * 60
     model_cutoff: Optional[str] = None
-    """Decision model's knowledge cutoff (YYYY-MM-DD). Overrides the cutoff a source reports."""
+    """Decision model's knowledge cutoff (YYYY-MM-DD). Combined with the cutoff a source reports:
+    the later of the two wins, so a supplied date can only move events out of the headline."""
     loss_breach_tolerance: float = 0.10
     """A losing trade breaches its plan when it loses more than (1 + tolerance) x planned risk."""
     bootstrap_resamples: int = 2000
@@ -95,6 +96,18 @@ def _cutoff_ms(cutoff: Optional[str]) -> Optional[int]:
         return None
     parsed = date.fromisoformat(str(cutoff)[:10])
     return int(datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def effective_cutoff(recorded: Optional[str], supplied: Optional[str]) -> Optional[str]:
+    """The later of the recorded and supplied cutoffs.
+
+    An earlier supplied date must not relabel events the model may have seen
+    in training as post-cutoff (out-of-sample) and move them into the headline.
+    """
+    known = [c for c in (recorded, supplied) if c]
+    if not known:
+        return None
+    return max(known, key=lambda c: date.fromisoformat(str(c)[:10]))
 
 
 def label_event(event: ReplayEvent, cutoff: Optional[str], uses_model: bool) -> str:
@@ -290,7 +303,7 @@ def run_backtest(
     candidate_name = getattr(candidate, "name", "candidate")
     others = [b for b in baselines if getattr(b, "name", "") != candidate_name]
     uses_model = bool(getattr(candidate, "uses_model", False))
-    cutoff = config.model_cutoff or getattr(candidate, "model_cutoff", None)
+    cutoff = effective_cutoff(getattr(candidate, "model_cutoff", None), config.model_cutoff)
     labels = {e.event_id: label_event(e, cutoff, uses_model) for e in events}
 
     temp: Optional[tempfile.TemporaryDirectory[str]] = None

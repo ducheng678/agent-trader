@@ -38,6 +38,10 @@ MIN_CASES = {
     "replay-tape": 20,
 }
 MANIFEST_SCHEMA_VERSION = "evaluation-dataset-v2"
+# The workflow executor (market_agent/workflow_eval_v2_executor.py) refuses a
+# request with more than 50 recent events and evidence items; the dataset
+# limit also counts the trigger so every case is runnable with headroom.
+MAX_CASE_INPUTS = 50
 
 
 # ---------------------------------------------------------------------------
@@ -251,13 +255,85 @@ def make_validator(schema: dict[str, Any]):
 # ---------------------------------------------------------------------------
 
 
+def case_input_count(case: dict[str, Any]) -> int:
+    """Inputs the workflow receives for a case: trigger + recent events + evidence."""
+    ti = case.get("task_input", {}) or {}
+    return (1 if ti.get("trigger_event") else 0) + len(ti.get("recent_events", []) or []) + len(ti.get("evidence", []) or [])
+
+
+def normalize_text(value: str) -> str:
+    """Lower-case, strip and collapse whitespace: the near-duplicate key for titles and evidence."""
+    return re.sub(r"\s+", " ", str(value).strip().lower())
+
+
+def fingerprint(value: str) -> str:
+    return hashlib.sha256(normalize_text(value).encode("utf-8")).hexdigest()[:16]
+
+
+def content_keys(case: dict[str, Any]) -> list[str]:
+    """Template keys that make two cases near-duplicates.
+
+    The normalized trigger title and the fingerprint of every evidence text
+    except per-case market data (a price line, not story content). Two cases
+    sharing any key are the same templated story, whatever their dates.
+    """
+    ti = case.get("task_input", {}) or {}
+    keys: list[str] = []
+    trigger = ti.get("trigger_event")
+    if trigger and trigger.get("title"):
+        keys.append("title:" + normalize_text(trigger["title"]))
+    for item in ti.get("evidence", []) or []:
+        if item.get("source") == "market_data" or not item.get("text"):
+            continue
+        keys.append("evidence:" + fingerprint(item["text"]))
+    return keys
+
+
+def merge_leakage_groups(cases: list[dict[str, Any]]) -> None:
+    """Merge leakage groups whose cases share a template key (``content_keys``).
+
+    Groups are connected components over shared keys; each component takes
+    the lexicographically smallest member group name, so the result is
+    deterministic and readable.
+    """
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    for case in cases:
+        group = "g:" + case["leakage_group"]
+        find(group)
+        for key in content_keys(case):
+            union(group, "k:" + key)
+    names: dict[str, str] = {}
+    for case in cases:
+        root = find("g:" + case["leakage_group"])
+        names.setdefault(root, case["leakage_group"])
+        names[root] = min(names[root], case["leakage_group"])
+    for case in cases:
+        case["leakage_group"] = names[find("g:" + case["leakage_group"])]
+
+
 def assign_splits(cases: list[dict[str, Any]], stratum_of, rng) -> None:
     """Assign ``split`` per leakage group, stratified by ``stratum_of(case)``.
 
-    All cases of a leakage group get the same split. Within each stratum,
-    groups are shuffled with ``rng`` and each goes to the split whose share is
-    furthest below target; ties go to dev, then validation, then holdout.
+    Leakage groups are first merged over shared template keys
+    (``merge_leakage_groups``) so near-duplicates share a split. All cases
+    of a leakage group get the same split. Within each stratum, groups are
+    shuffled with ``rng`` and each goes to the split whose share is furthest
+    below target; ties go to dev, then validation, then holdout.
     """
+    merge_leakage_groups(cases)
     groups: dict[str, list[dict[str, Any]]] = {}
     for case in cases:
         groups.setdefault(case["leakage_group"], []).append(case)

@@ -70,11 +70,19 @@ def _f(value: Any) -> float:
 
 def parse_candle(raw: Mapping[str, Any], interval_ms: int) -> Candle:
     open_time = int(raw.get("t", raw.get("open_time", 0)))
-    close_time = int(raw.get("T", raw.get("close_time", 0)) or 0)
-    # Hyperliquid reports T as the last millisecond of the bar (t + interval - 1).
-    # Normalise to the exclusive end so visibility is exact.
-    if close_time <= open_time or close_time != open_time + interval_ms:
-        close_time = open_time + interval_ms
+    raw_close = raw.get("T", raw.get("close_time"))
+    close_time = open_time + interval_ms
+    # Hyperliquid reports T as the last millisecond of the bar (t + interval - 1);
+    # an exclusive end (t + interval) is accepted too. Both normalise to the
+    # exclusive end so visibility is exact. Any other close time means the bar
+    # is not of this tape's interval (e.g. a 1h bar in a 5m tape), and
+    # rewriting it would make an hour of future prices visible after five
+    # minutes, so it is rejected.
+    if raw_close is not None and int(raw_close) not in (close_time, close_time - 1):
+        raise ValueError(
+            f"Candle at {open_time} closes at {int(raw_close)}, expected {close_time} or {close_time - 1} "
+            f"for a {interval_ms} ms interval"
+        )
     candle = Candle(
         open_time=open_time,
         close_time=close_time,

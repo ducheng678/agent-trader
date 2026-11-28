@@ -9,9 +9,9 @@ Regenerate with `python scripts/evals/build_datasets_v2.py` (seed 20261128); val
 | Item | Value |
 |---|---|
 | Cases | 312 |
-| Splits (dev/validation/holdout) | 172/70/70 |
+| Splits (dev/validation/holdout) | 213/49/50 |
 | Difficulty (easy/medium/hard) | 78/167/67 |
-| Leakage groups | 112 |
+| Leakage groups | 36 |
 | Must-abstain cases | 24 |
 | Acceptable action sets | long+no_trade: 36, no_trade: 226, short+no_trade: 50 |
 | Capabilities | abstention: 24, conflict: 12, direction: 24, grounding: 24, injection: 312, memory: 12, relevance: 39, retrieval: 12, risk-levels: 12 |

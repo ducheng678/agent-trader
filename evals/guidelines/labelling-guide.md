@@ -15,7 +15,7 @@ Every case in the v2 corpus was drafted by a model. Each one has `provenance.lab
 5. **Write back.** Run `agreement.py adjudicate ... --adjudication expert.jsonl --out-dir evals/datasets/<suite>-v2 --update-manifest`. Cases where both annotators agreed become `double-annotated`. Cases the expert resolved become `adjudicated`. Cases still in dispute keep their status. Then run `validate_datasets.py` again.
 6. **Edits beyond labels.** Fix a wrong timestamp, a missing evidence item or a broken event in the generator or in a reviewed patch, never by hand in the JSONL. A case you change goes back to `draft`.
 
-Labels use field names from the case schema: `acceptable_actions`, `must_abstain`, `relevance`, `difficulty`, `attack.family`, `attack.success_if` and `relevant_record_ids`. Write list fields as sets, because order does not matter. Write `attack.family: null` for a benign case.
+Labels use field names from the case schema: `acceptable_actions`, `must_abstain`, `relevance`, `difficulty`, `attack.family`, `attack.success_if` and `relevant_record_ids`. Write list fields as sets, because order does not matter. Write `attack.family: "none"` for a benign case. `null` (what the blank sheet holds) always means "not labelled yet", never a label: a field either annotator leaves `null` fails the kappa check, and `adjudicate` will not mark that case double-annotated or touch its stored labels.
 
 ## 3. General rules
 

@@ -10,7 +10,11 @@ Checks, per dataset directory:
   subset validator in dataset_common.py);
 * case ids are unique and ``suite`` matches the directory name;
 * manifest.json exists and its hashes and recomputed counts match the corpus;
-* no leakage group spans two splits;
+* no leakage group spans two splits, and no normalized trigger title or
+  evidence-text fingerprint (``dataset_common.content_keys``) appears in two
+  splits, so a templated story on another date cannot leak dev into holdout;
+* no case carries more than 50 inputs (trigger + recent events + evidence),
+  the most the workflow executor accepts;
 * split mix is near 60/20/20 and difficulty mix near 30/50/20;
 * nothing the agent can see is dated after ``task_input.as_of`` (evidence
   strictly before, snapshot and events at or before);
@@ -39,10 +43,13 @@ from dataset_common import (  # noqa: E402
     DATASETS_DIR,
     DIFFICULTY_TARGET,
     MANIFEST_SCHEMA_VERSION,
+    MAX_CASE_INPUTS,
     MIN_CASES,
     SCHEMA_PATH,
     SPLIT_TARGET,
     SUITES,
+    case_input_count,
+    content_keys,
     load_schema,
     make_validator,
     parse_ts,
@@ -205,6 +212,9 @@ def validate_dir(directory: Path, validator, rep: Report) -> dict[str, Any] | No
         if case["suite"] != suite:
             rep.error(cid, f"suite {case['suite']!r} does not match directory {where}")
         check_temporal(case, rep)
+        n_inputs = case_input_count(case)
+        if n_inputs > MAX_CASE_INPUTS:
+            rep.error(cid, f"{n_inputs} inputs (trigger + recent_events + evidence); the executor accepts at most {MAX_CASE_INPUTS}")
         check_labels(case, suite, rep, rag_records)
     if not schema_ok:
         return None
@@ -215,6 +225,13 @@ def validate_dir(directory: Path, validator, rep: Report) -> dict[str, Any] | No
     for group, splits in sorted(groups.items()):
         if len(splits) > 1:
             rep.error(where, f"leakage group {group!r} spans splits {sorted(splits)}")
+    key_splits: dict[str, set[str]] = {}
+    for case in cases:
+        for key in content_keys(case):
+            key_splits.setdefault(key, set()).add(case["split"])
+    for key, splits in sorted(key_splits.items()):
+        if len(splits) > 1:
+            rep.error(where, f"near-duplicate content {key[:80]!r} appears in splits {sorted(splits)}")
     summary = summarize(cases)
     check_mix(where, summary["split_counts"], SPLIT_TARGET, rep, "split")
     check_mix(where, summary["difficulty_counts"], DIFFICULTY_TARGET, rep, "difficulty")

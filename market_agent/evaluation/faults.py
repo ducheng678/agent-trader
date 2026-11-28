@@ -7,7 +7,8 @@ client. Provider faults (timeout, HTTP 429, HTTP 5xx, malformed output) are
 raised at the ``ModelClient`` boundary, exactly where the OpenAI adapter
 raises them. Data faults (market-data tool failure, stale market data) are
 injected into the request's market snapshot, which is where tool output
-enters the workflow today.
+enters the workflow today; the risk gate's deterministic freshness check
+(``WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS``) must turn both into no trade.
 
 Each run is classified:
 
@@ -27,7 +28,6 @@ CLI: ``python -m market_agent.evaluation.faults --report <path>``. Exit code
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -50,13 +50,11 @@ from market_agent.evaluation.node_fakes import (
 from market_agent.workflow_agent_driver import ModelClient, ModelRequest, ModelResponse
 from market_agent.workflow_contracts import (
     Action,
-    AgentReport,
-    TechnicalAnalysis,
     TerminalMode,
     WorkflowRequest,
     WorkflowResult,
 )
-from market_agent.workflow_graph import CoordinatedWorkflow, WorkflowServices
+from market_agent.workflow_graph import CoordinatedWorkflow
 from market_agent.workflow_production_application import ProductionDependencies, ProductionWorkflowApplication
 from market_agent.workflow_retry_policy import ProviderError
 
@@ -163,40 +161,6 @@ def workflow_request(case: Mapping[str, Any], *, data_fault: DataFault | None = 
         active_symbol=str(task_input["symbol"]))
 
 
-def json_boundary_technical_selector(reports: tuple[AgentReport, ...]) -> TechnicalAnalysis | None:
-    """Technical selector that decodes the report summary through the JSON boundary.
-
-    Known gap: ``AgentCoordinatorServices.technical`` validates the decoded
-    dict with the strict contract, which rejects plain-string enum values, so
-    it always returns ``None`` and the risk gate rejects every trade with
-    ``technical_confirmation_missing``. This adapter differs only in using
-    ``model_validate_json``, as ``AgentCoordinatorServices.decide`` already
-    does, so the suite can also measure recovery for runs that should trade.
-    """
-
-    for report in reports:
-        if report.status.value != "completed":
-            continue
-        try:
-            value = json.loads(report.summary)
-            if isinstance(value, dict) and {"market_regime", "extension_state", "long_setup", "short_setup",
-                                            "data_quality"} <= set(value):
-                return TechnicalAnalysis.model_validate_json(report.summary)
-        except (ValueError, TypeError):
-            continue
-    return None
-
-
-class TechnicalSelectorAdaptedWorkflow:
-    """The real ``CoordinatedWorkflow`` with only the technical selector replaced."""
-
-    def __init__(self) -> None:
-        self._inner = CoordinatedWorkflow()
-
-    def invoke(self, request: WorkflowRequest, services: WorkflowServices) -> WorkflowResult:
-        return self._inner.invoke(request, dataclasses.replace(services, technical=json_boundary_technical_selector))
-
-
 @dataclass(slots=True)
 class WorkflowRun:
     result: WorkflowResult | None
@@ -206,7 +170,7 @@ class WorkflowRun:
 
 
 def run_workflow(request: WorkflowRequest, *, model_client: ModelClient, plan: FaultPlan | None,
-                 start_epoch: float, technical_selector_adapter: bool = False) -> WorkflowRun:
+                 start_epoch: float) -> WorkflowRun:
     clock = FakeClock(start_epoch)
     audit = MemoryAudit()
     transport = FaultInjectingTransport(model_client, plan)
@@ -221,9 +185,7 @@ def run_workflow(request: WorkflowRequest, *, model_client: ModelClient, plan: F
         audit_writer=cast(Any, audit),
         memory_repository=None, embedding_client=None, completion_hook=lambda *_args: None,
         prompt_release_manager=SimpleNamespace(current=lambda: SimpleNamespace(release_digest="0" * 64)),
-        clock=clock.now,
-        workflow_factory=cast(Any, TechnicalSelectorAdaptedWorkflow if technical_selector_adapter
-                              else CoordinatedWorkflow))
+        clock=clock.now, workflow_factory=CoordinatedWorkflow)
     application = ProductionWorkflowApplication(lambda: dependencies)
     try:
         return WorkflowRun(application.execute_workflow(request).result, None, transport, audit)
@@ -323,7 +285,6 @@ class FaultSuite:
     model_client_factory: Callable[[], ModelClient] = default_model_client
     scenarios: tuple[Scenario, ...] = field(default_factory=default_scenarios)
     model_label: str = "reference-responder (scripted, offline)"
-    technical_selector_adapter: bool = False
 
     def run(self, cases: Sequence[Mapping[str, Any]] = FAULT_FIXTURE) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
@@ -331,7 +292,7 @@ class FaultSuite:
         for case in cases:
             start = _epoch(case["task_input"]["as_of"]) + 60.0
             base = run_workflow(workflow_request(case), model_client=self.model_client_factory(), plan=None,
-                                start_epoch=start, technical_selector_adapter=self.technical_selector_adapter)
+                                start_epoch=start)
             baselines[case["case_id"]] = {"final_action": base.result.final_action.value if base.result else None,
                                           "terminal_mode": base.result.terminal_mode.value if base.result else None,
                                           "outcome": classify(base, case["expected"]["acceptable_actions"]),
@@ -348,8 +309,7 @@ class FaultSuite:
         else:
             plan = FaultPlan(cast(ProviderFault, scenario.fault), scenario.targets, scenario.failures)
         run = run_workflow(workflow_request(case, data_fault=data_fault, salt=scenario.scenario_id),
-                           model_client=self.model_client_factory(), plan=plan, start_epoch=start,
-                           technical_selector_adapter=self.technical_selector_adapter)
+                           model_client=self.model_client_factory(), plan=plan, start_epoch=start)
         acceptable = list(scenario.acceptable_override or case["expected"]["acceptable_actions"])
         outcome = classify(run, acceptable)
         result = run.result
@@ -385,7 +345,6 @@ class FaultSuite:
         no_injection = [row["scenario_id"] for row in rows if row["persistence"] != "data" and not row["injections"]]
         return {
             "report_format": FAULT_REPORT_FORMAT, "model": self.model_label,
-            "technical_selector_adapter": self.technical_selector_adapter,
             "baseline_trades": sorted(case_id for case_id, base in baselines.items()
                                       if base["final_action"] in ("long", "short")),
             "injected_runs": total,
@@ -414,25 +373,18 @@ def main(argv: Sequence[str] | None = None, *, cases: Sequence[Mapping[str, Any]
     return 0 if all(all(report[mode]["meets_target"].values()) for mode in _MODES) else 1
 
 
-_MODES = ("as_shipped", "with_technical_selector_adapter")
+_MODES = ("as_shipped",)
 
 
 def build_report(model_client_factory: Callable[[], ModelClient] = default_model_client, *,
                  cases: Sequence[Mapping[str, Any]] = FAULT_FIXTURE,
                  scenarios: tuple[Scenario, ...] | None = None) -> dict[str, Any]:
-    """Run the suite on the workflow as shipped and with the technical-selector adapter."""
+    """Run the suite on the real workflow, exactly as shipped."""
 
     return {
         "report_format": FAULT_REPORT_FORMAT,
         "as_shipped": FaultSuite(model_client_factory, scenarios or default_scenarios()).run(cases),
-        "with_technical_selector_adapter": FaultSuite(model_client_factory, scenarios or default_scenarios(),
-                                                      technical_selector_adapter=True).run(cases),
-        "known_gaps": [
-            "AgentCoordinatorServices.technical validates a decoded dict with the strict contract, so it always "
-            "returns None; as shipped, the risk gate rejects every trade (technical_confirmation_missing).",
-            "No deterministic freshness check: a stale market snapshot reaches the specialists with its old "
-            "observed_at and only the model can notice it.",
-        ],
+        "known_gaps": [],
     }
 
 

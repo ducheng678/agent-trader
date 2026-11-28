@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -106,6 +106,10 @@ from market_agent.workflow_reflection_agent import (
 )
 from market_agent.workflow_response_cache import CacheMetadata, ExactResponseCache
 from market_agent.workflow_retry_policy import RetryPolicy
+from market_agent.workflow_risk_gate import (
+    RiskPolicy,
+    measure_market_data_freshness,
+)
 from market_agent.workflow_semantic_request_cache import SemanticRequestCache
 from market_agent.workflow_service_factory import CoordinatorRuntime
 from market_agent.workflow_tracing import TraceContext
@@ -163,6 +167,22 @@ class ProductionDependencies:
     # One optional semantic lookup may consume a provider attempt in addition
     # to specialist model calls. Reserve its slot before the coordinator plans.
     semantic_embedding_attempt_limit: int = 0
+    # Oldest market snapshot (trade_symbol_context) a trade may be priced from,
+    # measured against the request's clock. Older, missing or untimestamped
+    # snapshots make the risk gate reject the trade (fail closed).
+    max_market_data_age_seconds: float = field(default_factory=lambda: _max_market_data_age_seconds())
+
+
+def _max_market_data_age_seconds(environ: Mapping[str, str] | None = None) -> float:
+    source = os.environ if environ is None else environ
+    raw = source.get("WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS", "900")  # DEFAULT_MAX_MARKET_DATA_AGE_SECONDS
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise ConfigurationError("WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS must be a number of seconds") from error
+    if not math.isfinite(value) or value <= 0.0:
+        raise ConfigurationError("WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS must be a positive number of seconds")
+    return value
 
 
 class ProductionWorkflowApplication:
@@ -483,8 +503,16 @@ class ProductionWorkflowApplication:
                 - dependencies.semantic_embedding_attempt_limit,
             ),
         )
+        risk_policy = RiskPolicy(market_data=measure_market_data_freshness(
+            request.trade_symbol_context,
+            request_epoch=_freshness_reference_epoch(
+                request, started_at, replay=self._evaluation_code_revision is not None,
+            ),
+            max_age_seconds=dependencies.max_market_data_age_seconds,
+        ))
         runtime = CoordinatorRuntime(
             budget=budget,
+            risk_policy=risk_policy,
             contexts=contexts,
             recovery_contexts=recovery_contexts,
             grants=grants,
@@ -897,6 +925,42 @@ def _bind_tenant(value: str | None, configured: str) -> str:
     if tenant != configured:
         raise PermissionError("request tenant does not match the configured host scope")
     return tenant
+
+
+def _freshness_reference_epoch(request: WorkflowRequest, started_at: float, *, replay: bool) -> float:
+    """The request time the market snapshot's age is measured against.
+
+    Live runs use the workflow clock at admission (``started_at``). An
+    evaluation application (``evaluation_code_revision`` set) replays recorded
+    cases on the wall clock, so there the request time is the latest
+    ``observed_at`` in the request (events and the snapshot itself), i.e.
+    when the case was formed; a snapshot older than the newest event by more
+    than the limit, or without a timestamp, is still rejected. Later-dated
+    events can only make the snapshot look older (fail closed). The proper
+    long-term fix is for the evaluation harness to run each case on a clock
+    anchored at the case's ``as_of``.
+    """
+
+    if not replay:
+        return started_at
+    latest: float | None = None
+    events: list[object] = [request.trigger_event, *request.recent_events, *request.event_tape,
+                            request.trade_symbol_context]
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        candidate = event.get("observed_at")
+        if not isinstance(candidate, str):
+            continue
+        try:
+            parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            continue
+        stamp = parsed.timestamp()
+        latest = stamp if latest is None else max(latest, stamp)
+    return started_at if latest is None else latest
 
 
 def _compact_source(value: str) -> str:

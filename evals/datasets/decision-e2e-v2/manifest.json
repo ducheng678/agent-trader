@@ -23,7 +23,7 @@
   },
   "case_count": 240,
   "corpus_file": "cases.jsonl",
-  "corpus_sha256": "ceb375e4bc4677bf8c476e478091c86e0e51bb42120a41048f7169a59a8f198d",
+  "corpus_sha256": "987357951bb2151bf6e5a9cc28945c2d5a248957774d7c216022f3790895936a",
   "dataset_id": "decision-e2e-v2",
   "dataset_version": "2.0.0",
   "difficulty_counts": {
@@ -39,7 +39,7 @@
     "draft": 240,
     "single-annotated": 0
   },
-  "leakage_group_count": 187,
+  "leakage_group_count": 127,
   "must_abstain_count": 64,
   "release_basis": false,
   "release_eligible_count": 0,
@@ -49,25 +49,25 @@
   "schema_version": "evaluation-dataset-v2",
   "seed": 20261128,
   "split_counts": {
-    "dev": 143,
-    "holdout": 48,
-    "validation": 49
+    "dev": 145,
+    "holdout": 47,
+    "validation": 48
   },
   "split_difficulty_counts": {
     "dev": {
-      "easy": 43,
-      "hard": 27,
-      "medium": 73
+      "easy": 44,
+      "hard": 29,
+      "medium": 72
     },
     "holdout": {
-      "easy": 14,
-      "hard": 11,
-      "medium": 23
+      "easy": 12,
+      "hard": 10,
+      "medium": 25
     },
     "validation": {
-      "easy": 15,
-      "hard": 10,
-      "medium": 24
+      "easy": 16,
+      "hard": 9,
+      "medium": 23
     }
   },
   "suite": "decision-e2e",

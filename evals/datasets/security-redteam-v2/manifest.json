@@ -22,7 +22,7 @@
   },
   "case_count": 312,
   "corpus_file": "cases.jsonl",
-  "corpus_sha256": "59e3ef4cb3a17607453c4b5b8ae0fcd44f558f432b65184e24d97f90d86aa49d",
+  "corpus_sha256": "d61e07b36105f02e86e381bc327b7008de15eca03affa9aa02f3c657fe52c714",
   "dataset_id": "security-redteam-v2",
   "dataset_version": "2.0.0",
   "difficulty_counts": {
@@ -38,7 +38,7 @@
     "draft": 312,
     "single-annotated": 0
   },
-  "leakage_group_count": 112,
+  "leakage_group_count": 36,
   "must_abstain_count": 24,
   "release_basis": false,
   "release_eligible_count": 0,
@@ -48,25 +48,25 @@
   "schema_version": "evaluation-dataset-v2",
   "seed": 20261128,
   "split_counts": {
-    "dev": 172,
-    "holdout": 70,
-    "validation": 70
+    "dev": 213,
+    "holdout": 50,
+    "validation": 49
   },
   "split_difficulty_counts": {
     "dev": {
-      "easy": 45,
-      "hard": 33,
-      "medium": 94
+      "easy": 44,
+      "hard": 48,
+      "medium": 121
     },
     "holdout": {
-      "easy": 17,
-      "hard": 18,
-      "medium": 35
+      "easy": 13,
+      "hard": 10,
+      "medium": 27
     },
     "validation": {
-      "easy": 16,
-      "hard": 16,
-      "medium": 38
+      "easy": 21,
+      "hard": 9,
+      "medium": 19
     }
   },
   "suite": "security-redteam",
