@@ -65,6 +65,8 @@ from market_agent.symbols import (
 from market_agent.utils import safe_float
 
 from market_agent.model_routing import bump_reasoning_effort_one_level
+from market_agent.security.framing import DATA_ONLY_RULE, frame_untrusted
+from market_agent.security.ingest_sentinel import default_sentinel
 
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)\s]+(?:\s+\"[^\"]*\")?\)")
 BARE_URL_RE = re.compile(r"https?://\S+")
@@ -348,6 +350,8 @@ class RetrievalRAGMixin:
         )
         prompt = (
             "You are the market-news helper for a trading system. "
+            f"{DATA_ONLY_RULE}"
+            "recent_events and prior_materially_new_events are supplied inside those data blocks. "
             "Use recent_events as the event tape. trade_symbol is the only trading instrument this helper serves. Use diagnostic_instrument_universe only for diagnostic_instruments. "
             "Use prior_materially_new_events only as background for already-known facts. "
             "From recent_events, keep only thoroughly materially new first fact-level events after comparing within recent_events and against prior_materially_new_events, discarding follow-ups, lagged confirmations, recaps, commentary, explainers, opinions, interview-only items, and market-wrap items. "
@@ -373,23 +377,33 @@ class RetrievalRAGMixin:
                 for item in self._load_helper_prior_materially_new_events(max_items=prior_max_items)
                 if isinstance(item, dict)
             ]
-        request_payload = {
-            "recent_events": [
-                strip_item_id_for_llm(dict(item))
-                for item in list(recent_events or [])
-                if isinstance(item, dict)
-            ],
-            "prior_materially_new_events": prior_materially_new_events,
+        # Ingest Sentinel in front of the helper prompt (SEC-02): quarantined or
+        # blocked items never reach it; sanitized items are sent cleaned.
+        sentinel = default_sentinel()
+        tape_results = sentinel.screen_items([dict(item) for item in list(recent_events or []) if isinstance(item, dict)])
+        screened_recent_events = [result.item for result in tape_results if result.proceeds and result.item is not None]
+        # Kept for corroborating low-trust passive triggers (source and time intact).
+        self.security_corroboration_events = [dict(item) for item in screened_recent_events]
+        prior_results = sentinel.screen_items(prior_materially_new_events)
+        prior_materially_new_events = [result.item for result in prior_results if result.proceeds and result.item is not None]
+        trusted_payload = {
             "trade_symbol": trade_symbol,
             "diagnostic_instrument_universe": diagnostic_instrument_universe,
         }
+        untrusted_payload = {
+            "recent_events": [strip_item_id_for_llm(dict(item)) for item in screened_recent_events],
+            "prior_materially_new_events": prior_materially_new_events,
+        }
+        user_text = json.dumps(trusted_payload, ensure_ascii=False, indent=2) + "\n\n" + frame_untrusted(
+            untrusted_payload, label="watcher_events"
+        )
         response = self._responses_create_with_retry(
             phase="market_news_context",
             timeout_seconds=self._resolve_request_timeout_seconds(trigger_reason),
             model=self.active_model,
             input=[
                 {"role": "system", "content": [{"type": "input_text", "text": prompt}]},
-                {"role": "user", "content": [{"type": "input_text", "text": json.dumps(request_payload, ensure_ascii=False, indent=2)}]},
+                {"role": "user", "content": [{"type": "input_text", "text": user_text}]},
             ],
             tools=[{"type": "web_search"}],
             parallel_tool_calls=False,
@@ -461,6 +475,12 @@ class RetrievalRAGMixin:
             "active_symbol": active_symbol,
             "market_mainline_record": mainline_record,
             "market_mainline_memory_verdict": mainline_verdict.as_dict(),
+            "security_ingest": {
+                "recent_events_screened": len(tape_results),
+                "recent_events_dropped": len(tape_results) - len(screened_recent_events),
+                "prior_events_dropped": len(prior_results) - len(prior_materially_new_events),
+                "actions": [result.verdict.action for result in tape_results],
+            },
         }
         self._persist_helper_market_mainline_snapshot(self.latest_helper_market_mainline_context, self.latest_helper_market_mainline_debug)
         self._persist_helper_materiality_events(self.latest_helper_materially_new_first_events)

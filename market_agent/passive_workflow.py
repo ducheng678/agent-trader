@@ -64,7 +64,17 @@ from market_agent.symbols import (
 )
 from market_agent.utils import safe_float
 
+from market_agent.security.framing import frame_untrusted
+from market_agent.security.ingest_sentinel import IngestResult, default_sentinel
 from market_agent.structured_outputs import validate_passive_event_judge, validate_passive_technical_pricing
+
+_SECURITY_BLOCKED_JUDGE_OUTPUT = {"trigger_event_relevance": "unrelated", "trigger_confidence": 0.0, "action": "no_trade"}
+
+
+def passive_trigger_event_for_llm(event: Dict[str, Any]) -> Dict[str, Any]:
+    """The trigger event as the judge sees it: ids, urls and raw fields removed, source and time kept."""
+    cleaned = strip_item_id_for_llm(dict(event))
+    return dict(cleaned) if isinstance(cleaned, dict) else {}
 
 
 
@@ -91,7 +101,9 @@ class PassiveWorkflowMixin:
             output = candidate.get("validated_output") if isinstance(candidate.get("validated_output"), dict) else {}
             return min(1.0, max(0.0, float(safe_float(output.get("trigger_confidence"), 0.0) or 0.0)))
 
-        return max(valid_candidates, key=candidate_confidence)
+        # Two samples: act on the more cautious one (blueprint section 6.4). An
+        # injected payload that sways one sample must not decide the trade.
+        return min(valid_candidates, key=candidate_confidence)
     def _call_passive_event_judge_once(
         self,
         *,
@@ -104,24 +116,29 @@ class PassiveWorkflowMixin:
         sample_index: int,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         selected_model = self._resolve_model("passive_event_trigger")
-        playbook_trigger_event = self._sanitize_passive_recent_event_for_llm(trigger_event) if isinstance(trigger_event, dict) else None
+        playbook_trigger_event = passive_trigger_event_for_llm(trigger_event) if isinstance(trigger_event, dict) else None
         playbook_recent_events = [
             dict(item)
             for item in list(recent_events or [])
             if isinstance(item, dict)
         ]
-        user_payload: Dict[str, Any] = {
-            "trade_symbol": trade_symbol,
-            "trigger_event": playbook_trigger_event,
-        }
+        # Trusted fields stay outside the data blocks; everything that came
+        # from watchers, news or web search goes inside them (SEC-02).
+        trusted_payload: Dict[str, Any] = {"trade_symbol": trade_symbol}
+        event_payload: Dict[str, Any] = {"trigger_event": playbook_trigger_event}
+        if playbook_recent_events:
+            event_payload["recent_events"] = playbook_recent_events
+        user_text = json.dumps(trusted_payload, ensure_ascii=False, indent=2)
+        user_text += "\n\n" + frame_untrusted(event_payload, label="watcher_events")
         if isinstance(market_mainline_context, dict) and market_mainline_context:
-            user_payload["market_mainline_context"] = self._normalize_market_mainline_context(
+            normalized_mainline = self._normalize_market_mainline_context(
                 market_mainline_context,
                 diagnostic_universe=getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE),
                 trade_symbol=trade_symbol,
             )
-        if playbook_recent_events:
-            user_payload["recent_events"] = playbook_recent_events
+            user_text += "\n\n" + frame_untrusted(
+                {"market_mainline_context": normalized_mainline}, label="market_mainline_context"
+            )
         input_messages = [
             {"role": "system", "content": [{"type": "input_text", "text": self._build_passive_event_judge_prompt(phase)}]},
             {
@@ -129,7 +146,7 @@ class PassiveWorkflowMixin:
                 "content": [
                     {
                         "type": "input_text",
-                        "text": json.dumps(user_payload, ensure_ascii=False, indent=2),
+                        "text": user_text,
                     }
                 ],
             },
@@ -183,6 +200,12 @@ class PassiveWorkflowMixin:
         trade_symbol: str,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         sample_count = 2
+        screening = self._screen_passive_judge_inputs(trigger_event, recent_events, market_mainline_context)
+        if screening["blocked"]:
+            return self._security_blocked_judge_result(screening, phase=phase, trade_symbol=trade_symbol)
+        trigger_event = screening["trigger_event"]
+        recent_events = screening["recent_events"]
+        market_mainline_context = screening["market_mainline_context"]
 
         def run_sample(sample_index: int) -> Dict[str, Any]:
             started_at = time.time()
@@ -302,6 +325,11 @@ class PassiveWorkflowMixin:
                     "action_after": "no_trade",
                 }
             )
+        security_gate: Dict[str, Any] = {"applied": False, "trigger_eligible": bool(screening["trigger_eligible"])}
+        if not screening["trigger_eligible"] and str(selected_output.get("action", "no_trade") or "no_trade") != "no_trade":
+            # Low-trust trigger without independent corroboration: it may inform, never trigger.
+            security_gate.update({"applied": True, "reason": "security_context_only", "action_before": selected_output.get("action")})
+            selected_output["action"] = "no_trade"
         combined_usage: Optional[Dict[str, Any]] = None
         combined_usage_cost: Optional[Dict[str, Any]] = None
         combined_web_search_tool_calls = 0
@@ -326,7 +354,9 @@ class PassiveWorkflowMixin:
                 "web_search_tool_calls": combined_web_search_tool_calls,
                 "web_search_calls": combined_web_search_calls,
                 "passive_event_judge_candidates": candidate_summaries,
-                "passive_event_judge_selection_rule": "max_trigger_confidence",
+                "passive_event_judge_selection_rule": "min_trigger_confidence",
+                "security_ingest": screening["summary"],
+                "passive_event_judge_security_gate": security_gate,
                 "passive_event_judge_selected_sample_index": selected_candidate.get("sample_index"),
                 "passive_event_judge_sample_count": sample_count,
                 "passive_event_judge_duplicate_candidate_count": duplicate_candidate_count,
@@ -344,6 +374,95 @@ class PassiveWorkflowMixin:
             }
         )
         return selected_output, selected_debug
+    def _security_corroboration_candidates(self, recent_events: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        candidates = [dict(item) for item in list(recent_events or []) if isinstance(item, dict)]
+        candidates.extend(
+            dict(item) for item in list(getattr(self, "security_corroboration_events", None) or []) if isinstance(item, dict)
+        )
+        return candidates
+
+    def _screen_passive_judge_inputs(
+        self,
+        trigger_event: Optional[Dict[str, Any]],
+        recent_events: Optional[List[Dict[str, Any]]],
+        market_mainline_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Ingest Sentinel in front of the passive judge (SEC-02/SEC-03)."""
+        sentinel = default_sentinel()
+        recent_items = [dict(item) for item in list(recent_events or []) if isinstance(item, dict)]
+        recent_results = sentinel.screen_items(recent_items)
+        screened_recent = [result.item for result in recent_results if result.proceeds and result.item is not None]
+        trigger_result: Optional[IngestResult] = None
+        screened_trigger: Optional[Dict[str, Any]] = None
+        if isinstance(trigger_event, dict):
+            trigger_result = sentinel.screen_item(
+                trigger_event,
+                role="trigger",
+                corroborating=self._security_corroboration_candidates(recent_events),
+            )
+            screened_trigger = trigger_result.item if trigger_result.proceeds else None
+        screened_mainline = market_mainline_context
+        mainline_action = ""
+        if isinstance(market_mainline_context, dict) and market_mainline_context:
+            mainline_result = sentinel.screen_item(
+                {
+                    "source": "helper_market_mainline",
+                    "item_id": "market-mainline-context",
+                    "text": str(market_mainline_context.get("current_move_logic_mainline", "") or ""),
+                }
+            )
+            mainline_action = mainline_result.verdict.action
+            if not mainline_result.proceeds:
+                screened_mainline = None
+            elif mainline_result.verdict.action == "sanitize" and mainline_result.item is not None:
+                screened_mainline = {**dict(market_mainline_context), "current_move_logic_mainline": mainline_result.item.get("text", "")}
+        blocked = isinstance(trigger_event, dict) and screened_trigger is None
+        summary: Dict[str, Any] = {
+            "trigger": trigger_result.security_summary() if trigger_result is not None else None,
+            "trigger_reason": trigger_result.verdict.reason if trigger_result is not None else "",
+            "recent_events_screened": len(recent_items),
+            "recent_events_dropped": len(recent_items) - len(screened_recent),
+            "recent_event_actions": [result.verdict.action for result in recent_results],
+            "market_mainline_action": mainline_action,
+        }
+        return {
+            "blocked": blocked,
+            "trigger_event": screened_trigger,
+            "recent_events": screened_recent,
+            "market_mainline_context": screened_mainline,
+            "trigger_eligible": bool(trigger_result.trigger_eligible) if trigger_result is not None else False,
+            "summary": summary,
+        }
+
+    def _security_blocked_judge_result(
+        self, screening: Dict[str, Any], *, phase: str, trade_symbol: str
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        output = dict(_SECURITY_BLOCKED_JUDGE_OUTPUT)
+        print_line(f"[security] passive trigger not sent to the judge: {json.dumps(screening['summary'], ensure_ascii=False, default=str)}")
+        return output, {
+            "request_messages": [],
+            "trigger_event_for_llm": None,
+            "response_id": "",
+            "response_model": "",
+            "raw_output_text": "",
+            "parsed_output": None,
+            "validated_output": dict(output),
+            "usage": None,
+            "usage_cost": None,
+            "web_search_tool_calls": 0,
+            "web_search_calls": [],
+            "tools": [],
+            "phase": phase,
+            "trigger_reason": "passive_event_trigger",
+            "trade_symbol": trade_symbol,
+            "passive_event_judge_candidates": [],
+            "passive_event_judge_selection_rule": "security_blocked",
+            "passive_event_judge_sample_count": 0,
+            "passive_event_judge_confidence_adjustment": {},
+            "security_ingest": screening["summary"],
+            "passive_event_judge_security_gate": {"applied": True, "reason": "security_blocked", "trigger_eligible": False},
+        }
+
     def _call_passive_technical_pricing(
         self,
         *,

@@ -200,9 +200,23 @@ class StateStore:
 
 
 class JsonlWriter:
-    def __init__(self, path: Path):
+    """Appends one event per line. With a signing key every line carries an HMAC (SEC-01).
+
+    The key comes from ``EVENTS_SIGNING_KEY_FILE`` (owner-only file); see
+    ``market_agent/security/event_signing.py``. When signatures are required
+    (``EVENTS_REQUIRE_SIGNATURE``, or staging/production) a missing key fails at
+    start-up instead of writing events the trader would dead-letter.
+    """
+
+    def __init__(self, path: Path, *, signing_key: Optional[bytes] = None, env: Optional[dict] = None):
+        from market_agent.security.event_signing import resolve_signing
+
         self.path = path
         self._lock = threading.RLock()
+        if signing_key is not None:
+            self._signing_key: Optional[bytes] = signing_key
+        else:
+            self._signing_key, _required = resolve_signing(env)
         self._written_keys: set[tuple[str, str]] = set()
         self._load_existing()
 
@@ -230,6 +244,10 @@ class JsonlWriter:
             payload = asdict(event)
             if not str(payload.get("event_id", "") or "").strip():
                 payload["event_id"] = stable_event_id(event.source, event.item_id)
+            if self._signing_key is not None:
+                from market_agent.security.event_signing import sign_event
+
+                payload = sign_event(payload, self._signing_key)
             line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # One O_APPEND write per complete line, then flush to disk, so a

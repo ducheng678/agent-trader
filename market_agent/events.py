@@ -333,7 +333,26 @@ class EventFileWatcher:
         dedup_capacity: int = DEFAULT_DEDUP_CAPACITY,
         persisted_dedup_keys: int = DEFAULT_PERSISTED_DEDUP_KEYS,
         consumer_name: str = "",
+        signing_key: Optional[bytes] = None,
+        require_signature: Optional[bool] = None,
     ):
+        # SEC-01: verify the watcher's HMAC on every line before anything else
+        # reads it. A missing key while signatures are required fails start-up.
+        if signing_key is None or require_signature is None:
+            from market_agent.security.event_signing import load_signing_key
+            from market_agent.security.event_signing import require_signature as _signature_required
+
+            if require_signature is None:
+                require_signature = _signature_required()
+            if signing_key is None:
+                signing_key = load_signing_key()
+        if require_signature and signing_key is None:
+            raise RuntimeError(
+                "event signatures are required (EVENTS_REQUIRE_SIGNATURE or MARKET_AGENT_ENVIRONMENT) "
+                "but EVENTS_SIGNING_KEY_FILE is not set"
+            )
+        self.signing_key: Optional[bytes] = signing_key
+        self.require_signature = bool(require_signature)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.touch(exist_ok=True)
@@ -391,6 +410,7 @@ class EventFileWatcher:
             "abandoned_in_flight_overflow": 0,
             "skipped_start_from_end": 0,
             "skipped_start_from_end_bytes": 0,
+            "bad_signature": 0,
         }
         self.expired_in_flight_on_start: List[Dict[str, Any]] = []
         self.resume_mode = ""
@@ -820,6 +840,14 @@ class EventFileWatcher:
         reason = validate_event_record(obj, required_fields=self.required_fields, max_text_chars=self.max_text_chars)
         if reason:
             return None, reason
+        from market_agent.security.event_signing import SIGNATURE_FIELD, verify_event
+
+        ok, signature_problem = verify_event(obj, self.signing_key, required=self.require_signature)
+        if not ok:
+            self.stats["bad_signature"] = self.stats.get("bad_signature", 0) + 1
+            logger.warning("events line rejected: bad_signature (%s)", signature_problem)
+            return None, "bad_signature"
+        obj.pop(SIGNATURE_FIELD, None)
         return obj, ""
 
     def _event_age_seconds(self, obj: Dict[str, Any]) -> Optional[float]:

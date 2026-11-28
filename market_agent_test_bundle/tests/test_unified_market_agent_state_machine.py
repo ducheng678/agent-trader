@@ -1761,7 +1761,8 @@ def test_passive_irrelevant_writes_audit_history_with_llm_debug(uma, tmp_path):
     assert llm_debug["validated_playbook"]["trigger_event_relevance"] == "unrelated"
 
 
-def test_passive_event_judge_candidate_selection_uses_max_confidence():
+def test_passive_event_judge_candidate_selection_uses_min_confidence():
+    # SEC-02 (blueprint 6.4): act on the more cautious of the two samples.
     from market_agent.llm_engine import DiscretionaryLLMEngine
 
     selected = DiscretionaryLLMEngine._select_passive_event_judge_candidate(
@@ -1787,11 +1788,12 @@ def test_passive_event_judge_candidate_selection_uses_max_confidence():
         ]
     )
 
-    assert selected["sample_index"] == 2
-    assert selected["validated_output"]["action"] == "short"
+    assert selected["sample_index"] == 1
+    assert selected["validated_output"]["action"] == "no_trade"
 
 
-def test_passive_event_judge_candidate_selection_does_not_veto_relevant_with_duplicate():
+def test_passive_event_judge_candidate_selection_prefers_duplicate_over_relevant():
+    # SEC-02: the lower-confidence sample wins, so a duplicate verdict now vetoes the trade.
     from market_agent.llm_engine import DiscretionaryLLMEngine
 
     selected = DiscretionaryLLMEngine._select_passive_event_judge_candidate(
@@ -1817,8 +1819,8 @@ def test_passive_event_judge_candidate_selection_does_not_veto_relevant_with_dup
         ]
     )
 
-    assert selected["sample_index"] == 2
-    assert selected["validated_output"]["trigger_event_relevance"] == "relevant"
+    assert selected["sample_index"] == 1
+    assert selected["validated_output"]["trigger_event_relevance"] == "duplicate"
 
 
 def test_query_new_playbook_rejects_llm_selected_symbol_outside_fixed_trade_symbol(uma):
