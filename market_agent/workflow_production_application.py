@@ -970,7 +970,7 @@ def _compact_source(value: str) -> str:
 
 def _observed_at(value: object, fallback: datetime) -> tuple[datetime, str | None]:
     if isinstance(value, Mapping):
-        for key in ("observed_at", "timestamp", "created_at", "time"):
+        for key in ("observed_at", "timestamp", "created_at", "time", "published_at", "event_timestamp", "seen_at"):
             candidate = value.get(key)
             if isinstance(candidate, str):
                 try:
@@ -1004,13 +1004,65 @@ def _context_record(source_id: str, value: object, now: datetime) -> ContextReco
     )
 
 
+def _screened_external_values(request: WorkflowRequest) -> list[tuple[str, object]]:
+    """Ingest Sentinel in front of the governed context (SEC-02/SEC-03).
+
+    Watcher events are untrusted. Quarantined or blocked items are replaced by
+    a withheld marker that carries only the verdict; sanitized items carry the
+    cleaned text. Every surviving item keeps its source and timestamp and is
+    labelled with its trust tier and, for the trigger, whether it may trigger
+    a trade at all (a low-trust trigger without corroboration is context-only).
+    """
+    from market_agent.security.ingest_sentinel import IngestResult, default_sentinel
+
+    sentinel = default_sentinel()
+    external: list[tuple[str, object, str]] = []
+    if request.trigger_event is not None:
+        external.append(("trigger-event", request.trigger_event, "trigger"))
+    external.extend((f"event-tape-{index:03d}", item, "context") for index, item in enumerate(request.event_tape))
+    external.extend((f"recent-event-{index:03d}", item, "context") for index, item in enumerate(request.recent_events))
+    corroborating = [item for item in (*request.event_tape, *request.recent_events) if isinstance(item, Mapping)]
+    items = [value if isinstance(value, Mapping) else {"source": "unknown", "text": str(value)}
+             for _, value, _ in external]
+    context_indexes = [index for index, (_, _, role) in enumerate(external) if role == "context"]
+    results: dict[int, IngestResult] = dict(zip(
+        context_indexes, sentinel.screen_items([items[index] for index in context_indexes]),
+    ))
+    for index, (_, value, role) in enumerate(external):
+        if role == "trigger":
+            results[index] = sentinel.screen_item(
+                items[index], role="trigger", corroborating=[c for c in corroborating if c is not value],
+            )
+    values: list[tuple[str, object]] = []
+    for index, (source_id, _value, role) in enumerate(external):
+        item = items[index]
+        result = results[index]
+        security = result.security_summary()
+        if not result.proceeds or result.item is None:
+            values.append((f"{source_id}-withheld", {
+                "security_withheld": True,
+                "action": security["action"],
+                "labels": security["labels"],
+                "verdict_id": security["verdict_id"],
+            }))
+            continue
+        screened = dict(result.item)
+        screened["source"] = str(item.get("source", "") or "unknown")
+        screened["untrusted"] = True
+        screened["security"] = {
+            "action": security["action"],
+            "trust_tier": security["trust_tier"],
+            "verdict_id": security["verdict_id"],
+            **({"trigger_eligible": security["trigger_eligible"]} if role == "trigger" else {}),
+        }
+        values.append((source_id, screened))
+    return values
+
+
 def _request_context_records(request: WorkflowRequest, epoch: float) -> tuple[ContextRecord, ...]:
     now = datetime.fromtimestamp(epoch, timezone.utc)
     values: list[tuple[str, object]] = [("trigger-reason", {"value": request.trigger_reason})]
-    if request.trigger_event is not None:
-        values.append(("trigger-event", request.trigger_event))
-    values.extend((f"event-tape-{index:03d}", item) for index, item in enumerate(request.event_tape))
-    values.extend((f"recent-event-{index:03d}", item) for index, item in enumerate(request.recent_events))
+    values.extend(_screened_external_values(request))
     if request.trade_symbol_context is not None:
         values.append(("trade-symbol-context", request.trade_symbol_context))
     if request.active_symbol is not None:

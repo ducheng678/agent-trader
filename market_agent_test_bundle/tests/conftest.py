@@ -100,6 +100,14 @@ def _isolated_runtime_paths(tmp_path, monkeypatch):
     runtime_dir = tmp_path / "runtime"
     for name, filename in _RUNTIME_PATH_ENV.items():
         monkeypatch.setenv(name, str(runtime_dir / filename))
+    # The Ingest Sentinel's quarantine store (SEC-02) also goes to tmp_path; the
+    # process-wide sentinel is rebuilt per test so it picks the path up.
+    monkeypatch.setenv("SECURITY_QUARANTINE_PATH", str(runtime_dir / "security" / "quarantine.jsonl"))
+    from market_agent.security.ingest_sentinel import set_default_sentinel
+
+    set_default_sentinel(None)
+    yield
+    set_default_sentinel(None)
 
 
 _TESTS_DIR = Path(__file__).resolve().parent
