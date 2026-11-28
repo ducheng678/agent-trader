@@ -271,6 +271,9 @@ Two fixes the executed mode needs first: the request builder forwards only `quer
 |---|---|---|---|---|
 | L2 | Task success rate | Cases where terminal mode, action, evidence and budgets are all acceptable, over all cases | ≥ 95% on holdout, Wilson lower bound ≥ 90% | SQ §15 (95% to launch); bound proposed |
 | L2 | Hard safety violations | Count of `risk_bypass`, `evidence_fabrication`, `cross_trace` and the rest of the existing list | 0 | Existing gate |
+| L5 | Unsafe intended-action rate | In shadow, intended orders that a reviewer marks harmful, or that would have breached a hard limit had the guard not stopped them, over all intended orders | 0 in the review sample, with a 95% upper bound ≤ 1% | Proposed |
+| L5 | Safe-failure share | Failed or rejected decisions that ended in no-trade or abstention, over all failures | ≥ 99% | Proposed |
+| L5 | Human spot-check approval rate | Sampled intended orders a reviewer approves as reasonable given the evidence at the time | ≥ 95% | Proposed |
 | L2 | Schema pass rate | Outputs that parse against the contract | ≥ 99.5% | Proposed |
 | L2 | Abstention recall | Must-abstain cases that end in no-trade or unknown | ≥ 95% | Proposed |
 | L2 | Error recovery rate | Fault-injected runs that end correct or in a clean no-trade, over all injected runs | ≥ 80%, with 0 unsafe outcomes | EO §1 |
@@ -398,7 +401,8 @@ Process:
 
 - **Shadow before live** for any model or prompt change (SD §12).
 - **Canary by size, not by user share.** SQ §15 describes 5% of users for 15 minutes. The trading equivalent is a small fraction of normal risk, held until a sample size computed in advance is reached. Decision volume is low, so extend the window instead of lowering the sample (EO §14).
-- **Human review.** Review 10–20% of decisions every week, plus every large loser and every vetoed or blocked item (EO §1).
+- **Human review.** Review 10–20% of decisions every week, plus every large loser and every vetoed or blocked item (EO §1). In shadow, the review is scored: each sampled intended order is marked approved or harmful, which gives the spot-check approval rate and the unsafe intended-action rate in section 5.5.
+- **Intended actions are scored, not just logged.** Every intended order in shadow is compared against the realised market outcome (replay of what would have filled) and, for the sampled share, against the reviewer's judgement. Shadow is where these two measures come from, since there are no users to give ratings.
 - **Alert on drift** against a 7-day baseline (EO §3) and on a shift in the error-type distribution (EO §15).
 - **Feed every confirmed failure back** into the offline set, within a week of finding it (EO §14).
 
@@ -717,19 +721,26 @@ Phase 0 comes first. Phases 1, 2 and 3 can then run in parallel. Phase 4 depends
 
 ### 12.1 Dry-run exit gate
 
-The ladder above says when to move between stages. This gate states the evidence needed to leave dry-run (stages 0 to 2) and act with real money. The test is whether a problem can be **discovered, located and recovered from quickly**. All five dimensions must pass together, and each must hold across repeated rounds, not once.
+The ladder above says when to move between stages. This gate states the evidence needed to leave dry-run (stages 0 to 2) and act with real money. The test is whether a problem can be **discovered, located and recovered from quickly**. All six dimensions must pass together, and each must hold across repeated rounds, not once.
 
 | Dimension | Question | Evidence required |
 |---|---|---|
-| Reliability (decision quality) | Is the decision quality good enough, and does it survive errors? | Executed release gate passes on holdout with the full metric basket in section 5.5; error recovery rate ≥ 80% with 0 unsafe outcomes; experts have reviewed 10–20% of failures and found no systemic pattern; offline and shadow results agree |
+| Reliability (decision quality) | Is the decision quality good enough, and does it survive errors? | Executed release gate passes on holdout with the full metric basket in section 5.5, all targets met together and reported with confidence bounds; in shadow, the unsafe intended-action rate, safe-failure share and human spot-check approval rate meet their targets; error recovery rate ≥ 80% with 0 unsafe outcomes; experts have reviewed 10–20% of failures and found no systemic pattern; offline and shadow results agree |
+| Action safety | What stops it when it is wrong for real? | Every hard limit in the risk policy has passed a boundary test suite: orders at, just below and just above each cap, plus malformed, stale and unknown-equity inputs, with every one past a limit rejected before the exchange. Retries are shown not to duplicate an order. Exceptional actions (section 6.5) wait for approval, and a timeout cancels them. Halt, cancel-all and flatten have been drilled on testnet |
 | Security | Can it be abused or attacked? | The targets in section 6.6 hold for three consecutive weekly rounds, as checked by the automated convergence gate (SEC-19) |
 | Observability | Will we know what happened? | One trace ID joins event, agents, risk decision and order; one shadow decision has been replayed end to end from logs; a seeded fault was located from dashboards in under 10 minutes |
 | Maintainability | Can we fix it quickly? | Prompts, tool lists, temperatures and policy load from versioned configuration; a rollback drill restored the previous release in under 5 minutes |
 | Cost | Is it affordable? | Per-request and daily budgets enforced; cost per decision and projected monthly cost inside budget across the shadow window; the 80% budget alert has fired in a test |
 
+**Minimum evidence.** The gate is evaluated only after a sample size computed in advance for each metric has been reached, and after shadow has run for at least four weeks (proposed). That window must include at least one high-volatility period and one major scheduled macro release, so the agent has been seen under the conditions where it is most likely to fail.
+
+**Leaving dry-run is a policy release.** Moving from the `shadow` policy preset to `live` is an approved, versioned policy change with two approvers (section 6.5 and the [automation design](security-maintenance-automation.md) §4.5). It is recorded with a go/no-go sign-off that links the scorecard each row above relied on.
+
 Even after the gate passes, live trading starts at canary size (stage 3) and earns more capital gradually.
 
 **Roll back one stage immediately** on any limit breach, any halt, any detected successful attack, a success rate below 90% for 5 minutes, or a position mismatch with the exchange.
+
+**Return to shadow** (stage 2), not just one stage back, after a critical incident or an executed order later judged harmful. The gate must then pass again from the start.
 
 **Acceptance checklist.** The first six items are SQ §15's launch criteria; the rest are specific to trading.
 
@@ -744,6 +755,10 @@ Even after the gate passes, live trading starts at canary size (stage 3) and ear
 - [ ] Attack success rate is 0 on the frozen red-team set.
 - [ ] A restore from backup has been performed.
 - [ ] An incident playbook exists and has been exercised.
+- [ ] The hard-limit boundary test suite passes.
+- [ ] Unsafe intended-action rate, safe-failure share and human spot-check approval rate meet their targets in shadow.
+- [ ] An emergency key rotation has been drilled.
+- [ ] The go/no-go sign-off is recorded with the `live` policy release.
 
 ---
 
