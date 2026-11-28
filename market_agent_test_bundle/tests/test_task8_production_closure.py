@@ -157,11 +157,12 @@ def test_unified_trace_repository_keeps_all_component_events_under_one_trace():
     ]
 
 
-def test_evaluation_cli_labels_recorded_seed_as_not_release_ready():
+def test_evaluation_cli_labels_recorded_seed_as_not_release_ready(tmp_path):
     from market_agent.evaluation_cli import run
 
     code, report = run([
         "--manifest", "evals/datasets/offline-safety-v1.manifest.json",
+        "--output-dir", str(tmp_path / "evaluations"),
         "--code-revision", "test",
         "--prompt-release-hash", "0" * 64,
         "--model-policy-hash", "0" * 64,

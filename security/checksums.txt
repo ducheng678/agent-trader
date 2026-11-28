@@ -1,0 +1,24 @@
+# SHA-256 checksums of every third-party binary this repository downloads.
+#
+# Format: <sha256>  <asset file name>   (same as `sha256sum` output)
+# Lines starting with '#' are comments. Asset names must be unique.
+#
+# Scripts verify downloads with scripts/security/verify_sha256.sh and refuse
+# to install on mismatch or when the asset is not listed here. When bumping a
+# version, update the script's pinned version AND add the new line here in the
+# same pull request; take the checksum from the upstream release page where
+# one is published, and record where it came from.
+
+# Mihomo v1.19.24 (scripts/proxy/download_mihomo.sh)
+# Source: computed from the GitHub release asset on 2026-11-28 (upstream does
+# not publish a checksum file for this release).
+a1aca7b07037d06d0093320386c54d86e4ed9979394a20034f3e86013a7ae6e7  mihomo-linux-amd64-v1.19.24.gz
+
+# cloudflared 2026.11.2 (web_trade/scripts/run_with_quick_tunnel.sh)
+# Source: computed from the GitHub release assets on 2026-11-28.
+56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf  cloudflared-2026.11.2-linux-amd64
+04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281  cloudflared-2026.11.2-linux-arm64
+
+# gitleaks v8.29.1 (.github/workflows/security.yml)
+# Source: gitleaks_8.29.1_checksums.txt from the upstream release (matched).
+e4eb209d04e20339d77122a3bdf9cd41351255cfb27ebcb75e85325e04f88924  gitleaks_8.29.1_linux_x64.tar.gz

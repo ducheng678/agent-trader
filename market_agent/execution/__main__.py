@@ -22,11 +22,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import TYPE_CHECKING
 
 from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
 
+if TYPE_CHECKING:
+    from market_agent.exchange import HyperliquidRestReader
 
-def _reader():
+
+def _reader() -> HyperliquidRestReader:
     from market_agent.exchange import HyperliquidRestReader
 
     return HyperliquidRestReader()

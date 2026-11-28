@@ -1,0 +1,43 @@
+# Automated dependency updates (blueprint ENG-05). Grouped weekly pull requests.
+# Auto-merge is not enabled here: per docs/security-maintenance-automation.md
+# 4.4, updates to the exchange SDK, eth-account, model SDKs, LangChain/LangGraph,
+# cryptography libraries and the web framework always need a person.
+#
+# After a pip update, regenerate requirements.lock (see pyproject.toml).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "python"]
+    groups:
+      python-patch:
+        update-types: ["patch"]
+      python-minor-major:
+        update-types: ["minor", "major"]
+
+  - package-ecosystem: npm
+    directory: "/web_trade/frontend"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "javascript"]
+    groups:
+      npm-patch:
+        update-types: ["patch"]
+      npm-minor-major:
+        update-types: ["minor", "major"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    labels: ["dependencies", "github-actions"]
+    groups:
+      github-actions:
+        patterns: ["*"]

@@ -66,25 +66,36 @@ if [[ -z "${cloudflared_bin}" ]]; then
 fi
 
 if [[ -z "${cloudflared_bin}" ]]; then
+  # Pinned release; its SHA-256 per architecture is in security/checksums.txt
+  # under "cloudflared-<version>-linux-<arch>". Bump both together.
+  cloudflared_version="2026.11.2"
+  verify_sha256="${PROJECT_ROOT}/scripts/security/verify_sha256.sh"
+  machine="$(uname -m)"
+  case "${machine}" in
+    x86_64|amd64) cloudflared_arch="amd64" ;;
+    aarch64|arm64) cloudflared_arch="arm64" ;;
+    *)
+      echo "Unsupported machine architecture for auto-download: ${machine}" >&2
+      exit 1
+      ;;
+  esac
+  cloudflared_asset="cloudflared-${cloudflared_version}-linux-${cloudflared_arch}"
+  cloudflared_url="https://github.com/cloudflare/cloudflared/releases/download/${cloudflared_version}/cloudflared-linux-${cloudflared_arch}"
   mkdir -p "${WEB_TRADE_ROOT}/runtime/bin"
   cloudflared_bin="${WEB_TRADE_ROOT}/runtime/bin/cloudflared"
-  if [[ ! -x "${cloudflared_bin}" ]]; then
-    machine="$(uname -m)"
-    case "${machine}" in
-      x86_64|amd64)
-        cloudflared_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-        ;;
-      aarch64|arm64)
-        cloudflared_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
-        ;;
-      *)
-        echo "Unsupported machine architecture for auto-download: ${machine}" >&2
-        exit 1
-        ;;
-    esac
-    echo "Downloading cloudflared to ${cloudflared_bin}"
-    curl -fsSL "${cloudflared_url}" -o "${cloudflared_bin}"
-    chmod +x "${cloudflared_bin}"
+  # A cached binary is reused only if it is the pinned, verified release.
+  if [[ ! -x "${cloudflared_bin}" ]] || ! "${verify_sha256}" "${cloudflared_bin}" "${cloudflared_asset}" 2>/dev/null; then
+    echo "Downloading cloudflared ${cloudflared_version} to ${cloudflared_bin}"
+    cloudflared_tmp="$(mktemp "${WEB_TRADE_ROOT}/runtime/bin/.cloudflared.XXXXXX")"
+    trap 'rm -f "${cloudflared_tmp}"' EXIT
+    curl -fsSL "${cloudflared_url}" -o "${cloudflared_tmp}"
+    if ! "${verify_sha256}" "${cloudflared_tmp}" "${cloudflared_asset}"; then
+      echo "Refusing to install cloudflared: checksum verification failed for ${cloudflared_asset}" >&2
+      exit 1
+    fi
+    chmod +x "${cloudflared_tmp}"
+    mv -f "${cloudflared_tmp}" "${cloudflared_bin}"
+    trap - EXIT
   fi
 fi
 

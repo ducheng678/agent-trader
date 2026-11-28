@@ -1,3 +1,6 @@
+# Exact pins only. The hash-locked, fully resolved set is requirements.lock;
+# regenerate it after editing this file (see pyproject.toml [tool.pip-tools]).
+
 # Core HTTP / parsing / environment
 requests==2.33.1
 python-dotenv==1.2.2
@@ -19,8 +22,8 @@ eth-account==0.13.7
 # Production API and runtime
 fastapi==0.124.2
 uvicorn[standard]==0.38.0
-redis>=5.0,<6.0
-psycopg[binary]>=3.2,<4.0
+redis==5.3.1
+psycopg[binary]==3.3.9
 
 # Chart rendering
 matplotlib==3.10.9
@@ -28,3 +31,5 @@ pillow==12.1.1
 
 # Test runner
 pytest==9.0.3
+pytest-timeout==2.4.0
+pytest-cov==7.1.0

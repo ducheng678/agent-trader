@@ -1,0 +1,2531 @@
+{
+ "_comment": "Bandit findings accepted when CI security scanning was introduced (2026-11-28). Regenerate only with review: bandit -c pyproject.toml -r . -f json, then drop metrics.",
+ "results": [
+  {
+   "code": "743                 meta = self._get_perp_meta(dex)\n744             except Exception:\n745                 continue\n746             for entry in list(meta.get(\"universe\") or []):\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./cross_asset/trend_fetcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 744,
+   "line_range": [
+    744,
+    745
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "86             else:\n87                 assert service is not None\n88                 output = service.run_once(now, execute=args.execute)\n",
+   "col_offset": 16,
+   "end_col_offset": 42,
+   "filename": "./funding_fee_avoidance/__main__.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 87,
+   "line_range": [
+    87
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "51                 total += Decimal(str(value))\n52             except Exception:\n53                 pass\n54         for value in payload.values():\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./funding_fee_avoidance/executor.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 52,
+   "line_range": [
+    52,
+    53
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "185         raise ValueError(\"incomplete userFees/perpDexs fee inputs\")\n186     assert taker_base is not None\n187     assert maker_base is not None\n",
+   "col_offset": 4,
+   "end_col_offset": 33,
+   "filename": "./funding_fee_avoidance/hyperliquid_adapter.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 186,
+   "line_range": [
+    186
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "186     assert taker_base is not None\n187     assert maker_base is not None\n188     assert referral is not None\n",
+   "col_offset": 4,
+   "end_col_offset": 33,
+   "filename": "./funding_fee_avoidance/hyperliquid_adapter.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 187,
+   "line_range": [
+    187
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "187     assert maker_base is not None\n188     assert referral is not None\n189     assert deployer_scale is not None\n",
+   "col_offset": 4,
+   "end_col_offset": 31,
+   "filename": "./funding_fee_avoidance/hyperliquid_adapter.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 188,
+   "line_range": [
+    188
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "188     assert referral is not None\n189     assert deployer_scale is not None\n190     if taker_base < zero or not (zero <= referral <= one):\n",
+   "col_offset": 4,
+   "end_col_offset": 37,
+   "filename": "./funding_fee_avoidance/hyperliquid_adapter.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 189,
+   "line_range": [
+    189
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "4 import json\n5 import subprocess\n6 import sys\n",
+   "col_offset": 0,
+   "end_col_offset": 17,
+   "filename": "./gate_then_run_live_watchers.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Consider possible security implications associated with the subprocess module.",
+   "line_number": 5,
+   "line_range": [
+    5
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b404-import-subprocess",
+   "test_id": "B404",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "92     handle = log_path.open(\"a\", encoding=\"utf-8\")\n93     process = subprocess.Popen(\n94         [sys.executable, \"-u\", \"watch_free_sources_modular.py\"],\n95         cwd=Path(__file__).resolve().parent,\n96         stdout=handle,\n97         stderr=subprocess.STDOUT,\n98         start_new_session=True,\n99     )\n100     return process.pid\n",
+   "col_offset": 14,
+   "end_col_offset": 5,
+   "filename": "./gate_then_run_live_watchers.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "subprocess call - check for execution of untrusted input.",
+   "line_number": 93,
+   "line_range": [
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b603_subprocess_without_shell_equals_true.html",
+   "test_id": "B603",
+   "test_name": "subprocess_without_shell_equals_true"
+  },
+  {
+   "code": "306                 return str(self._passive_event_buffer_key(event) or \"\")\n307             except Exception:\n308                 pass\n309         if not isinstance(event, dict):\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_execution_loop.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 307,
+   "line_range": [
+    307,
+    308
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "244                 setattr(session, \"position_basis_validity\", 0.0)\n245             except Exception:\n246                 pass\n247         payload = {\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_materialization.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 245,
+   "line_range": [
+    245,
+    246
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "690                 return float(reader.align_price_to_wire(symbol, raw) or 0.0)\n691             except Exception:\n692                 pass\n693         if reader is not None and hasattr(reader, \"get_sz_decimals\"):\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_materialization.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 691,
+   "line_range": [
+    691,
+    692
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "696                 return round(float(f\"{raw:.5g}\"), max(0, 6 - sz_decimals))\n697             except Exception:\n698                 pass\n699         return raw\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_materialization.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 697,
+   "line_range": [
+    697,
+    698
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1450                     return True\n1451             except Exception:\n1452                 pass\n1453         left_cloid = str(left.get(\"cloid\", \"\") or \"\").strip().lower()\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_materialization.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1451,
+   "line_range": [
+    1451,
+    1452
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "257                     payload = json.loads(line)\n258                 except Exception:\n259                     continue\n260                 if not isinstance(payload, dict):\n",
+   "col_offset": 16,
+   "end_col_offset": 28,
+   "filename": "./market_agent/agent_passive_events.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 258,
+   "line_range": [
+    258,
+    259
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "88                 thread.join(timeout=1.0)\n89             except Exception:\n90                 pass\n91         self._cross_asset_soft_stop_thread = None\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 89,
+   "line_range": [
+    89,
+    90
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "230                         persist_state()\n231                     except Exception:\n232                         pass\n233         release_pct = max(0.0, float(getattr(self, \"risk_cross_asset_soft_stop_release_pct\", 0.05) or 0.0))\n",
+   "col_offset": 20,
+   "end_col_offset": 28,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 231,
+   "line_range": [
+    231,
+    232
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1259                         return True\n1260                 except Exception:\n1261                     pass\n1262             item_cloid = str(item.get(\"cloid\", \"\") or \"\").strip()\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1260,
+   "line_range": [
+    1260,
+    1261
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1446                 )\n1447             except Exception:\n1448                 continue\n1449         return sorted(completed, key=lambda item: int(item.get(\"close_ms\", 0) or 0))\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 1447,
+   "line_range": [
+    1447,
+    1448
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "1493                 )\n1494             except Exception:\n1495                 continue\n1496         completed = sorted(completed, key=lambda item: int(item.get(\"close_ms\", 0) or 0))\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 1494,
+   "line_range": [
+    1494,
+    1495
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "1565                 )\n1566             except Exception:\n1567                 continue\n1568         return sorted(completed, key=lambda item: int(item.get(\"close_ms\", 0) or 0))\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 1566,
+   "line_range": [
+    1566,
+    1567
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "4160                         return ref\n4161                 except Exception:\n4162                     pass\n4163             cloid_value = str(ref.get(\"cloid\", \"\") or \"\").strip().lower()\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 4161,
+   "line_range": [
+    4161,
+    4162
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "4197                     open_oids.add(int(item.get(\"oid\")))\n4198             except Exception:\n4199                 continue\n4200 \n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 4198,
+   "line_range": [
+    4198,
+    4199
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "4214                 status_payload = info_client.query_order_by_oid(user, oid_int)\n4215             except Exception:\n4216                 continue\n4217             if not self._order_status_indicates_exchange_hit(status_payload):\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/agent_risk_session.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 4215,
+   "line_range": [
+    4215,
+    4216
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "33                 self.reader.disconnect_ws()\n34             except Exception:\n35                 pass\n36             self.user_fills_subscription_id = None\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_user_fills.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 34,
+   "line_range": [
+    34,
+    35
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "67                 self.reader.unsubscribe_user_fills(address, int(subscription_id))\n68             except Exception:\n69                 pass\n70             self.user_fills_subscription_id = None\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/agent_user_fills.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 68,
+   "line_range": [
+    68,
+    69
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "388             cursor = connection.execute(\n389                 f\"\"\"\n390                 UPDATE jobs\n391                 SET status = {recovered_status}, execution_token = ?, lease_expires_at = ?, updated_at = ?\n392                 WHERE job_id = ? AND status IN ({placeholders})\n393                   AND (execution_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ?)\n394                 \"\"\",\n395                 (execution_token, deadline, now, str(job_id), *statuses, now),\n",
+   "col_offset": 16,
+   "end_col_offset": 19,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 389,
+   "line_range": [
+    389,
+    390,
+    391,
+    392,
+    393,
+    394
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "627     def _select(cursor: Any, job_id: str, *, for_update: bool = False) -> JobRecord | None:\n628         query = f\"SELECT {PostgresJobRepository._select_columns} FROM market_agent_jobs WHERE job_id = %s\"\n629         if for_update:\n",
+   "col_offset": 16,
+   "end_col_offset": 106,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 628,
+   "line_range": [
+    628
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "645         with self._cursor() as cursor:\n646             cursor.execute(f\"SELECT {self._select_columns} FROM market_agent_jobs WHERE idempotency_key = %s\", (key,))\n647             row = cursor.fetchone()\n",
+   "col_offset": 27,
+   "end_col_offset": 109,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 646,
+   "line_range": [
+    646
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "660             cursor.execute(\n661                 \"INSERT INTO market_agent_jobs (job_id,task_name,status,payload_json,idempotency_key,payload_fingerprint,result_json,error_json,attempt_count,max_attempts,request_id,created_at,updated_at) \"\n662                 \"VALUES (%s,%s,%s,%s::jsonb,%s,%s,NULL,NULL,0,%s,%s,%s,%s) \"\n663                 f\"ON CONFLICT (idempotency_key) DO NOTHING RETURNING {self._select_columns}\",\n664                 (job_id, task_name, \"accepted\", _json_dump(normalized_payload), key, fingerprint,\n",
+   "col_offset": 16,
+   "end_col_offset": 92,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 661,
+   "line_range": [
+    661,
+    662,
+    663
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "671                 cursor.execute(\n672                     f\"SELECT {self._select_columns} FROM market_agent_jobs WHERE idempotency_key = %s FOR UPDATE\",\n673                     (key,),\n",
+   "col_offset": 20,
+   "end_col_offset": 113,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 672,
+   "line_range": [
+    672
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "687             cursor.execute(\n688                 f\"SELECT {self._select_columns} FROM market_agent_jobs \"\n689                 \"WHERE task_name = %s AND status IN ('accepted','running') \"\n690                 \"AND (execution_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp()) \"\n691                 \"ORDER BY created_at ASC LIMIT %s\",\n692                 (str(task_name), max(1, min(int(limit), 10000))),\n",
+   "col_offset": 16,
+   "end_col_offset": 50,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 688,
+   "line_range": [
+    688,
+    689,
+    690,
+    691
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "704         with self._cursor() as cursor:\n705             cursor.execute(f\"SELECT {self._select_columns} FROM market_agent_jobs WHERE idempotency_key = %s\", (key,))\n706             row = cursor.fetchone()\n",
+   "col_offset": 27,
+   "end_col_offset": 109,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 705,
+   "line_range": [
+    705
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "721             cursor.execute(\n722                 f\"UPDATE market_agent_jobs SET status = {recovered_status}, execution_token = %s, \"\n723                 \"lease_expires_at = clock_timestamp() + (%s * INTERVAL '1 second'), \"\n724                 \"updated_at = CURRENT_TIMESTAMP \"\n725                 f\"WHERE job_id = %s AND status IN {statuses} \"\n726                 \"AND (execution_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp()) \"\n727                 f\"RETURNING {self._select_columns}\",\n728                 (execution_token, seconds, str(job_id)),\n",
+   "col_offset": 16,
+   "end_col_offset": 51,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 722,
+   "line_range": [
+    722,
+    723,
+    724,
+    725,
+    726,
+    727
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "778             cursor.execute(\n779                 f\"UPDATE market_agent_jobs SET status=%s,result_json=%s::jsonb,error_json=%s::jsonb,\"\n780                 \"attempt_count=%s,updated_at=CURRENT_TIMESTAMP,\"\n781                 \"execution_token=CASE WHEN %s THEN NULL ELSE execution_token END,\"\n782                 \"lease_expires_at=CASE WHEN %s THEN NULL ELSE lease_expires_at END \"\n783                 \"WHERE job_id=%s AND ((execution_token IS NULL AND lease_expires_at IS NULL AND %s IS NULL) \"\n784                 \"OR (execution_token=%s AND lease_expires_at > clock_timestamp())) \"\n785                 f\"RETURNING {self._select_columns}\",\n786                 (\n",
+   "col_offset": 16,
+   "end_col_offset": 51,
+   "filename": "./market_agent/backend/database.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 779,
+   "line_range": [
+    779,
+    780,
+    781,
+    782,
+    783,
+    784,
+    785
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "335         query = (\n336             \"SELECT \" + \",\".join(self._state_columns)\n337             + \" FROM market_agent_prompt_activation_state WHERE namespace=?\"\n",
+   "col_offset": 12,
+   "end_col_offset": 21,
+   "filename": "./market_agent/backend/prompt_activation_store.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 336,
+   "line_range": [
+    336
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "80             self._execute(cursor,\n81                 \"SELECT sequence FROM market_agent_trace_sequences WHERE namespace=?\" +\n82                 (\" FOR UPDATE\" if self._postgres else \"\"), (self._namespace,))\n83             sequence = cursor.fetchone()[0] + 1\n",
+   "col_offset": 16,
+   "end_col_offset": 85,
+   "filename": "./market_agent/backend/shared_trace_store.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 81,
+   "line_range": [
+    81,
+    82
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "128                 for table in (\"market_agent_trace_sequences\", \"market_agent_trace_events\"):\n129                     self._execute(cursor, f\"SELECT sequence FROM {table} WHERE namespace=? LIMIT 1\",\n130                                   (self._namespace,))\n",
+   "col_offset": 42,
+   "end_col_offset": 99,
+   "filename": "./market_agent/backend/shared_trace_store.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 129,
+   "line_range": [
+    129
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "48                 return value\n49         except Exception:\n50             continue\n51     return 0\n",
+   "col_offset": 8,
+   "end_col_offset": 20,
+   "filename": "./market_agent/charting.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 49,
+   "line_range": [
+    49,
+    50
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "184                         obj = json.loads(line)\n185                     except Exception:\n186                         continue\n187                     if isinstance(obj, dict):\n",
+   "col_offset": 20,
+   "end_col_offset": 32,
+   "filename": "./market_agent/events.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 185,
+   "line_range": [
+    185,
+    186
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "443             client.disconnect_websocket()\n444         except Exception:\n445             pass\n446 \n",
+   "col_offset": 8,
+   "end_col_offset": 16,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 444,
+   "line_range": [
+    444,
+    445
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1165                 return round(float(f\"{raw:.5g}\"), max(0, 6 - sz_decimals))\n1166             except Exception:\n1167                 pass\n1168         return raw\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1166,
+   "line_range": [
+    1166,
+    1167
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1340                             result[\"cloid\"] = resting_cloid\n1341                 except Exception:\n1342                     pass\n1343                 return result\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1341,
+   "line_range": [
+    1341,
+    1342
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1675                         return snapshot\n1676                 except Exception:\n1677                     pass\n1678             return self.reader.get_position_snapshot(self.symbol)\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1676,
+   "line_range": [
+    1676,
+    1677
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1861                         result[\"cloid\"] = resting_cloid\n1862             except Exception:\n1863                 pass\n1864         if not result[\"accepted\"] and not str(result.get(\"message\", \"\") or \"\").strip():\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1862,
+   "line_range": [
+    1862,
+    1863
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1936                         result[\"cloid\"] = resting_cloid\n1937             except Exception:\n1938                 pass\n1939         if not result[\"accepted\"] and not str(result.get(\"message\", \"\") or \"\").strip():\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1937,
+   "line_range": [
+    1937,
+    1938
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "1964                     continue\n1965                 except Exception:\n1966                     pass\n1967             cloid_raw = str(ref.get(\"cloid\", \"\") or \"\").strip()\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 1965,
+   "line_range": [
+    1965,
+    1966
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "2078                             updated_refs[idx][\"cloid\"] = resting_cloid\n2079             except Exception:\n2080                 pass\n2081         if not result[\"accepted\"] and not str(result.get(\"message\", \"\") or \"\").strip():\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/exchange.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 2079,
+   "line_range": [
+    2079,
+    2080
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "141                 payload = json.loads(line)\n142             except Exception:\n143                 continue\n144             if not isinstance(payload, dict):\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/memory_state.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 142,
+   "line_range": [
+    142,
+    143
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "173                 payload = json.loads(line)\n174             except Exception:\n175                 continue\n176             if not isinstance(payload, dict):\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/memory_state.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 174,
+   "line_range": [
+    174,
+    175
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "218                     parsed = json.loads(line)\n219                 except Exception:\n220                     continue\n221                 if isinstance(parsed, dict):\n",
+   "col_offset": 16,
+   "end_col_offset": 28,
+   "filename": "./market_agent/memory_state.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 219,
+   "line_range": [
+    219,
+    220
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "184             return _response_to_primitive(model_dump())\n185         except Exception:\n186             pass\n187     to_dict = getattr(value, \"to_dict\", None)\n",
+   "col_offset": 8,
+   "end_col_offset": 16,
+   "filename": "./market_agent/openai_usage.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 185,
+   "line_range": [
+    185,
+    186
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "190             return _response_to_primitive(to_dict())\n191         except Exception:\n192             pass\n193     attrs = {}\n",
+   "col_offset": 8,
+   "end_col_offset": 16,
+   "filename": "./market_agent/openai_usage.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 191,
+   "line_range": [
+    191,
+    192
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "198             attr = getattr(value, key)\n199         except Exception:\n200             continue\n201         if callable(attr):\n",
+   "col_offset": 8,
+   "end_col_offset": 20,
+   "filename": "./market_agent/openai_usage.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 199,
+   "line_range": [
+    199,
+    200
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "124         return (\n125             \"When recent_events is not empty, use it as the canonical materially-new fact tape for trade_symbol. \"\n126             \"If trigger_event has no direct effect on trade_symbol, fill trigger_confidence as 0, set trigger_event_relevance as unrelated, and set action as no_trade. \"\n127             \"If trigger_event only repeats a development in recent_events that is relevant to trade_symbol, or adds no materially new fact for trade_symbol beyond that development, fill trigger_confidence as 0, set trigger_event_relevance as duplicate, and set action as no_trade. \"\n128             \"Before scoring trigger_confidence, treat trigger_event as duplicate if it mainly describes pre-action threats, warnings, preparations, intelligence, deliberations, or anything else that occurred before an already-known event in recent_events, unless it adds an explicit new post-action development. \"\n129             \"Otherwise, fill trigger_event_relevance as relevant and set trigger_confidence to a raw 0-to-1 direct, first-order, tradeable event-impact score for trade_symbol, using trigger_event together with market_mainline_context. \"\n130             \"If market_mainline_context is supplied, treat it as background on trade_symbol's current move logic and cross-asset diagnostic instruments, and judge trigger_confidence by whether trigger_event reinforces, weakens, or materially changes that mainline for trade_symbol. \"\n131             \"The score of trigger_confidence directs tradeable impact rather than general importance, narrative salience, broad macro significance, or vague thematic relevance. \"\n132             \"For single-site local facility, terminal, port, depot, refinery, or loading disruptions, keep trigger_confidence below 0.55 when the facility is outside the named country, chokepoint, conflict, or export route driving market_mainline_context. \"\n133             \"Do not apply this cap to core export infrastructure inside that mainline geography, especially shipment halts, empty jetties, pipeline hits, or confirmed export curtailment. \"\n134             \"Commentary, interviews, lawsuits, opinionated remarks, person-focused news, and second-order industry discussion from trigger_event should usually receive low trigger_confidence unless they contain a clear new fact that directly changes the tradeable outlook for trade_symbol. \"\n135             \"Market-wrap or price-action recap items are no_trade unless they add a new first-order non-price fact for trade_symbol. \"\n136             \"Use trigger_event together with market_mainline_context as the passive directional context. \"\n137             \"Before assigning long or short, first identify the single marginal change that trigger_event makes to the expected future price path of trade_symbol relative to recent_events and market_mainline_context. \"\n138             \"If different parts of trigger_event imply opposite directions and the net marginal update cannot be resolved without emphasizing one cue over another, set the event-implied direction as genuinely unclear and use no_trade rather than choosing the side with higher standalone salience. \"\n139             \"First determine the event-implied net direction for trade_symbol from trigger_event together with market_mainline_context: bullish, bearish, or genuinely unclear. \"\n140             \"If the event-implied net direction is bullish, set action to long. If the event-implied net direction is bearish, set action to short. \"\n141             \"Use no_trade only when the event-implied direction for trade_symbol is genuinely unclear, neutral, or too weak to justify a trade. \"\n142             \"When trigger_event is directionally relevant, action should normally align with the net direction implied by trigger_event together with market_mainline_context. \"\n143             f\"{verify}\"\n144         )\n",
+   "col_offset": 12,
+   "end_col_offset": 23,
+   "filename": "./market_agent/prompt_context.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 125,
+   "line_range": [
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    139,
+    140,
+    141,
+    142,
+    143
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "90                 return float(reader.align_price_to_wire(symbol, raw) or 0.0)\n91             except Exception:\n92                 pass\n93         if reader is not None and hasattr(reader, \"get_sz_decimals\"):\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/structured_outputs.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 91,
+   "line_range": [
+    91,
+    92
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "96                 return round(float(f\"{raw:.5g}\"), max(0, 6 - sz_decimals))\n97             except Exception:\n98                 pass\n99         return raw\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/structured_outputs.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 97,
+   "line_range": [
+    97,
+    98
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "577         base_columns = \", \".join(_STORAGE_COLUMNS[:23])\n578         rows = connection.execute(f\"SELECT {base_columns}, {schema_expression}, {lineage_expression}, {policy_expression}, {semantic_expression} FROM audit_events ORDER BY event_id\").fetchall()\n579         migrations: list[tuple[object, ...]] = []\n",
+   "col_offset": 34,
+   "end_col_offset": 181,
+   "filename": "./market_agent/workflow_audit.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 578,
+   "line_range": [
+    578
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "721         try:\n722             rows = connection.execute(\"SELECT * FROM audit_events\" + where + \" ORDER BY trace_id ASC, sequence ASC, event_id ASC LIMIT ?\", (*values, page_size + 1)).fetchall()\n723         finally:\n",
+   "col_offset": 38,
+   "end_col_offset": 66,
+   "filename": "./market_agent/workflow_audit.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 722,
+   "line_range": [
+    722
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "36             return CircuitDecision(\"reject\")\n37         assert state.opened_at is not None\n38         if now < state.opened_at + self._cooldown:\n",
+   "col_offset": 8,
+   "end_col_offset": 42,
+   "filename": "./market_agent/workflow_circuit_breaker.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 37,
+   "line_range": [
+    37
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "135         if execution_mode == \"executed\":\n136             assert executor is not None\n137             scored = []\n",
+   "col_offset": 12,
+   "end_col_offset": 39,
+   "filename": "./market_agent/workflow_evaluation.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 136,
+   "line_range": [
+    136
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "231                     adapter(task, **cleanup_context)\n232             except Exception:\n233                 # Failure leaves the durable outbox entry pending for a later run.\n234                 continue\n235             self._repository.finish_cleanup(task, **cleanup_context)\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/workflow_memory_lifecycle.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 232,
+   "line_range": [
+    232,
+    233,
+    234
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "321     def _read(self, cursor: DBAPICursor, record_id: str, tenant_id: str, *, lock: bool = False) -> Record | None:\n322         cursor.execute(\"SELECT tenant_id, record_id, kind, body, body_hash FROM governed_memory_records WHERE tenant_id = %s AND record_id = %s\" + (\" FOR SHARE\" if lock else \"\"), (tenant_id, record_id))\n323         row = cursor.fetchone()\n",
+   "col_offset": 23,
+   "end_col_offset": 144,
+   "filename": "./market_agent/workflow_memory_postgres.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 322,
+   "line_range": [
+    322
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "481         predicate = \"\" if expected_hash is None else \" AND body_hash = %s\"\n482         cursor.execute(\"UPDATE governed_memory_records SET body = %s::jsonb, body_hash = %s, lifecycle = %s WHERE tenant_id = %s AND record_id = %s\" + predicate,\n483                        parameters if expected_hash is None else (*parameters, expected_hash))\n",
+   "col_offset": 23,
+   "end_col_offset": 148,
+   "filename": "./market_agent/workflow_memory_postgres.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 482,
+   "line_range": [
+    482
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "176         if self.source == \"provider_response\":\n177             assert self.tokens is not None\n178             expected = estimate_workflow_usage_cost(\n",
+   "col_offset": 12,
+   "end_col_offset": 42,
+   "filename": "./market_agent/workflow_observation.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 177,
+   "line_range": [
+    177
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "11 import sqlite3\n12 import subprocess\n13 from threading import RLock\n",
+   "col_offset": 0,
+   "end_col_offset": 17,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Consider possible security implications associated with the subprocess module.",
+   "line_number": 12,
+   "line_range": [
+    12
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b404-import-subprocess",
+   "test_id": "B404",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "169         relative = path.resolve(strict=True).relative_to(repository).as_posix()\n170         completed = subprocess.run(\n171             (\"git\", \"-C\", str(repository), \"ls-files\", \"--error-unmatch\", \"--\", relative),\n172             check=False,\n173             stdout=subprocess.DEVNULL,\n174             stderr=subprocess.DEVNULL,\n175             text=True,\n176         )\n177         if completed.returncode != 0:\n",
+   "col_offset": 20,
+   "end_col_offset": 9,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "subprocess call - check for execution of untrusted input.",
+   "line_number": 170,
+   "line_range": [
+    170,
+    171,
+    172,
+    173,
+    174,
+    175,
+    176
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b603_subprocess_without_shell_equals_true.html",
+   "test_id": "B603",
+   "test_name": "subprocess_without_shell_equals_true"
+  },
+  {
+   "code": "347                 self._audit_hook(activation, pin)\n348             except Exception:\n349                 continue\n350             with self._lock, self._connection() as connection:\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 348,
+   "line_range": [
+    348,
+    349
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "433     def _read_shared_state(self) -> PromptActivationState | None:\n434         assert self._activation_store is not None\n435         try:\n",
+   "col_offset": 8,
+   "end_col_offset": 49,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 434,
+   "line_range": [
+    434
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "443     def _activate_shared(self, pin: PromptPin) -> PromptActivation:\n444         assert self._activation_store is not None\n445         pointer = self._pointer(pin)\n",
+   "col_offset": 8,
+   "end_col_offset": 49,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 444,
+   "line_range": [
+    444
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "493     def _rollback_shared(self) -> PromptActivation:\n494         assert self._activation_store is not None\n495         with self._lock:\n",
+   "col_offset": 8,
+   "end_col_offset": 49,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 494,
+   "line_range": [
+    494
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "530     def _replay_shared_pending_audit(self, limit: int) -> int:\n531         assert self._activation_store is not None\n532         try:\n",
+   "col_offset": 8,
+   "end_col_offset": 49,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 531,
+   "line_range": [
+    531
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "549             try:\n550                 assert self._audit_hook is not None\n551                 self._audit_hook(activation, pin)\n",
+   "col_offset": 16,
+   "end_col_offset": 51,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 550,
+   "line_range": [
+    550
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "551                 self._audit_hook(activation, pin)\n552             except Exception:\n553                 continue\n554             try:\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 552,
+   "line_range": [
+    552,
+    553
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "555                 acknowledged = self._activation_store.acknowledge_audit(record.revision)\n556             except Exception:\n557                 continue\n558             delivered += int(acknowledged)\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 556,
+   "line_range": [
+    556,
+    557
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "569 \n570         assert self._activation_store is not None\n571         assert activation.revision is not None\n",
+   "col_offset": 8,
+   "end_col_offset": 49,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 570,
+   "line_range": [
+    570
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "570         assert self._activation_store is not None\n571         assert activation.revision is not None\n572         if self._audit_hook is not None:\n",
+   "col_offset": 8,
+   "end_col_offset": 46,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 571,
+   "line_range": [
+    571
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "574                 self._audit_hook(activation, pin)\n575             except Exception:\n576                 pass\n577             else:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 575,
+   "line_range": [
+    575,
+    576
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "579                     self._activation_store.acknowledge_audit(activation.revision)\n580                 except Exception:\n581                     pass\n582         self._emit_metric(activation, pin)\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 580,
+   "line_range": [
+    580,
+    581
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "591                 self._audit_hook(activation, pin)\n592             except Exception:\n593                 pass\n594             else:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 592,
+   "line_range": [
+    592,
+    593
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "605                 self._metric_hook(activation, pin)\n606             except Exception:\n607                 pass\n608 \n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./market_agent/workflow_prompt_config.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 606,
+   "line_range": [
+    606,
+    607
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "227             remote = {item.code: item for item in review.checks}\n228             order = {\"pass\": 0, \"not_verifiable\": 1, \"fail\": 2}\n229             combined = tuple(max((item, remote[item.code]), key=lambda check: order[check.status]) for item in local)\n",
+   "col_offset": 21,
+   "end_col_offset": 27,
+   "filename": "./market_agent/workflow_reflection_agent.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 259,
+    "link": "https://cwe.mitre.org/data/definitions/259.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Possible hardcoded password: '0'",
+   "line_number": 228,
+   "line_range": [
+    228
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b105_hardcoded_password_string.html",
+   "test_id": "B105",
+   "test_name": "hardcoded_password_string"
+  },
+  {
+   "code": "361                 candidate = (output_model or type(target)).model_validate_json(canonical_json(_payload(candidate)), strict=True, extra=\"forbid\")\n362         except Exception:\n363             continue\n364         try:\n",
+   "col_offset": 8,
+   "end_col_offset": 20,
+   "filename": "./market_agent/workflow_reflection_agent.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 362,
+   "line_range": [
+    362,
+    363
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "71         self._execute(cursor,\n72             \"SELECT trace_id,request_digest,execution_json,proof_json,committed \"\n73             \"FROM market_agent_workflow_results WHERE namespace=? AND workflow_id=?\"\n74             + (\" FOR UPDATE\" if self._postgres else \"\"),\n75             (self._namespace, request.workflow_id))\n",
+   "col_offset": 12,
+   "end_col_offset": 84,
+   "filename": "./market_agent/workflow_result_store.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 72,
+   "line_range": [
+    72,
+    73,
+    74
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "96     def _uniform(random: Callable[[float, float], float] | UniformRandom, ceiling: float) -> float:\n97         sample = random(0.0, ceiling) if callable(random) else random.uniform(0.0, ceiling)\n98         if not isinstance(sample, (int, float)) or not 0.0 <= sample <= ceiling:\n",
+   "col_offset": 63,
+   "end_col_offset": 91,
+   "filename": "./market_agent/workflow_retry_policy.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 330,
+    "link": "https://cwe.mitre.org/data/definitions/330.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Standard pseudo-random generators are not suitable for security/cryptographic purposes.",
+   "line_number": 97,
+   "line_range": [
+    97
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b311-random",
+   "test_id": "B311",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "513                 for (rendered,) in connection.execute(\n514                     f\"SELECT event_json FROM {table_name}\"\n515                 ):\n",
+   "col_offset": 20,
+   "end_col_offset": 58,
+   "filename": "./market_agent/workflow_session.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 89,
+    "link": "https://cwe.mitre.org/data/definitions/89.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Possible SQL injection vector through string-based query construction.",
+   "line_number": 514,
+   "line_range": [
+    514
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+   "test_id": "B608",
+   "test_name": "hardcoded_sql_expressions"
+  },
+  {
+   "code": "13 import os\n14 import subprocess\n15 import sys\n",
+   "col_offset": 0,
+   "end_col_offset": 17,
+   "filename": "./scripts/rehang_risk_session_tpsl.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Consider possible security implications associated with the subprocess module.",
+   "line_number": 14,
+   "line_range": [
+    14
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b404-import-subprocess",
+   "test_id": "B404",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "45     try:\n46         result = subprocess.run(\n47             [\"pgrep\", \"-af\", r\"python .*unified_market_agent\\.py\"],\n48             check=False,\n49             text=True,\n50             stdout=subprocess.PIPE,\n51             stderr=subprocess.DEVNULL,\n52         )\n53     except Exception:\n",
+   "col_offset": 17,
+   "end_col_offset": 9,
+   "filename": "./scripts/rehang_risk_session_tpsl.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Starting a process with a partial executable path",
+   "line_number": 46,
+   "line_range": [
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b607_start_process_with_partial_path.html",
+   "test_id": "B607",
+   "test_name": "start_process_with_partial_path"
+  },
+  {
+   "code": "45     try:\n46         result = subprocess.run(\n47             [\"pgrep\", \"-af\", r\"python .*unified_market_agent\\.py\"],\n48             check=False,\n49             text=True,\n50             stdout=subprocess.PIPE,\n51             stderr=subprocess.DEVNULL,\n52         )\n53     except Exception:\n",
+   "col_offset": 17,
+   "end_col_offset": 9,
+   "filename": "./scripts/rehang_risk_session_tpsl.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 78,
+    "link": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "subprocess call - check for execution of untrusted input.",
+   "line_number": 46,
+   "line_range": [
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b603_subprocess_without_shell_equals_true.html",
+   "test_id": "B603",
+   "test_name": "subprocess_without_shell_equals_true"
+  },
+  {
+   "code": "34                 payload = json.loads(line)\n35             except Exception:\n36                 continue\n37             if isinstance(payload, dict):\n",
+   "col_offset": 12,
+   "end_col_offset": 24,
+   "filename": "./scripts/replay_nyt_passive_limit20.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 35,
+   "line_range": [
+    35,
+    36
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "92 \n93     with urlopen(request, timeout=timeout) as response:\n94         content_type = response.headers.get(\"Content-Type\", \"\")\n",
+   "col_offset": 9,
+   "end_col_offset": 42,
+   "filename": "./watch_truth_print.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 22,
+    "link": "https://cwe.mitre.org/data/definitions/22.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected.",
+   "line_number": 93,
+   "line_range": [
+    93
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b310-urllib-urlopen",
+   "test_id": "B310",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "3 import time\n4 import xml.etree.ElementTree as ET\n5 from dataclasses import dataclass\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/axios_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 4,
+   "line_range": [
+    4
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "108             raise ValueError(f\"empty XML from {url}\")\n109         return ET.fromstring(raw)\n110 \n",
+   "col_offset": 15,
+   "end_col_offset": 33,
+   "filename": "./watchers/axios_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 109,
+   "line_range": [
+    109
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "123                     entries.extend(self._parse_urlset(self._fetch_xml_root(nested)))\n124                 except Exception:\n125                     continue\n126             return entries\n",
+   "col_offset": 16,
+   "end_col_offset": 28,
+   "filename": "./watchers/axios_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 124,
+   "line_range": [
+    124,
+    125
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "271                     blocked = False\n272             except Exception:\n273                 pass\n274         if blocked and not summary:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./watchers/axios_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 272,
+   "line_range": [
+    272,
+    273
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "3 import time\n4 import xml.etree.ElementTree as ET\n5 from dataclasses import dataclass\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/bloomberg_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 4,
+   "line_range": [
+    4
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "169             raise ValueError(f\"empty XML from {self.endpoint_url}\")\n170         return ET.fromstring(raw)\n171 \n",
+   "col_offset": 15,
+   "end_col_offset": 33,
+   "filename": "./watchers/bloomberg_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 170,
+   "line_range": [
+    170
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "355                     blocked = False\n356             except Exception:\n357                 pass\n358         if blocked and not summary:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./watchers/bloomberg_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 356,
+   "line_range": [
+    356,
+    357
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "7 import time\n8 import xml.etree.ElementTree as ET\n9 from contextlib import contextmanager\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 8,
+   "line_range": [
+    8
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "15 from urllib.parse import urlparse\n16 from xml.etree.ElementTree import ParseError\n17 \n",
+   "col_offset": 0,
+   "end_col_offset": 44,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using ParseError to parse untrusted XML data is known to be vulnerable to XML attacks. Replace ParseError with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 16,
+   "line_range": [
+    16
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "76                     self.data = json.loads(self.path.read_text(encoding=\"utf-8\"))\n77                 except Exception:\n78                     pass\n79             self.data.setdefault(\"seen\", {})\n",
+   "col_offset": 16,
+   "end_col_offset": 24,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 77,
+   "line_range": [
+    77,
+    78
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "152                     payload = json.loads(line)\n153                 except Exception:\n154                     continue\n155                 source = clean_text(str(payload.get(\"source\", \"\")))\n",
+   "col_offset": 16,
+   "end_col_offset": 28,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 153,
+   "line_range": [
+    153,
+    154
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "342         try:\n343             return ET.fromstring(raw)\n344         except ParseError:\n",
+   "col_offset": 19,
+   "end_col_offset": 37,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 343,
+   "line_range": [
+    343
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "352                 text = text[min(starts):]\n353             return ET.fromstring(text.encode(\"utf-8\"))\n354 \n",
+   "col_offset": 19,
+   "end_col_offset": 54,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 353,
+   "line_range": [
+    353
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "504 \n505     assert last_err is not None\n506     raise last_err\n",
+   "col_offset": 4,
+   "end_col_offset": 31,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Use of assert detected. The enclosed code will be removed when compiling to optimised byte code.",
+   "line_number": 505,
+   "line_range": [
+    505
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b101_assert_used.html",
+   "test_id": "B101",
+   "test_name": "assert_used"
+  },
+  {
+   "code": "686 def stable_id(*parts: str) -> str:\n687     return hashlib.sha1(\"||\".join(parts).encode(\"utf-8\")).hexdigest()\n688 \n",
+   "col_offset": 11,
+   "end_col_offset": 57,
+   "filename": "./watchers/common.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 327,
+    "link": "https://cwe.mitre.org/data/definitions/327.html"
+   },
+   "issue_severity": "HIGH",
+   "issue_text": "Use of weak SHA1 hash for security. Consider usedforsecurity=False",
+   "line_number": 687,
+   "line_range": [
+    687
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b324_hashlib.html",
+   "test_id": "B324",
+   "test_name": "hashlib"
+  },
+  {
+   "code": "143             task.future.result()\n144         except Exception:\n145             pass\n146         return\n",
+   "col_offset": 8,
+   "end_col_offset": 16,
+   "filename": "./watchers/free_sources.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 144,
+   "line_range": [
+    144,
+    145
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "265                 failover.set_selector(failover.selector_group, original_selection)\n266             except Exception:\n267                 pass\n268         if last_err is not None:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./watchers/mni_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 266,
+   "line_range": [
+    266,
+    267
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "2 import time\n3 import xml.etree.ElementTree as ET\n4 from dataclasses import dataclass\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/nyt_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 3,
+   "line_range": [
+    3
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "63         )\n64         root = ET.fromstring((resp.content or b\"\").lstrip(b\"\\xef\\xbb\\xbf\\x00 \\t\\r\\n\"))\n65         entries: list[NytFeedEntry] = []\n",
+   "col_offset": 15,
+   "end_col_offset": 86,
+   "filename": "./watchers/nyt_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 64,
+   "line_range": [
+    64
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "64 class MihomoProxyFailover:\n65     def __init__(\n66         self,\n67         controller: str,\n68         secret: str = \"\",\n69         selector_group: str = \"PROXY\",\n70         *,\n71         healthcheck_url: str = \"\",\n72         probe_timeout_ms: int = 5000,\n73         probe_concurrency: int = 8,\n74     ):\n75         self.controller = controller.strip().rstrip(\"/\")\n76         self.secret = secret.strip()\n77         self.selector_group = selector_group.strip() or \"PROXY\"\n78         self.healthcheck_url = str(healthcheck_url or \"\").strip()\n79         self.probe_timeout_ms = max(1, int(probe_timeout_ms or 5000))\n80         self.probe_concurrency = max(1, int(probe_concurrency or 8))\n81         self.last_probe_summary = \"\"\n82         self.session = requests.Session()\n83 \n",
+   "col_offset": 4,
+   "end_col_offset": 41,
+   "filename": "./watchers/proxy_failover.py",
+   "issue_confidence": "MEDIUM",
+   "issue_cwe": {
+    "id": 259,
+    "link": "https://cwe.mitre.org/data/definitions/259.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Possible hardcoded password: ''",
+   "line_number": 65,
+   "line_range": [
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b107_hardcoded_password_default.html",
+   "test_id": "B107",
+   "test_name": "hardcoded_password_default"
+  },
+  {
+   "code": "159             return None\n160         response = requests.get(\n161             self._url(f\"/proxies/{requests.utils.quote(node_name, safe='')}/delay\"),\n162             headers=self._headers(),\n163             params={\"timeout\": self.probe_timeout_ms, \"url\": self.healthcheck_url},\n164             timeout=max(1.0, self.probe_timeout_ms / 1000.0 + 2.0),\n165         )\n166         response.raise_for_status()\n",
+   "col_offset": 19,
+   "end_col_offset": 9,
+   "filename": "./watchers/proxy_failover.py",
+   "issue_confidence": "LOW",
+   "issue_cwe": {
+    "id": 400,
+    "link": "https://cwe.mitre.org/data/definitions/400.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Call to requests without timeout",
+   "line_number": 160,
+   "line_range": [
+    160,
+    161,
+    162,
+    163,
+    164,
+    165
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b113_request_without_timeout.html",
+   "test_id": "B113",
+   "test_name": "request_without_timeout"
+  },
+  {
+   "code": "196                     delay_ms = future.result()\n197                 except Exception:\n198                     continue\n199                 if delay_ms is not None:\n",
+   "col_offset": 16,
+   "end_col_offset": 28,
+   "filename": "./watchers/proxy_failover.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Continue detected.",
+   "line_number": 197,
+   "line_range": [
+    197,
+    198
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b112_try_except_continue.html",
+   "test_id": "B112",
+   "test_name": "try_except_continue"
+  },
+  {
+   "code": "2 import time\n3 import xml.etree.ElementTree as ET\n4 from dataclasses import dataclass\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/reuters_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 3,
+   "line_range": [
+    3
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "125             raise ValueError(f\"empty XML from {url}\")\n126         return ET.fromstring(raw)\n127 \n",
+   "col_offset": 15,
+   "end_col_offset": 33,
+   "filename": "./watchers/reuters_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 126,
+   "line_range": [
+    126
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "272                     blocked = False\n273             except Exception:\n274                 pass\n275         if blocked and not summary:\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./watchers/reuters_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 273,
+   "line_range": [
+    273,
+    274
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  },
+  {
+   "code": "2 import time\n3 import xml.etree.ElementTree as ET\n4 from dataclasses import dataclass\n",
+   "col_offset": 0,
+   "end_col_offset": 34,
+   "filename": "./watchers/wsj_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Using xml.etree.ElementTree to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree with the equivalent defusedxml package, or make sure defusedxml.defuse_stdlib() is called.",
+   "line_number": 3,
+   "line_range": [
+    3
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b405-import-xml-etree",
+   "test_id": "B405",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "66         )\n67         root = ET.fromstring((resp.content or b\"\").lstrip(b\"\\xef\\xbb\\xbf\\x00 \\t\\r\\n\"))\n68         entries: list[WsjFeedEntry] = []\n",
+   "col_offset": 15,
+   "end_col_offset": 86,
+   "filename": "./watchers/wsj_watcher.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 20,
+    "link": "https://cwe.mitre.org/data/definitions/20.html"
+   },
+   "issue_severity": "MEDIUM",
+   "issue_text": "Using xml.etree.ElementTree.fromstring to parse untrusted XML data is known to be vulnerable to XML attacks. Replace xml.etree.ElementTree.fromstring with its defusedxml equivalent function or make sure defusedxml.defuse_stdlib() is called",
+   "line_number": 67,
+   "line_range": [
+    67
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
+   "test_id": "B314",
+   "test_name": "blacklist"
+  },
+  {
+   "code": "344                     return dict(snapshot)\n345             except Exception:\n346                 pass\n347         return dict(self.reader.get_position_snapshot(symbol))\n",
+   "col_offset": 12,
+   "end_col_offset": 20,
+   "filename": "./web_trade/backend/web_trade/service.py",
+   "issue_confidence": "HIGH",
+   "issue_cwe": {
+    "id": 703,
+    "link": "https://cwe.mitre.org/data/definitions/703.html"
+   },
+   "issue_severity": "LOW",
+   "issue_text": "Try, Except, Pass detected.",
+   "line_number": 345,
+   "line_range": [
+    345,
+    346
+   ],
+   "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+   "test_id": "B110",
+   "test_name": "try_except_pass"
+  }
+ ]
+}

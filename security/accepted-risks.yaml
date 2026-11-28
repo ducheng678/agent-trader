@@ -1,0 +1,26 @@
+# Accepted security risks. CI (.github/workflows/security.yml) fails on any
+# unaccepted high or critical finding, and on any entry below that is past its
+# expiry date or does not match the schema. Checked by
+# scripts/security/check_accepted_risks.py.
+#
+# Schema: a YAML list. Each entry is a mapping with:
+#   id:       finding identifier as the scanner reports it, e.g.
+#             "GHSA-xxxx-xxxx-xxxx", "CVE-2026-12345", "PYSEC-2026-1", or a
+#             bandit test id plus location ("B602:market_agent/foo.py").
+#   tool:     one of pip-audit, npm-audit, bandit, gitleaks, other.
+#   package:  affected package or path (optional for gitleaks/other).
+#   owner:    person accountable for closing it (GitHub handle or name).
+#   reason:   why it is acceptable for now, and the planned fix.
+#   expires:  YYYY-MM-DD, at most 90 days after `accepted`. Past this date the
+#             entry fails CI and must be fixed or explicitly re-accepted.
+#   accepted: YYYY-MM-DD, when the risk was accepted.
+#
+# Example (not active):
+# - id: GHSA-xxxx-xxxx-xxxx
+#   tool: pip-audit
+#   package: example-lib
+#   owner: example-owner
+#   reason: Only reachable from the offline evaluation CLI; upgrade blocked on X.
+#   accepted: 2026-11-28
+#   expires: 2027-01-31
+[]

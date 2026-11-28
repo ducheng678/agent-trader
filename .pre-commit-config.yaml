@@ -1,0 +1,47 @@
+# Install once: pip install pre-commit && pre-commit install
+# Run on everything: pre-commit run --all-files
+# Hook revisions are pinned to commit SHAs (tag in the comment); update with
+# `pre-commit autoupdate --freeze`.
+minimum_pre_commit_version: "3.5.0"
+default_language_version:
+  python: python3.11
+exclude: |
+  (?x)^(
+    web_trade/frontend/package-lock\.json|
+    requirements\.lock|
+    security/bandit-baseline\.json|
+    evals/.*\.jsonl|
+    market_agent_test_bundle/golden/.*
+  )$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: ["--markdown-linebreak-ext=md"]
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # frozen: v0.17.6
+    hooks:
+      # Rule scope comes from [tool.ruff] in pyproject.toml: minimal rules
+      # repo-wide, strict rules on market_agent/execution/.
+      - id: ruff-check
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: fb5d707e08fe0d2578b155458fdd53b6782dcab2 # frozen: v8.29.1
+    hooks:
+      - id: gitleaks
+        args: ["--config", ".github/gitleaks.toml"]

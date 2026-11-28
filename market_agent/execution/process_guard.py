@@ -20,7 +20,8 @@ import re
 import signal
 import threading
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from types import FrameType
+from typing import Any, Callable, Iterable, Optional
 
 DEFAULT_LOCK_DIR = "runtime/locks"
 
@@ -77,7 +78,7 @@ class SingleInstanceLock:
     def __enter__(self) -> "SingleInstanceLock":
         return self.acquire()
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.release()
 
 
@@ -85,9 +86,9 @@ class GracefulShutdown:
     def __init__(self, on_request: Optional[Callable[[], None]] = None):
         self.requested = threading.Event()
         self._on_request = on_request
-        self._previous: dict[int, object] = {}
+        self._previous: dict[int, Any] = {}
 
-    def _handle(self, signum, frame) -> None:
+    def _handle(self, signum: int, frame: Optional[FrameType]) -> None:
         if self.requested.is_set():
             raise KeyboardInterrupt(f"second signal {signum}: forcing exit")
         self.requested.set()
