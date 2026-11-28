@@ -210,20 +210,20 @@ def test_hyperliquid_executor_places_reduce_only_limit_take_profit(uma, monkeypa
 
 def test_event_file_watcher_skips_malformed_lines_and_recovers_after_truncate(uma, tmp_path):
     path = tmp_path / "events.jsonl"
-    path.write_text('{"id": 1, "headline": "old"}\n', encoding="utf-8")
+    path.write_text('{"source": "s", "item_id": "1", "id": 1, "headline": "old"}\n', encoding="utf-8")
 
     watcher = uma.EventFileWatcher(path, start_from="end", max_recent=10)
 
     with path.open("a", encoding="utf-8") as handle:
         handle.write("not-json\n")
-        handle.write('{"id": 2, "headline": "new"}\n')
+        handle.write('{"source": "s", "item_id": "2", "id": 2, "headline": "new"}\n')
 
     polled = watcher.poll()
 
     assert [event["id"] for event in polled] == [2]
     assert [event["id"] for event in watcher.recent()] == [1, 2]
 
-    path.write_text('{"id": 3, "headline": "after-truncate"}\n', encoding="utf-8")
+    path.write_text('{"source": "s", "item_id": "3", "id": 3, "headline": "after-truncate"}\n', encoding="utf-8")
     polled_after_truncate = watcher.poll()
 
     assert [event["id"] for event in polled_after_truncate] == [3]
@@ -235,9 +235,9 @@ def test_event_file_watcher_recent_uses_time_window_and_enriches_timestamps(uma,
     path.write_text(
         "\n".join(
             [
-                json.dumps({"id": 1, "headline": "stale", "published_at": "2026-03-27T11:00:00Z"}, ensure_ascii=False),
-                json.dumps({"id": 2, "headline": "fresh", "published_at": "2026-03-30T13:30:00.000Z"}, ensure_ascii=False),
-                json.dumps({"id": 3, "headline": "fallback-ingest-only"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "1", "id": 1, "headline": "stale", "published_at": "2026-03-27T11:00:00Z"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "2", "id": 2, "headline": "fresh", "published_at": "2026-03-30T13:30:00.000Z"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "3", "id": 3, "headline": "fallback-ingest-only"}, ensure_ascii=False),
             ]
         )
         + "\n",

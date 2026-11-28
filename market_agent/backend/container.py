@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,32 @@ from market_agent.backend.settings import BackendSettings
 from market_agent.backend.task_queue import BackgroundTaskQueue
 from market_agent.backend.trace_observability import BackendObservability
 from market_agent.workflow_cancellation import WorkflowCancellationRegistry
+
+_logger = logging.getLogger(__name__)
+
+# Only these environments may replace a configured-but-unreachable
+# PostgreSQL/Redis with the local SQLite / in-memory implementations.  Every
+# other value (staging, production, or anything unrecognised) fails startup.
+DEPENDENCY_FALLBACK_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
+
+
+def dependency_fallback_allowed(environment: str) -> bool:
+    return str(environment or "").strip().lower() in DEPENDENCY_FALLBACK_ENVIRONMENTS
+
+
+def _dependency_unavailable(dependency: str, fallback: str, environment: str, error: BaseException) -> None:
+    if not dependency_fallback_allowed(environment):
+        raise RuntimeError(
+            f"configured {dependency} backend is unavailable in environment "
+            f"{environment!r}; refusing to fall back to {fallback}"
+        ) from error
+    message = (
+        f"configured {dependency} backend is unavailable ({type(error).__name__}: {error}); "
+        f"DEVELOPMENT FALLBACK to {fallback} (environment={environment!r}). "
+        "This fallback is refused in staging and production."
+    )
+    _logger.warning(message)
+    print(f"[warn] {message}", file=sys.stderr, flush=True)
 
 
 @dataclass
@@ -83,13 +111,13 @@ class BackendContainer:
         if resolved_settings.postgres_dsn:
             try:
                 import psycopg
-                repository = PostgresJobRepository(
+                postgres_repository = PostgresJobRepository(
                     lambda: psycopg.connect(resolved_settings.postgres_dsn)
                 )
-                repository.migrate()
+                postgres_repository.migrate()
+                repository = postgres_repository
             except Exception as error:
-                if resolved_settings.environment in {"production", "prod", "staging"}:
-                    raise RuntimeError("configured PostgreSQL job backend is unavailable") from error
+                _dependency_unavailable("PostgreSQL job", "SQLite", resolved_settings.environment, error)
         cache: Any = TTLCache(resolved_settings.cache_max_entries, resolved_settings.cache_default_ttl_seconds)
         metrics = MetricsRegistry()
         trace_observability = observability or BackendObservability.create(
@@ -134,15 +162,19 @@ class BackendContainer:
                     RedisTenantCache,
                 )
                 redis_client = redis.Redis.from_url(resolved_settings.redis_url)
-                cache = RedisJobCache(RedisTenantCache(
+                # from_url() is lazy: probe now so an unreachable Redis is
+                # detected at startup, not on the first request.
+                if not redis_client.ping():
+                    raise ConnectionError("Redis PING was not acknowledged")
+                redis_cache = RedisJobCache(RedisTenantCache(
                     redis_client, tenant_id=resolved_settings.tenant_id,
                     default_ttl_seconds=max(1, int(resolved_settings.cache_default_ttl_seconds))))
-                message_bus = RedisMessageBusAdapter(
+                redis_bus = RedisMessageBusAdapter(
                     RedisStreamMessageBus(redis_client, tenant_id=resolved_settings.tenant_id)
                 )
+                cache, message_bus = redis_cache, redis_bus
             except Exception as error:
-                if resolved_settings.environment in {"production", "prod", "staging"}:
-                    raise RuntimeError("configured Redis backend is unavailable") from error
+                _dependency_unavailable("Redis", "in-memory cache and message bus", resolved_settings.environment, error)
         task_queue = BackgroundTaskQueue(
             repository=repository,
             cache=cache,
@@ -235,7 +267,9 @@ class BackendContainer:
             resolved_settings.memory_database_path.parent.mkdir(parents=True, exist_ok=True)
             container.memory_repository = SQLiteMemoryRepository(
                 resolved_settings.memory_database_path, writer_authority=memory_authority)
-            if resolved_settings.postgres_dsn:
+            # Follow the job repository: in development a configured but
+            # unreachable PostgreSQL has already been replaced by SQLite above.
+            if isinstance(repository, PostgresJobRepository):
                 import psycopg
                 from market_agent.workflow_historical_answer_cache import PostgresHistoricalAnswerCache
                 from market_agent.workflow_memory_postgres import PostgresMemoryRepository

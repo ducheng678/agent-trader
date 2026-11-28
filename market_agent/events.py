@@ -1,12 +1,17 @@
+import hashlib
 import json
+import logging
 import os
+import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from market_agent.constants import EVENT_TIME_KEYS
+
+logger = logging.getLogger(__name__)
 
 
 def current_utc_iso() -> str:
@@ -99,6 +104,7 @@ def strip_item_id_for_llm(value: Any) -> Any:
             if str(key)
             not in {
                 "item_id",
+                "event_id",
                 "url",
                 "raw",
                 "attachments",
@@ -149,7 +155,127 @@ def build_recent_event_context(
     return [item[1] for item in filtered]
 
 
+# ---------------------------------------------------------------------------
+# Durable event intake (REL-01)
+#
+# Watchers append one JSON object per line to events.jsonl.  The trader tails
+# that file.  The consumer below keeps a persisted, atomically written offset
+# keyed to the file identity (device + inode + size + a fingerprint of the
+# head of the file) so that:
+#   * a restart resumes where the previous process stopped instead of jumping
+#     to the end of the file;
+#   * events that piled up while the trader was down and are older than
+#     ``resume_max_age_seconds`` are explicitly expired (counted and logged),
+#     never silently skipped and never silently replayed;
+#   * rotation / truncation restarts from offset 0 of the new file, with
+#     deduplication by (source, item_id) so nothing is processed twice;
+#   * a partial (not newline-terminated) last line is left for the next poll;
+#   * malformed or oversized lines go to a dead-letter JSONL file with the
+#     reason and never reach the agent.
+# Delivery is at-most-once per (source, item_id): the offset and dedup keys
+# are committed when poll() returns events.
+# ---------------------------------------------------------------------------
+
+DEFAULT_RESUME_MAX_AGE_SECONDS = 900.0
+DEFAULT_MAX_LINE_BYTES = 1_048_576
+DEFAULT_MAX_TEXT_CHARS = 50_000
+DEFAULT_DEDUP_CAPACITY = 20_000
+DEFAULT_PERSISTED_DEDUP_KEYS = 5_000
+EVENT_REQUIRED_FIELDS = ("source", "item_id")
+EVENT_TEXT_FIELDS = ("title", "summary")
+EVENT_OPTIONAL_STRING_FIELDS = ("title", "summary", "url", "event_id")
+EVENT_OPTIONAL_TIME_FIELDS = ("published_at", "seen_at")
+_HEAD_FINGERPRINT_BYTES = 4096
+_OFFSET_STATE_VERSION = 1
+_DEAD_LETTER_PREVIEW_BYTES = 4096
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = str(os.getenv(name, "") or "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        logger.error("invalid %s=%r; using default %s", name, raw, default)
+        return float(default)
+
+
+def _env_int(name: str, default: int) -> int:
+    return int(_env_float(name, float(default)))
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def atomic_write_json(path: Path, payload: Any) -> None:
+    """Write JSON to ``path`` via tmp file + fsync + os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    data = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            os.unlink(str(tmp_path))
+        except OSError:
+            pass
+        raise
+    _fsync_directory(path.parent)
+
+
+def validate_event_record(
+    event: Any,
+    *,
+    required_fields: Tuple[str, ...] = EVENT_REQUIRED_FIELDS,
+    max_text_chars: int = DEFAULT_MAX_TEXT_CHARS,
+) -> Optional[str]:
+    """Return ``None`` when ``event`` is acceptable, else a short reason code."""
+    if not isinstance(event, dict):
+        return "not_a_json_object"
+    for field_name in required_fields:
+        value = event.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            return f"missing_or_invalid_field:{field_name}"
+    for field_name in EVENT_OPTIONAL_STRING_FIELDS + EVENT_OPTIONAL_TIME_FIELDS:
+        value = event.get(field_name)
+        if value is not None and not isinstance(value, str):
+            return f"invalid_type:{field_name}"
+    if max_text_chars > 0:
+        for field_name in EVENT_TEXT_FIELDS:
+            value = event.get(field_name)
+            if isinstance(value, str) and len(value) > max_text_chars:
+                return f"text_too_long:{field_name}"
+    return None
+
+
+def _event_dedup_key(event: Dict[str, Any]) -> str:
+    return f"{str(event.get('source', '')).strip()}\x1f{str(event.get('item_id', '')).strip()}"
+
+
 class EventFileWatcher:
+    """Tails the watcher events JSONL file with a persisted consumer offset."""
+
     def __init__(
         self,
         path: Path,
@@ -158,60 +284,448 @@ class EventFileWatcher:
         *,
         recent_window_hours: float = 72.0,
         max_context_items: Optional[int] = None,
+        offset_path: Optional[Path] = None,
+        dead_letter_path: Optional[Path] = None,
+        resume_max_age_seconds: Optional[float] = None,
+        max_line_bytes: Optional[int] = None,
+        max_text_chars: Optional[int] = None,
+        required_fields: Tuple[str, ...] = EVENT_REQUIRED_FIELDS,
+        dedup_capacity: int = DEFAULT_DEDUP_CAPACITY,
+        persisted_dedup_keys: int = DEFAULT_PERSISTED_DEDUP_KEYS,
     ):
-        self.path = path
+        self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.touch(exist_ok=True)
         self.max_recent = max_recent
         self.recent_window_hours = max(0.0, float(recent_window_hours or 0.0))
         self.max_context_items = int(max_context_items or max_recent or 0)
         self.recent_events: Deque[Dict[str, Any]] = deque(maxlen=max_recent)
+        self.offset_path = Path(
+            offset_path
+            or os.getenv("EVENTS_CONSUMER_OFFSET_PATH", "")
+            or self.path.with_name(self.path.name + ".consumer-offset.json")
+        )
+        self.dead_letter_path = Path(
+            dead_letter_path
+            or os.getenv("EVENTS_DEAD_LETTER_PATH", "")
+            or self.path.with_name(self.path.name + ".dead-letter.jsonl")
+        )
+        self.resume_max_age_seconds = float(
+            resume_max_age_seconds
+            if resume_max_age_seconds is not None
+            else _env_float("EVENTS_RESUME_MAX_AGE_SECONDS", DEFAULT_RESUME_MAX_AGE_SECONDS)
+        )
+        self.max_line_bytes = max(
+            256,
+            int(max_line_bytes if max_line_bytes is not None else _env_int("EVENTS_MAX_LINE_BYTES", DEFAULT_MAX_LINE_BYTES)),
+        )
+        self.max_text_chars = int(
+            max_text_chars if max_text_chars is not None else _env_int("EVENTS_MAX_TEXT_CHARS", DEFAULT_MAX_TEXT_CHARS)
+        )
+        self.required_fields = tuple(required_fields)
+        self.dedup_capacity = max(1, int(dedup_capacity))
+        self.persisted_dedup_keys = max(0, min(int(persisted_dedup_keys), self.dedup_capacity))
+        self._lock = threading.RLock()
+        self._processed_keys: "OrderedDict[str, None]" = OrderedDict()
+        self._context_keys: Dict[str, int] = {}
+        self._file_id: Optional[Tuple[int, int]] = None
+        self._head_len = 0
+        self._head_sha = ""
+        self._backlog_end_offset = 0
+        self._dirty = True
+        self.stats: Dict[str, int] = {
+            "delivered": 0,
+            "expired": 0,
+            "duplicates": 0,
+            "dead_lettered": 0,
+            "rotations": 0,
+            "partial_line_waits": 0,
+            "invalid_in_preload": 0,
+        }
+        self.resume_mode = ""
         self.offset = 0
-        self._load_existing_events()
-        if start_from == "end":
-            self.offset = self.path.stat().st_size
+
+        file_size = self.path.stat().st_size
+        state = self._load_offset_state()
+        if state is not None:
+            for key in state.get("processed_keys", []) or []:
+                if isinstance(key, str):
+                    self._remember_processed(key)
+            if self._state_matches_file(state):
+                self.offset = int(state["offset"])
+                self.resume_mode = "resume"
+            else:
+                self.offset = 0
+                self.resume_mode = "resume_after_rotation"
+                self.stats["rotations"] += 1
+                self._log_warning(
+                    "events_consumer_file_changed_while_down",
+                    path=str(self.path),
+                    persisted_offset=state.get("offset"),
+                    file_size=file_size,
+                )
+            self._backlog_end_offset = file_size
+        elif str(start_from or "").strip().lower() == "end":
+            # Never skip past a partial last line: resume at the last newline.
+            self.offset = self._last_complete_line_end(file_size)
+            self.resume_mode = "start_from_end"
         else:
             self.offset = 0
+            self.resume_mode = "start_from_beginning"
+            self._backlog_end_offset = file_size
+        self._set_file_identity()
+        self._load_existing_events()
+        print(
+            f"[events_consumer] mode={self.resume_mode} offset={self.offset} size={file_size} "
+            f"backlog_bytes={max(0, self._backlog_end_offset - self.offset)} "
+            f"resume_max_age_seconds={self.resume_max_age_seconds:.0f} offset_path={self.offset_path}"
+        )
+        self._commit()
+
+    # -- logging -----------------------------------------------------------
+    @staticmethod
+    def _log_warning(event: str, **fields: Any) -> None:
+        payload = json.dumps(fields, ensure_ascii=False, default=str)
+        print(f"[warn] {event} {payload}")
+        logger.warning("%s %s", event, payload)
+
+    # -- persisted offset --------------------------------------------------
+    def _load_offset_state(self) -> Optional[Dict[str, Any]]:
+        try:
+            raw = self.offset_path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            print(f"[error] events_consumer_offset_unreadable path={self.offset_path} error={error!r}")
+            logger.error("events consumer offset %s unreadable: %r", self.offset_path, error)
+            return None
+        try:
+            state = json.loads(raw.decode("utf-8"))
+            if not isinstance(state, dict) or int(state.get("version", 0)) != _OFFSET_STATE_VERSION:
+                raise ValueError("unsupported offset state")
+            if int(state["offset"]) < 0:
+                raise ValueError("negative offset")
+            int(state["inode"])
+            int(state["device"])
+            return state
+        except Exception as error:
+            corrupt_copy = self.offset_path.with_name(
+                f"{self.offset_path.name}.corrupt-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+            )
+            try:
+                corrupt_copy.write_bytes(raw)
+            except OSError:
+                pass
+            print(
+                f"[error] events_consumer_offset_corrupt path={self.offset_path} copy={corrupt_copy} "
+                f"error={error!r}; falling back to START_FROM"
+            )
+            logger.error("events consumer offset %s is corrupt (%r); copy kept at %s", self.offset_path, error, corrupt_copy)
+            return None
+
+    def _head_fingerprint(self, length: int) -> str:
+        if length <= 0:
+            return ""
+        with self.path.open("rb") as handle:
+            data = handle.read(length)
+        if len(data) != length:
+            return ""
+        return hashlib.sha256(data).hexdigest()
+
+    def _state_matches_file(self, state: Dict[str, Any]) -> bool:
+        try:
+            stat = self.path.stat()
+            if (int(state["device"]), int(state["inode"])) != (stat.st_dev, stat.st_ino):
+                return False
+            offset = int(state["offset"])
+            if offset > stat.st_size:
+                return False
+            head_len = int(state.get("head_len", 0) or 0)
+            if head_len > offset:
+                return False
+            if head_len and self._head_fingerprint(head_len) != str(state.get("head_sha256", "")):
+                return False
+            return True
+        except (OSError, KeyError, TypeError, ValueError):
+            return False
+
+    def _set_file_identity(self) -> None:
+        stat = self.path.stat()
+        self._file_id = (stat.st_dev, stat.st_ino)
+        self._refresh_head_fingerprint()
+
+    def _refresh_head_fingerprint(self) -> None:
+        head_len = min(_HEAD_FINGERPRINT_BYTES, self.offset)
+        if head_len != self._head_len or (head_len and not self._head_sha):
+            self._head_len = head_len
+            self._head_sha = self._head_fingerprint(head_len)
+            self._dirty = True
+
+    def _commit(self) -> None:
+        self._refresh_head_fingerprint()
+        if not self._dirty:
+            return
+        keys = list(self._processed_keys.keys())
+        keys = keys[-self.persisted_dedup_keys:] if self.persisted_dedup_keys else []
+        payload = {
+            "version": _OFFSET_STATE_VERSION,
+            "events_path": str(self.path),
+            "device": self._file_id[0] if self._file_id else 0,
+            "inode": self._file_id[1] if self._file_id else 0,
+            "offset": self.offset,
+            "head_len": self._head_len,
+            "head_sha256": self._head_sha,
+            "processed_keys": keys,
+            "updated_at": current_utc_iso(),
+            "stats": dict(self.stats),
+        }
+        try:
+            atomic_write_json(self.offset_path, payload)
+            self._dirty = False
+        except OSError as error:
+            # Keep running on the in-memory offset, but loudly.
+            print(f"[error] events_consumer_offset_write_failed path={self.offset_path} error={error!r}")
+            logger.error("events consumer offset write failed: %r", error)
+
+    # -- dedup -------------------------------------------------------------
+    def _remember_processed(self, key: str) -> None:
+        self._processed_keys[key] = None
+        self._processed_keys.move_to_end(key)
+        while len(self._processed_keys) > self.dedup_capacity:
+            self._processed_keys.popitem(last=False)
+        self._dirty = True
+
+    # -- file helpers ------------------------------------------------------
+    def _last_complete_line_end(self, file_size: int) -> int:
+        """Offset just after the last newline before ``file_size``."""
+        if file_size <= 0:
+            return 0
+        with self.path.open("rb") as handle:
+            position = file_size
+            while position > 0:
+                read_size = min(65536, position)
+                position -= read_size
+                handle.seek(position)
+                chunk = handle.read(read_size)
+                index = chunk.rfind(b"\n")
+                if index >= 0:
+                    return position + index + 1
+        return 0
+
+    def _check_file_identity(self) -> None:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            self.path.touch(exist_ok=True)
+            stat = self.path.stat()
+        reason = ""
+        if self._file_id is not None and (stat.st_dev, stat.st_ino) != self._file_id:
+            reason = "rotated"
+        elif stat.st_size < self.offset:
+            reason = "truncated"
+        elif self._head_len and self._head_fingerprint(self._head_len) != self._head_sha:
+            reason = "rewritten"
+        if reason:
+            self.stats["rotations"] += 1
+            self._log_warning(
+                "events_consumer_file_reset",
+                reason=reason,
+                path=str(self.path),
+                previous_offset=self.offset,
+                file_size=stat.st_size,
+            )
+            self.offset = 0
+            self._head_len = 0
+            self._head_sha = ""
+            self._backlog_end_offset = 0
+            self._file_id = (stat.st_dev, stat.st_ino)
+            self._dirty = True
+
+    def _dead_letter(self, reason: str, line: bytes, line_offset: int, line_bytes: int) -> None:
+        self.stats["dead_lettered"] += 1
+        stripped = line.rstrip(b"\r\n")
+        record: Dict[str, Any] = {
+            "dead_lettered_at": current_utc_iso(),
+            "reason": reason,
+            "events_path": str(self.path),
+            "offset": line_offset,
+            "line_bytes": line_bytes,
+        }
+        if reason == "line_too_large":
+            record["line_preview"] = stripped[:_DEAD_LETTER_PREVIEW_BYTES].decode("utf-8", errors="replace")
+        else:
+            record["line_sha256"] = hashlib.sha256(stripped).hexdigest()
+            record["line"] = stripped.decode("utf-8", errors="replace")
+        self._log_warning(
+            "events_dead_lettered",
+            reason=reason,
+            offset=line_offset,
+            line_bytes=line_bytes,
+            dead_letter_path=str(self.dead_letter_path),
+        )
+        try:
+            self.dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
+            data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+            fd = os.open(str(self.dead_letter_path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
+        except OSError as error:
+            print(f"[error] events_dead_letter_write_failed path={self.dead_letter_path} error={error!r}")
+            logger.error("dead-letter write failed: %r", error)
+
+    def _parse_line(self, stripped: bytes) -> Tuple[Optional[Dict[str, Any]], str]:
+        try:
+            text = stripped.decode("utf-8")
+        except UnicodeDecodeError:
+            return None, "invalid_utf8"
+        try:
+            obj = json.loads(text)
+        except Exception:
+            return None, "malformed_json"
+        reason = validate_event_record(obj, required_fields=self.required_fields, max_text_chars=self.max_text_chars)
+        if reason:
+            return None, reason
+        return obj, ""
+
+    def _event_age_seconds(self, obj: Dict[str, Any]) -> Optional[float]:
+        now = parse_utc_iso(self.current_utc_iso())
+        if now is None:
+            return None
+        reference = parse_utc_iso(str(obj.get("seen_at", "") or ""))
+        if reference is None:
+            reference, _ = _extract_event_datetime(obj)
+        if reference is None:
+            return None
+        return (now - reference).total_seconds()
+
+    def _add_context(self, key: str, normalized: Dict[str, Any]) -> None:
+        if key in self._context_keys:
+            return
+        if self.recent_events.maxlen is not None and len(self.recent_events) >= self.recent_events.maxlen:
+            if self.recent_events.maxlen == 0:
+                return
+            evicted = _event_dedup_key(self.recent_events[0])
+            self._context_keys.pop(evicted, None)
+        self.recent_events.append(normalized)
+        self._context_keys[key] = 1
 
     def _load_existing_events(self) -> None:
+        """Load recent context from the file; lines before the offset count as processed."""
         try:
-            with self.path.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue
-                    if isinstance(obj, dict):
-                        self.recent_events.append(normalize_event_record(obj, seen_at=self.current_utc_iso()))
+            handle = self.path.open("rb")
         except FileNotFoundError:
             return
+        with handle:
+            while True:
+                raw = handle.readline(self.max_line_bytes + 1)
+                if not raw:
+                    break
+                if not raw.endswith(b"\n"):
+                    if len(raw) <= self.max_line_bytes:
+                        break  # partial last line; poll() handles it once complete
+                    while raw and not raw.endswith(b"\n"):
+                        raw = handle.readline(65536)
+                    self.stats["invalid_in_preload"] += 1
+                    continue
+                position = handle.tell()
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                obj, _reason = self._parse_line(stripped)
+                if obj is None:
+                    self.stats["invalid_in_preload"] += 1
+                    continue
+                key = _event_dedup_key(obj)
+                if position <= self.offset:
+                    self._remember_processed(key)
+                self._add_context(key, normalize_event_record(obj, seen_at=self.current_utc_iso()))
+        if self.stats["invalid_in_preload"]:
+            self._log_warning(
+                "events_preload_skipped_invalid_lines",
+                count=self.stats["invalid_in_preload"],
+                path=str(self.path),
+            )
 
+    # -- public API --------------------------------------------------------
     def poll(self) -> List[Dict[str, Any]]:
         new_events: List[Dict[str, Any]] = []
-        with self.path.open("r", encoding="utf-8") as f:
-            if self.offset > self.path.stat().st_size:
-                self.offset = 0
-            f.seek(self.offset)
-            while True:
-                line = f.readline()
-                if not line:
-                    break
-                self.offset = f.tell()
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    print(f"[warn] skipped malformed JSONL line: {line[:120]}")
-                    continue
-                if isinstance(obj, dict):
+        expired: List[Dict[str, Any]] = []
+        with self._lock:
+            self._check_file_identity()
+            with self.path.open("rb") as handle:
+                handle.seek(self.offset)
+                while True:
+                    line_start = self.offset
+                    raw = handle.readline(self.max_line_bytes + 1)
+                    if not raw:
+                        break
+                    if not raw.endswith(b"\n"):
+                        if len(raw) <= self.max_line_bytes:
+                            # The writer has not finished this line: do not advance.
+                            self.stats["partial_line_waits"] += 1
+                            break
+                        total = len(raw)
+                        complete = False
+                        while True:
+                            chunk = handle.readline(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if chunk.endswith(b"\n"):
+                                complete = True
+                                break
+                        if not complete:
+                            break
+                        self.offset = handle.tell()
+                        self._dirty = True
+                        self._dead_letter("line_too_large", raw, line_start, total)
+                        continue
+                    self.offset = handle.tell()
+                    self._dirty = True
+                    stripped = raw.strip()
+                    if not stripped:
+                        continue
+                    obj, reason = self._parse_line(stripped)
+                    if obj is None:
+                        self._dead_letter(reason, stripped, line_start, len(stripped))
+                        continue
+                    key = _event_dedup_key(obj)
+                    if key in self._processed_keys:
+                        self.stats["duplicates"] += 1
+                        continue
                     normalized = normalize_event_record(obj, seen_at=self.current_utc_iso())
-                    self.recent_events.append(normalized)
+                    if line_start < self._backlog_end_offset and self.resume_max_age_seconds > 0:
+                        age = self._event_age_seconds(obj)
+                        if age is None or age > self.resume_max_age_seconds:
+                            self.stats["expired"] += 1
+                            self._remember_processed(key)
+                            self._add_context(key, normalized)
+                            expired.append(
+                                {
+                                    "source": obj.get("source"),
+                                    "item_id": obj.get("item_id"),
+                                    "title": str(obj.get("title", "") or "")[:120],
+                                    "seen_at": obj.get("seen_at"),
+                                    "age_seconds": None if age is None else round(age, 1),
+                                }
+                            )
+                            continue
+                    self._remember_processed(key)
+                    self._add_context(key, normalized)
                     new_events.append(normalized)
+            if self._backlog_end_offset and self.offset >= self._backlog_end_offset:
+                self._backlog_end_offset = 0
+            self.stats["delivered"] += len(new_events)
+            self._commit()
+        if expired:
+            self._log_warning(
+                "events_expired_on_resume",
+                count=len(expired),
+                max_age_seconds=self.resume_max_age_seconds,
+                latest=expired[-3:],
+            )
         return new_events
 
     def recent(self) -> List[Dict[str, Any]]:
@@ -224,3 +738,4 @@ class EventFileWatcher:
 
     def current_utc_iso(self) -> str:
         return current_utc_iso()
+

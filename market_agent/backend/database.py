@@ -124,6 +124,238 @@ class EventRecord:
         }
 
 
+# ---------------------------------------------------------------------------
+# Versioned schema migrations (REL-04)
+#
+# Each component owns an ordered tuple of migrations.  Applied versions are
+# recorded in ``schema_migrations`` (component, version, name, checksum,
+# method, applied_at).  Startup applies missing versions idempotently inside
+# one serialized transaction.  A database that already holds the baseline
+# tables but has no migration record (created by the pre-migration inline
+# DDL) is detected and *stamped* at 0001: no table is dropped or recreated,
+# only missing columns/indexes from the baseline are added.  A database that
+# records a version this code does not know, or a migration whose checksum
+# changed, fails startup (fail closed).
+# ---------------------------------------------------------------------------
+
+
+class MigrationError(RuntimeError):
+    """The database schema cannot be brought to the version this code expects."""
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    statements: tuple[str, ...]
+    # SQLite only: (table, column, type) to add when missing.  Used by the
+    # baseline so that legacy databases created before the lease columns
+    # existed are stamped correctly.
+    ensure_columns: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def checksum(self) -> str:
+        material = _json_dump(
+            {"name": self.name, "statements": [" ".join(s.split()) for s in self.statements],
+             "ensure_columns": [list(item) for item in self.ensure_columns]},
+            sort_keys=True,
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+JOBS_COMPONENT = "jobs"
+
+JOBS_SQLITE_MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        version=1,
+        name="0001_baseline_jobs_and_events",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY,
+                task_name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                idempotency_key TEXT UNIQUE,
+                payload_fingerprint TEXT NOT NULL,
+                result_json TEXT,
+                error_json TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL,
+                request_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                execution_token TEXT,
+                lease_expires_at TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_jobs_status_updated_at ON jobs(status, updated_at)",
+            """
+            CREATE TABLE IF NOT EXISTS job_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_job_events_job_id_event_id ON job_events(job_id, event_id)",
+        ),
+        ensure_columns=(("jobs", "execution_token", "TEXT"), ("jobs", "lease_expires_at", "TEXT")),
+    ),
+)
+
+JOBS_POSTGRES_MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        version=1,
+        name="0001_baseline_jobs_and_events",
+        statements=(
+            "CREATE TABLE IF NOT EXISTS market_agent_jobs (job_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, status TEXT NOT NULL, payload_json JSONB NOT NULL, idempotency_key TEXT UNIQUE, payload_fingerprint TEXT NOT NULL, result_json JSONB, error_json JSONB, attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, request_id TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL)",
+            "ALTER TABLE market_agent_jobs ADD COLUMN IF NOT EXISTS execution_token TEXT",
+            "ALTER TABLE market_agent_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ",
+            "CREATE INDEX IF NOT EXISTS market_agent_jobs_status_idx ON market_agent_jobs (task_name, status, created_at)",
+            "CREATE TABLE IF NOT EXISTS market_agent_job_events (event_id BIGSERIAL PRIMARY KEY, job_id TEXT NOT NULL REFERENCES market_agent_jobs(job_id) ON DELETE CASCADE, event_type TEXT NOT NULL, payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS market_agent_job_events_job_idx ON market_agent_job_events (job_id, event_id)",
+        ),
+    ),
+)
+
+# Tables whose presence (without a schema_migrations record) marks a database
+# created by the pre-migration inline DDL.
+_LEGACY_BASELINE_TABLES = {
+    ("sqlite", JOBS_COMPONENT): ("jobs",),
+    ("postgres", JOBS_COMPONENT): ("market_agent_jobs",),
+}
+
+_SQLITE_SCHEMA_MIGRATIONS_DDL = (
+    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+    "component TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL, "
+    "checksum TEXT NOT NULL, method TEXT NOT NULL, applied_at TEXT NOT NULL, "
+    "PRIMARY KEY (component, version))"
+)
+_POSTGRES_SCHEMA_MIGRATIONS_DDL = (
+    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+    "component TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL, "
+    "checksum TEXT NOT NULL, method TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL, "
+    "PRIMARY KEY (component, version))"
+)
+# Constant key for pg_advisory_xact_lock so concurrent workers migrate serially.
+_POSTGRES_MIGRATION_LOCK_KEY = 0x6D61_6D69_6772  # "mamigr"
+
+
+def _validate_migration_plan(migrations: tuple[Migration, ...]) -> tuple[Migration, ...]:
+    ordered = tuple(sorted(migrations, key=lambda item: item.version))
+    versions = [item.version for item in ordered]
+    if not ordered or versions != list(range(1, len(ordered) + 1)):
+        raise MigrationError(f"migration versions must be contiguous from 1, got {versions}")
+    return ordered
+
+
+def _check_applied(component: str, applied: dict[int, str], ordered: tuple[Migration, ...]) -> None:
+    known = {item.version: item for item in ordered}
+    unknown = sorted(version for version in applied if version not in known)
+    if unknown:
+        raise MigrationError(
+            f"{component} schema has versions {unknown} unknown to this code "
+            f"(latest known {ordered[-1].version}); refusing to start against a newer schema"
+        )
+    for version, checksum in applied.items():
+        if known[version].checksum != checksum:
+            raise MigrationError(
+                f"{component} migration {known[version].name} was modified after it was applied "
+                "(checksum mismatch); add a new migration instead of editing an applied one"
+            )
+
+
+def apply_sqlite_migrations(
+    connection: sqlite3.Connection,
+    component: str,
+    migrations: tuple[Migration, ...],
+) -> list[tuple[int, str]]:
+    """Apply missing migrations; returns [(version, method)] for this call."""
+    ordered = _validate_migration_plan(migrations)
+    performed: list[tuple[int, str]] = []
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute(_SQLITE_SCHEMA_MIGRATIONS_DDL)
+        applied = {
+            int(row[0]): str(row[1])
+            for row in connection.execute(
+                "SELECT version, checksum FROM schema_migrations WHERE component = ?", (component,)
+            )
+        }
+        _check_applied(component, applied, ordered)
+        legacy_tables = _LEGACY_BASELINE_TABLES.get(("sqlite", component), ())
+        legacy = not applied and bool(legacy_tables) and all(
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone() is not None
+            for table in legacy_tables
+        )
+        for migration in ordered:
+            if migration.version in applied:
+                continue
+            method = "stamped" if legacy and migration.version == 1 else "applied"
+            for statement in migration.statements:
+                connection.execute(statement)
+            for table, column, column_type in migration.ensure_columns:
+                columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+            connection.execute(
+                "INSERT INTO schema_migrations(component, version, name, checksum, method, applied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (component, migration.version, migration.name, migration.checksum, method, _utc_now()),
+            )
+            performed.append((migration.version, method))
+        connection.execute("COMMIT")
+    except BaseException:
+        with suppress(sqlite3.Error):
+            connection.execute("ROLLBACK")
+        raise
+    return performed
+
+
+def apply_postgres_migrations(cursor: Any, component: str, migrations: tuple[Migration, ...]) -> list[tuple[int, str]]:
+    """Apply missing migrations on an open transaction cursor (caller commits)."""
+    ordered = _validate_migration_plan(migrations)
+    performed: list[tuple[int, str]] = []
+    cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_POSTGRES_MIGRATION_LOCK_KEY,))
+    cursor.execute(_POSTGRES_SCHEMA_MIGRATIONS_DDL)
+    cursor.execute("SELECT version, checksum FROM schema_migrations WHERE component = %s", (component,))
+    applied: dict[int, str] = {}
+    while True:
+        row = cursor.fetchone()
+        if row is None:
+            break
+        applied[int(row[0])] = str(row[1])
+    _check_applied(component, applied, ordered)
+    legacy = False
+    legacy_tables = _LEGACY_BASELINE_TABLES.get(("postgres", component), ())
+    if not applied and legacy_tables:
+        legacy = True
+        for table in legacy_tables:
+            cursor.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
+            row = cursor.fetchone()
+            if not (row is not None and bool(row[0])):
+                legacy = False
+                break
+    for migration in ordered:
+        if migration.version in applied:
+            continue
+        method = "stamped" if legacy and migration.version == 1 else "applied"
+        for statement in migration.statements:
+            cursor.execute(statement)
+        cursor.execute(
+            "INSERT INTO schema_migrations(component, version, name, checksum, method, applied_at) "
+            "VALUES (%s, %s, %s, %s, %s, now())",
+            (component, migration.version, migration.name, migration.checksum, method),
+        )
+        performed.append((migration.version, method))
+    return performed
+
+
 class JobRepository:
     _allowed_transitions = {
         "accepted": {"running", "failed"},
@@ -169,44 +401,21 @@ class JobRepository:
     def _initialize(self) -> None:
         connection = self._connect()
         try:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS jobs (
-                    job_id TEXT PRIMARY KEY,
-                    task_name TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    idempotency_key TEXT UNIQUE,
-                    payload_fingerprint TEXT NOT NULL,
-                    result_json TEXT,
-                    error_json TEXT,
-                    attempt_count INTEGER NOT NULL DEFAULT 0,
-                    max_attempts INTEGER NOT NULL,
-                    request_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    execution_token TEXT,
-                    lease_expires_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_jobs_status_updated_at ON jobs(status, updated_at);
-                CREATE TABLE IF NOT EXISTS job_events (
-                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    job_id TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_job_events_job_id_event_id ON job_events(job_id, event_id);
-                """
-            )
-            # Serialize inspection and ALTER across independently starting workers.
-            connection.execute("BEGIN IMMEDIATE")
-            columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
-            for column in ("execution_token", "lease_expires_at"):
-                if column not in columns:
-                    connection.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
-            connection.execute("COMMIT")
+            apply_sqlite_migrations(connection, JOBS_COMPONENT, JOBS_SQLITE_MIGRATIONS)
+        finally:
+            connection.close()
+
+    def schema_versions(self) -> list[tuple[int, str, str]]:
+        """Applied (version, name, method) rows for the jobs component."""
+        connection = self._connect()
+        try:
+            return [
+                (int(row["version"]), str(row["name"]), str(row["method"]))
+                for row in connection.execute(
+                    "SELECT version, name, method FROM schema_migrations WHERE component = ? ORDER BY version",
+                    (JOBS_COMPONENT,),
+                )
+            ]
         finally:
             connection.close()
 
@@ -559,18 +768,9 @@ class PostgresJobRepository:
             raise TypeError("a PostgreSQL connection factory is required")
         self._factory = connection_factory
 
-    def migrate(self) -> None:
+    def migrate(self) -> list[tuple[int, str]]:
         with self._transaction() as cursor:
-            cursor.execute(
-                "CREATE TABLE IF NOT EXISTS market_agent_jobs (job_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, status TEXT NOT NULL, payload_json JSONB NOT NULL, idempotency_key TEXT UNIQUE, payload_fingerprint TEXT NOT NULL, result_json JSONB, error_json JSONB, attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, request_id TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL)"
-            )
-            cursor.execute("ALTER TABLE market_agent_jobs ADD COLUMN IF NOT EXISTS execution_token TEXT")
-            cursor.execute("ALTER TABLE market_agent_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ")
-            cursor.execute("CREATE INDEX IF NOT EXISTS market_agent_jobs_status_idx ON market_agent_jobs (task_name, status, created_at)")
-            cursor.execute(
-                "CREATE TABLE IF NOT EXISTS market_agent_job_events (event_id BIGSERIAL PRIMARY KEY, job_id TEXT NOT NULL REFERENCES market_agent_jobs(job_id) ON DELETE CASCADE, event_type TEXT NOT NULL, payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL)"
-            )
-            cursor.execute("CREATE INDEX IF NOT EXISTS market_agent_job_events_job_idx ON market_agent_job_events (job_id, event_id)")
+            return apply_postgres_migrations(cursor, JOBS_COMPONENT, JOBS_POSTGRES_MIGRATIONS)
 
     @staticmethod
     def _to_job(row: Any) -> JobRecord:

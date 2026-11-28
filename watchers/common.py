@@ -1,8 +1,10 @@
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -44,7 +46,9 @@ CURL_IMPERSONATE = os.getenv("WATCH_CURL_IMPERSONATE", "chrome136")
 OUTPUT_ROOT = Path(os.getenv("WATCH_OUTPUT_DIR", "data/free_sources_watch"))
 STATE_PATH = OUTPUT_ROOT / "state.json"
 EVENTS_PATH = OUTPUT_ROOT / "events.jsonl"
+EVENTS_FSYNC = os.getenv("WATCH_EVENTS_FSYNC", "true").strip().lower() not in {"0", "false", "no", "off"}
 _POLL_DEADLINE = threading.local()
+_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -62,6 +66,45 @@ class Event:
     seen_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
 
 
+def stable_event_id(source: Any, item_id: Any) -> str:
+    """Deterministic id for an event, derived from (source, item_id)."""
+    material = f"{str(source or '').strip()}\x1f{str(item_id or '').strip()}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace ``path`` atomically: write a temp file, fsync, os.replace, fsync dir."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            os.unlink(str(tmp_path))
+        except OSError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 class StateStore:
     def __init__(self, path: Path):
         self.path = path
@@ -73,16 +116,38 @@ class StateStore:
         with self._lock:
             if self.path.exists():
                 try:
-                    self.data = json.loads(self.path.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
+                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                    if not isinstance(loaded, dict):
+                        raise ValueError("state root must be a JSON object")
+                    for key in ("seen", "cursors"):
+                        if key in loaded and not isinstance(loaded[key], dict):
+                            raise ValueError(f"state.{key} must be a JSON object")
+                    self.data = loaded
+                except Exception as error:
+                    self._quarantine_corrupt_state(error)
+                    self.data = {"seen": {}, "cursors": {}}
             self.data.setdefault("seen", {})
             self.data.setdefault("cursors", {})
 
+    def _quarantine_corrupt_state(self, error: BaseException) -> None:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        corrupt_path = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
+        try:
+            corrupt_path.write_bytes(self.path.read_bytes())
+            kept = str(corrupt_path)
+        except OSError as copy_error:
+            kept = f"<copy failed: {copy_error!r}>"
+        message = (
+            f"[error] watcher_state_corrupt path={self.path} copy={kept} error={error!r}; "
+            "starting with empty seen/cursor state"
+        )
+        print(message, file=sys.stderr, flush=True)
+        _logger.error(message)
+
     def save(self) -> None:
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2).encode("utf-8")
+            atomic_write_bytes(self.path, payload)
 
     def mark_seen(self, source: str, item_id: str) -> None:
         with self._lock:
@@ -162,9 +227,23 @@ class JsonlWriter:
         with self._lock:
             if key in self._written_keys:
                 return False
+            payload = asdict(event)
+            if not str(payload.get("event_id", "") or "").strip():
+                payload["event_id"] = stable_event_id(event.source, event.item_id)
+            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+            # One O_APPEND write per complete line, then flush to disk, so a
+            # reader never observes interleaved or half-written events.
+            fd = os.open(str(self.path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                view = memoryview(line)
+                view = view[os.write(fd, view):]
+                while view:  # short writes are rare; finish the same line
+                    view = view[os.write(fd, view):]
+                if EVENTS_FSYNC:
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
             self._written_keys.add(key)
             return True
 

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from collections import deque
 from datetime import datetime, timezone
@@ -12,6 +13,9 @@ from market_agent.symbols import (
     normalize_candidate_key,
     split_execution_symbol,
 )
+
+# Small allowance for a publisher clock that runs slightly ahead of ours.
+PASSIVE_EVENT_DEFAULT_FUTURE_SKEW_SECONDS = 30.0
 
 
 class PassiveEventsMixin:
@@ -335,48 +339,69 @@ class PassiveEventsMixin:
             "source_role": source_role,
             "reason": "alert_disabled_or_backfill" if disabled else "alert_enabled",
         }
-    def _passive_event_published_age_on_seen_seconds(self, event: Dict[str, Any]) -> Optional[float]:
+    def _passive_event_wall_clock_now(self) -> datetime:
+        return datetime.now(timezone.utc)
+    def _passive_event_future_skew_seconds(self) -> float:
+        configured = getattr(self, "passive_event_max_future_skew_seconds", None)
+        if configured is None:
+            configured = os.getenv("PASSIVE_EVENT_MAX_FUTURE_SKEW_SECONDS", "") or PASSIVE_EVENT_DEFAULT_FUTURE_SKEW_SECONDS
+        try:
+            value = float(configured)
+        except (TypeError, ValueError):
+            value = PASSIVE_EVENT_DEFAULT_FUTURE_SKEW_SECONDS
+        if value != value or value < 0:  # NaN or negative
+            value = PASSIVE_EVENT_DEFAULT_FUTURE_SKEW_SECONDS
+        return value
+    def _passive_event_published_age_seconds(self, event: Dict[str, Any]) -> Tuple[Optional[float], str]:
+        """Age of the event's publish time against the wall clock (not seen_at)."""
         if not isinstance(event, dict):
-            return None
+            return None, "missing_published_at"
         raw = event.get("raw")
         raw = raw if isinstance(raw, dict) else {}
         published_at = str(event.get("published_at", "") or raw.get("published_at", "") or "").strip()
-        seen_at = str(event.get("seen_at", "") or raw.get("seen_at", "") or "").strip()
+        if not published_at:
+            return None, "missing_published_at"
         published_dt = parse_utc_iso(published_at)
-        seen_dt = parse_utc_iso(seen_at)
-        if published_dt is None or seen_dt is None:
-            return None
-        return (seen_dt - published_dt).total_seconds()
+        if published_dt is None:
+            return None, "unparsable_published_at"
+        return (self._passive_event_wall_clock_now() - published_dt).total_seconds(), ""
     def _event_allows_passive_realtime_trigger(self, event: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        # Fails closed: an event whose publish time is missing, unparsable or
+        # in the future (beyond a small skew allowance) is treated as stale.
         max_age_hours = max(0.0, float(getattr(self, "passive_max_published_age_on_seen_hours", 0.0) or 0.0))
         max_age_seconds = max_age_hours * 3600.0
-        age_seconds = self._passive_event_published_age_on_seen_seconds(event)
+        age_seconds, age_error = self._passive_event_published_age_seconds(event)
+        future_skew_seconds = self._passive_event_future_skew_seconds()
         title = str((event or {}).get("title", "") or "")
         source = str((event or {}).get("source", "") or "")
         published_at = str((event or {}).get("published_at", "") or "")
         seen_at = str((event or {}).get("seen_at", "") or "")
         debug = {
             "allowed": True,
-            "reason": "fresh_or_age_gate_disabled",
+            "reason": "fresh",
             "source": source,
             "title": title,
             "published_at": published_at,
             "seen_at": seen_at,
             "age_seconds": age_seconds,
+            "age_reference": "wall_clock",
             "threshold_seconds": max_age_seconds,
+            "future_skew_allowance_seconds": future_skew_seconds,
         }
         if max_age_seconds <= 0:
             debug["reason"] = "age_gate_disabled"
             return True, debug
         if age_seconds is None:
-            debug["reason"] = "missing_published_or_seen_at"
-            return True, debug
-        if age_seconds < 0:
-            debug["reason"] = "published_after_seen_clock_skew"
-            return True, debug
+            debug["allowed"] = False
+            debug["reason"] = age_error or "missing_published_at"
+            return False, debug
+        if age_seconds < -future_skew_seconds:
+            debug["allowed"] = False
+            debug["reason"] = "published_at_in_future"
+            return False, debug
         if age_seconds > max_age_seconds:
             debug["allowed"] = False
-            debug["reason"] = "published_age_on_seen_exceeds_threshold"
+            debug["reason"] = "published_age_exceeds_threshold"
             return False, debug
         return True, debug
     def _event_is_relevant_for_passive_query(self, event: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
