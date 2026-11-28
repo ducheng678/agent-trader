@@ -836,4 +836,13 @@ ops/
 - **SAFE-08, done.** CI runs the full Python and frontend suites.
 - **Funding bot, done.** Hedge opens honour the shared halt and leverage cap; closes are never blocked.
 
+**Phase 1 progress** (reviewed by an independent Opus 5.5 pass; its 10 verified findings are fixed):
+
+- **ENG-01 to ENG-05, done.** `pyproject.toml`; hash-locked `requirements.lock` installed everywhere (CI, Docker, systemd); exact frontend versions; ruff repo-wide plus strict lint and mypy on `market_agent/execution`; markers, timeouts and an 85% coverage floor on the execution package; tests no longer write into the checkout; SHA-pinned actions; a security workflow (gitleaks, pip-audit, npm audit, bandit baseline, accepted-risk expiry, lock sync); Dependabot; checksum-verified Mihomo, cloudflared, gitleaks and promtool downloads. Known vulnerabilities fixed by upgrading fastapi/starlette, pillow, vite, vitest and undici.
+- **ENG-06, done for the safety-critical subset.** `.env.example` is generated from the code (407 variables) and CI fails when it falls behind; the trader validates its safety-critical settings at startup and exits listing every problem. Remaining: the code still reads the rest of its environment inline.
+- **REL-01, partly done.** Persisted consumer offset per account and network; events read but not finished are tracked and, after a crash or restart, expired with a log line and counter, never lost silently and never reprocessed; partial lines, truncation and rotation handled; dead-letter file for malformed events; wall-clock freshness that fails closed, falling back to the watcher's observation time when a source publishes no usable timestamp. Remaining: a consumer-group bus and retention of the event file.
+- **REL-02, done but unbuilt.** Dockerfile, compose and systemd units with restart, graceful stop and hardening; the backend starts without `.git` by checking prompt manifests against a committed digest. No image has been built yet (no Docker daemon was available).
+- **REL-04, partly done.** Versioned migrations for the backend job store, no silent fallback outside development, and a tested SQLite backup and restore drill. Remaining: migrations for the other stores, connection pooling, retention, Postgres backups, a shared Harness event store.
+- **OBS-01, OBS-03, OBS-04, done.** JSON logs with redaction and a trace ID carried from event to order; `/healthz` and `/metrics` for the trader and the watchers, with a heartbeat that survives slow model calls; every alert in section 9 is fed by real code; 24 alert rules tested by promtool in CI; a dashboard; 17 runbooks.
+
 This blueprint is engineering guidance. It does not predict trading results and is not investment advice.
