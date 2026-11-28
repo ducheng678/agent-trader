@@ -5,6 +5,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from market_agent.logging_utils import log_event, print_line
+from market_agent.ops import structured_logging, watcher_metrics
+
 from .aaa_watcher import build_aaa_watchers
 from .adp_watcher import build_adp_watchers
 from .axios_watcher import build_axios_watchers
@@ -34,7 +37,7 @@ def _build_watchers_safe(label: str, builder):
     try:
         return builder()
     except Exception as e:
-        print(f"[ERROR] watcher factory failed for {label}: {e}")
+        print_line(f"[ERROR] watcher factory failed for {label}: {e}")
         return []
 
 
@@ -108,10 +111,34 @@ def warmup_watchers(watch_list, state: StateStore, writer: JsonlWriter) -> None:
             warmup_events = watcher.warmup(state) or []
             for event in warmup_events:
                 if writer.append(event):
-                    print_event(event)
+                    announce_event(event)
             state.save()
         except Exception as e:
-            print(f"[ERROR] warmup failed for {watcher.source_name}: {e}")
+            print_line(f"[ERROR] warmup failed for {watcher.source_name}: {e}")
+
+
+def announce_event(event: Any) -> None:
+    """Report a newly appended event: the legacy block in text mode, one JSON line in json mode.
+
+    The trace ID is derived from source and item ID, so the trader computes the
+    same one when it reads the event (``structured_logging.ensure_event_trace_id``).
+    """
+    if structured_logging.current_log_format() != "json":
+        print_event(event)
+        return
+    trace_id = structured_logging.event_trace_id(event)
+    with structured_logging.bind_trace_id(trace_id):
+        log_event(
+            "watcher_event_emitted",
+            message=f"[{getattr(event, 'source', '')}] {getattr(event, 'title', '')}",
+            source=getattr(event, "source", ""),
+            item_id=getattr(event, "item_id", ""),
+            title=getattr(event, "title", ""),
+            url=getattr(event, "url", ""),
+            published_at=getattr(event, "published_at", None),
+            category=getattr(event, "category", None),
+            attachments=len(getattr(event, "attachments", None) or []),
+        )
 
 
 def _run_poll_once(watcher: Any, state: StateStore, timeout_seconds: float) -> PollOutcome:
@@ -138,7 +165,10 @@ def _submit_ready_poll_tasks(watch_list, state: StateStore, executor: ThreadPool
 
 
 def _finalize_poll_task(task: PollTask, state: StateStore, writer: JsonlWriter) -> None:
+    source_name = task.watcher.source_name
+    duration = max(0.0, time.monotonic() - task.started_monotonic)
     if task.timed_out:
+        # The failure was counted when the deadline passed; only drain the result.
         try:
             task.future.result()
         except Exception:
@@ -149,14 +179,18 @@ def _finalize_poll_task(task: PollTask, state: StateStore, writer: JsonlWriter) 
         outcome = task.future.result()
     except Exception as e:
         task.watcher.last_poll_at = time.time()
-        print(f"[ERROR] polling failed for {task.watcher.source_name}: {e}")
+        watcher_metrics.record_poll_failure(source_name, duration, reason="error")
+        print_line(f"[ERROR] polling failed for {source_name}: {e}")
         return
 
-    state.apply_source_state(task.watcher.source_name, outcome.source_state)
+    state.apply_source_state(source_name, outcome.source_state)
+    emitted = 0
     for event in outcome.events:
         if writer.append(event):
-            print_event(event)
+            emitted += 1
+            announce_event(event)
     state.save()
+    watcher_metrics.record_poll_success(source_name, duration, emitted)
 
 
 def _reap_completed_poll_tasks(inflight: dict[str, PollTask], state: StateStore, writer: JsonlWriter) -> None:
@@ -174,7 +208,10 @@ def _mark_timed_out_poll_tasks(inflight: dict[str, PollTask], *, now_monotonic: 
             continue
         task.timed_out = True
         task.watcher.last_poll_at = time.time()
-        print(f"[ERROR] polling timed out for {task.watcher.source_name} after {task.timeout_seconds:.1f}s")
+        watcher_metrics.record_poll_failure(
+            task.watcher.source_name, now_monotonic - task.started_monotonic, reason="timeout"
+        )
+        print_line(f"[ERROR] polling timed out for {task.watcher.source_name} after {task.timeout_seconds:.1f}s")
 
 
 def process_poll_cycle(
@@ -192,24 +229,29 @@ def process_poll_cycle(
     _reap_completed_poll_tasks(inflight, state, writer)
     _mark_timed_out_poll_tasks(inflight, now_monotonic=now_monotonic)
     _submit_ready_poll_tasks(watch_list, state, executor, inflight, now_ts=now_ts, now_monotonic=now_monotonic)
+    watcher_metrics.record_cycle(len(inflight))
 
 
 def main() -> None:
+    structured_logging.configure_process_logging("watcher")
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     state = StateStore(STATE_PATH)
     writer = JsonlWriter(EVENTS_PATH)
     watch_list = build_watchers()
+    watcher_metrics.register_sources(watch_list)
+    status = watcher_metrics.start_watcher_status_server()
 
-    print(f"[{now_iso()}] starting modular free-source watcher stack")
-    print(f"[startup] output_dir   : {OUTPUT_ROOT.resolve()}")
-    print(f"[startup] events_jsonl : {EVENTS_PATH.resolve()}")
-    print(f"[startup] state_json   : {STATE_PATH.resolve()}")
-    print(f"[startup] watcher_count: {len(watch_list)}")
+    print_line(f"[{now_iso()}] starting modular free-source watcher stack")
+    print_line(f"[startup] output_dir   : {OUTPUT_ROOT.resolve()}")
+    print_line(f"[startup] events_jsonl : {EVENTS_PATH.resolve()}")
+    print_line(f"[startup] state_json   : {STATE_PATH.resolve()}")
+    print_line(f"[startup] watcher_count: {len(watch_list)}")
+    print_line(f"[startup] status_url   : {status.url if status else 'disabled'}")
     for watcher in watch_list:
-        print(f"  - {watcher.source_name}  (interval={watcher.interval_seconds}s)")
+        print_line(f"  - {watcher.source_name}  (interval={watcher.interval_seconds}s)")
 
     warmup_watchers(watch_list, state, writer)
-    print("[startup] warmup complete; entering polling loop")
+    print_line("[startup] warmup complete; entering polling loop")
     max_workers = get_max_poll_workers(len(watch_list))
     inflight: dict[str, PollTask] = {}
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="watch-free-sources") as executor:

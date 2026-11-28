@@ -1,0 +1,345 @@
+"""Trading-loop metrics and the hooks the trader calls (OBS-03).
+
+Metric names follow the blueprint, section 9. Every hook is cheap, never
+raises, and is safe to call from any thread, so a call site can add one line
+without a try block:
+
+    from market_agent.ops import trader_metrics
+    trader_metrics.record_loop_tick()
+    trader_metrics.record_order("entry", "accepted", ack_latency_seconds=0.21)
+
+:func:`start_trader_status_server` serves ``/healthz`` and ``/metrics`` on
+127.0.0.1:``TRADER_STATUS_PORT`` (default 9310) and refreshes the halt gauge on
+every scrape.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import threading
+import time
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from market_agent.ops import status_server
+from market_agent.ops.metrics import LATENCY_BUCKETS, MetricsRegistry, default_registry
+
+_logger = logging.getLogger("market_agent.ops.trader_metrics")
+LOOP_NAME = "trader_loop"
+EVENT_LAG_BUCKETS = (0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0)
+ACK_LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0)
+_UNSET = object()
+
+
+def _never_raise(func: Callable) -> Callable:
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            _logger.debug("metric hook %s failed", func.__name__, exc_info=True)
+            return None
+
+    return wrapper
+
+
+def _label(value: Any, default: str = "unknown") -> str:
+    text = str(value if value is not None else "").strip()
+    return text[:80] if text else default
+
+
+class TraderMetrics:
+    """All trader metrics, registered on one registry."""
+
+    def __init__(self, registry: Optional[MetricsRegistry] = None) -> None:
+        r = registry or default_registry()
+        self.registry = r
+        # Loop health
+        self.loop_ticks = r.counter("trader_loop_ticks_total", "Completed iterations of the trading loop")
+        self.last_tick = r.gauge(
+            "trader_last_loop_tick_timestamp_seconds", "Unix time of the last completed trading-loop iteration"
+        )
+        # Events and decisions
+        self.event_lag = r.histogram(
+            "trader_event_lag_seconds", "Delay from event publication to the trader reading it", (), EVENT_LAG_BUCKETS
+        )
+        self.decision_latency = r.histogram(
+            "trader_decision_latency_seconds", "Time from event read to a final decision", ("kind",), LATENCY_BUCKETS
+        )
+        self.decisions = r.counter(
+            "trader_decisions_total", "Decision workflows finished, by outcome (success, failure, skipped)", ("kind", "outcome")
+        )
+        self.errors = r.counter("trader_errors_total", "Unhandled errors in the trader, by component", ("component",))
+        # Orders and positions
+        self.orders = r.counter("trader_orders_total", "Orders sent to the exchange, by kind and outcome", ("kind", "outcome"))
+        self.order_ack_latency = r.histogram(
+            "trader_order_ack_latency_seconds", "Time from order send to exchange acknowledgement", ("kind",), ACK_LATENCY_BUCKETS
+        )
+        self.position_notional = r.gauge(
+            "trader_position_notional_usd", "Absolute notional of the open position per symbol", ("symbol",)
+        )
+        self.unprotected = r.gauge(
+            "trader_unprotected_position_seconds",
+            "Seconds the open position has had no working stop order (0 when protected)",
+            ("symbol",),
+        )
+        self.position_mismatches = r.counter(
+            "trader_position_mismatch_total", "Reconciliations where local and exchange positions disagreed", ("symbol",)
+        )
+        self.daily_loss = r.gauge("trader_daily_loss_ratio", "Realised plus unrealised loss today divided by start-of-day equity")
+        self.daily_loss_limit = r.gauge(
+            "trader_daily_loss_limit_ratio", "Configured daily loss limit (RISK_DAILY_LOSS_LIMIT_RATIO; 0 = disabled)"
+        )
+        self.halt_state = r.gauge("trader_halt_state", "1 when the trading halt is active, 0 otherwise")
+        self.risk_rejections = r.counter("risk_rejections_total", "Orders refused by the pre-trade guard, by reason code", ("code",))
+        # Security
+        self.security_verdicts = r.counter(
+            "security_verdicts_total", "Security verdicts by stage and action", ("stage", "action")
+        )
+        self.dead_letter_depth = r.gauge("event_dead_letter_depth", "Events waiting in the dead-letter stream")
+        # Models
+        self.llm_calls = r.counter("llm_calls_total", "Model calls by model and outcome", ("model", "outcome"))
+        self.llm_call_duration = r.histogram(
+            "llm_call_duration_seconds", "Model call wall time", ("model",), LATENCY_BUCKETS
+        )
+        self.llm_fallbacks = r.counter("llm_fallback_total", "Model calls served by a fallback model, by reason", ("reason",))
+        self.llm_cost = r.counter("llm_cost_usd_total", "Model spend in USD by agent and model", ("agent", "model"))
+        self.llm_cost_today = r.gauge("llm_cost_usd_today", "Model spend in USD since 00:00 UTC")
+        self.llm_daily_budget = r.gauge("llm_daily_budget_usd", "Configured daily model budget in USD (0 = not set)")
+        self._cost_lock = threading.Lock()
+        self._cost_day = ""
+        self._cost_today = 0.0
+        self.set_llm_daily_budget(_budget_from_env())
+        self.daily_loss_limit.set(_daily_loss_limit_from_env())
+
+    def set_llm_daily_budget(self, usd: float) -> None:
+        self.llm_daily_budget.set(max(0.0, float(usd or 0.0)))
+
+    def add_cost(self, agent: str, model: str, usd: float) -> None:
+        amount = max(0.0, float(usd or 0.0))
+        self.llm_cost.inc(amount, {"agent": agent, "model": model})
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self._cost_lock:
+            if today != self._cost_day:
+                self._cost_day, self._cost_today = today, 0.0
+            self._cost_today += amount
+            total = self._cost_today
+        self.llm_cost_today.set(total)
+
+
+def _budget_from_env() -> float:
+    try:
+        return max(0.0, float(os.getenv("LLM_DAILY_BUDGET_USD", "0") or 0))
+    except ValueError:
+        return 0.0
+
+
+def _daily_loss_limit_from_env() -> float:
+    try:
+        from market_agent.execution.risk_guard import RiskLimits
+
+        return max(0.0, float(RiskLimits.from_env().daily_loss_limit_ratio))
+    except Exception:
+        return 0.0
+
+
+_metrics_lock = threading.Lock()
+_metrics: Optional[TraderMetrics] = None
+
+
+def metrics() -> TraderMetrics:
+    global _metrics
+    with _metrics_lock:
+        if _metrics is None:
+            _metrics = TraderMetrics()
+        return _metrics
+
+
+def use_registry(registry: MetricsRegistry) -> TraderMetrics:
+    """Rebind the hooks to ``registry`` (tests)."""
+    global _metrics
+    with _metrics_lock:
+        _metrics = TraderMetrics(registry)
+        return _metrics
+
+
+# --------------------------------------------------------------------------- hooks
+
+
+@_never_raise
+def record_loop_tick() -> None:
+    """Call once per trading-loop iteration."""
+    m = metrics()
+    m.loop_ticks.inc()
+    m.last_tick.set(time.time())
+    status_server.beat(LOOP_NAME)
+
+
+@_never_raise
+def record_event_lag(seconds: float) -> None:
+    m = metrics()
+    m.event_lag.observe(max(0.0, float(seconds)))
+
+
+def event_lag_seconds(event: Mapping[str, Any], *, now: Optional[datetime] = None) -> Optional[float]:
+    """Seconds between the event's ``event_timestamp`` (or ``seen_at``) and ``now``."""
+    for key in ("event_timestamp", "published_at", "seen_at"):
+        raw = str((event or {}).get(key, "") or "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0.0, ((now or datetime.now(timezone.utc)) - parsed).total_seconds())
+    return None
+
+
+@_never_raise
+def record_event_received(event: Mapping[str, Any]) -> None:
+    """Event-lag observation computed from an event record."""
+    lag = event_lag_seconds(event)
+    if lag is not None:
+        record_event_lag(lag)
+
+
+@_never_raise
+def record_decision(outcome: str, latency_seconds: Optional[float] = None, *, kind: str = "event") -> None:
+    """``outcome``: success, failure or skipped. ``kind``: event, passive, risk..."""
+    m = metrics()
+    labels = {"kind": _label(kind), "outcome": _label(outcome)}
+    m.decisions.inc(labels=labels)
+    if latency_seconds is not None:
+        m.decision_latency.observe(max(0.0, float(latency_seconds)), {"kind": labels["kind"]})
+
+
+@_never_raise
+def record_error(component: str) -> None:
+    metrics().errors.inc(labels={"component": _label(component)})
+
+
+@_never_raise
+def record_order(kind: str, outcome: str, *, ack_latency_seconds: Optional[float] = None) -> None:
+    """``kind``: entry, stop, take_profit, close, cancel. ``outcome``: accepted, filled, rejected, error, ambiguous."""
+    m = metrics()
+    m.orders.inc(labels={"kind": _label(kind), "outcome": _label(outcome)})
+    if ack_latency_seconds is not None:
+        m.order_ack_latency.observe(max(0.0, float(ack_latency_seconds)), {"kind": _label(kind)})
+
+
+@_never_raise
+def record_risk_rejection(code: str) -> None:
+    """``code`` is ``GuardDecision.code`` (e.g. ``trading_halted``, ``max_leverage``)."""
+    metrics().risk_rejections.inc(labels={"code": _label(code)})
+
+
+@_never_raise
+def record_guard_decision(decision: Any) -> None:
+    """Record a ``GuardDecision``: a rejection increments ``risk_rejections_total{code}``.
+
+    A ``daily_loss_limit`` or ``max_drawdown`` rejection also trips the halt, so
+    the halt gauge is refreshed too.
+    """
+    if decision is None or getattr(decision, "allowed", True):
+        return
+    code = str(getattr(decision, "code", "") or "unknown")
+    record_risk_rejection(code)
+    if code in {"daily_loss_limit", "max_drawdown", "trading_halted"}:
+        set_halt_state()
+
+
+@_never_raise
+def set_position(symbol: str, notional_usd: float, *, unprotected_seconds: float = 0.0) -> None:
+    m = metrics()
+    labels = {"symbol": _label(symbol)}
+    m.position_notional.set(abs(float(notional_usd or 0.0)), labels)
+    m.unprotected.set(max(0.0, float(unprotected_seconds or 0.0)), labels)
+
+
+@_never_raise
+def clear_position(symbol: str) -> None:
+    m = metrics()
+    labels = {"symbol": _label(symbol)}
+    m.position_notional.remove(labels)
+    m.unprotected.remove(labels)
+
+
+@_never_raise
+def record_position_mismatch(symbol: str) -> None:
+    metrics().position_mismatches.inc(labels={"symbol": _label(symbol)})
+
+
+@_never_raise
+def set_daily_loss_ratio(ratio: float) -> None:
+    metrics().daily_loss.set(max(0.0, float(ratio or 0.0)))
+
+
+@_never_raise
+def set_halt_state(halted: Any = _UNSET) -> None:
+    """Set ``trader_halt_state``; with no argument, read the ``HaltSwitch`` file."""
+    if halted is _UNSET:
+        halted = status_server.read_halt_status().get("halted")
+    metrics().halt_state.set(1.0 if halted else 0.0)
+
+
+@_never_raise
+def record_llm_call(
+    model: str,
+    outcome: str,
+    cost_usd: float = 0.0,
+    *,
+    agent: str = "trader",
+    duration_seconds: Optional[float] = None,
+    fallback_reason: Optional[str] = None,
+) -> None:
+    """``outcome``: success, error, timeout, refused. Pass ``fallback_reason`` when a fallback model served it."""
+    m = metrics()
+    model_label = _label(model)
+    m.llm_calls.inc(labels={"model": model_label, "outcome": _label(outcome)})
+    if cost_usd:
+        m.add_cost(_label(agent), model_label, float(cost_usd))
+    if duration_seconds is not None:
+        m.llm_call_duration.observe(max(0.0, float(duration_seconds)), {"model": model_label})
+    if fallback_reason:
+        m.llm_fallbacks.inc(labels={"reason": _label(fallback_reason)})
+
+
+@_never_raise
+def record_llm_fallback(reason: str) -> None:
+    metrics().llm_fallbacks.inc(labels={"reason": _label(reason)})
+
+
+@_never_raise
+def record_security_verdict(stage: str, action: str) -> None:
+    """``action``: allow, flag, block, veto."""
+    metrics().security_verdicts.inc(labels={"stage": _label(stage), "action": _label(action)})
+
+
+@_never_raise
+def set_dead_letter_depth(depth: int) -> None:
+    metrics().dead_letter_depth.set(max(0, int(depth or 0)))
+
+
+# --------------------------------------------------------------------------- server
+
+
+def trader_health() -> dict[str, Any]:
+    return status_server.build_health("trader", loop_name=LOOP_NAME)
+
+
+def start_trader_status_server(**kwargs: Any) -> Optional["status_server.StatusServer"]:
+    """Start ``/healthz`` and ``/metrics`` for the trader. Returns ``None`` if disabled or unbindable."""
+    m = metrics()
+    set_halt_state()
+    return status_server.start_status_server(
+        "trader",
+        registry=m.registry,
+        health=trader_health,
+        before_scrape=[set_halt_state],
+        **kwargs,
+    )
