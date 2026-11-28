@@ -218,7 +218,8 @@ def test_anthropic_reviewer_uses_closed_schema_with_injected_client():
 def test_mode_and_reviewer_configuration():
     assert guardian_mode({}) == "shadow"
     assert guardian_mode({"SECURITY_GUARDIAN_MODE": "ENFORCE"}) == "enforce"
-    assert guardian_mode({"SECURITY_GUARDIAN_MODE": "off"}) == "off"
+    # The policy mode is a floor: the environment cannot go below it.
+    assert guardian_mode({"SECURITY_GUARDIAN_MODE": "off"}) == "shadow"
     assert guardian_mode({"SECURITY_GUARDIAN_MODE": "typo"}) == "shadow"
     assert ag.reviewer_from_env({}) is None
     reviewer = ag.reviewer_from_env({"SECURITY_GUARDIAN_REVIEWER": "anthropic", "SECURITY_GUARDIAN_MODEL": "m"})

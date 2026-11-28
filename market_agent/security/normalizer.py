@@ -285,8 +285,7 @@ def rot13(text: str) -> str:
     return codecs.decode(str(text or ""), "rot_13")
 
 
-def _rot13_view(text: str) -> str:
-    """The rot13 decoding of ``text`` when it reads as English and the original does not."""
+def _rot13_segment(text: str) -> str:
     letters = re.findall(r"[A-Za-z]+", text)
     if len(letters) < 3:
         return ""
@@ -295,6 +294,19 @@ def _rot13_view(text: str) -> str:
     if after >= 3 and after >= 2 * max(1, before) and after / float(len(letters)) >= 0.25:
         return decoded
     return ""
+
+
+def _rot13_view(text: str) -> str:
+    """The rot13 decoding of the parts of ``text`` that read as English only when decoded.
+
+    Checked sentence by sentence, so a rot13 payload appended to ordinary
+    English (where the whole text already reads as English) is still found.
+    """
+    whole = _rot13_segment(text)
+    if whole:
+        return whole
+    decoded_parts = [part for part in (_rot13_segment(segment) for segment in re.split(r"(?<=[.!?;\n])\s+", text)) if part]
+    return " ".join(decoded_parts)
 
 
 def _try_hex(run: str) -> str:
