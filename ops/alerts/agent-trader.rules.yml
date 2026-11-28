@@ -1,0 +1,315 @@
+# Prometheus alerting rules for agent-trader (blueprint section 9, OBS-04).
+#
+# Scrape targets (each binds 127.0.0.1 and is forwarded by a sidecar):
+#   trader   /metrics on TRADER_STATUS_PORT  (default 9310)  job="agent-trader-trader"
+#   watcher  /metrics on WATCHER_STATUS_PORT (default 9311)  job="agent-trader-watcher"
+#   backend  /metrics on the FastAPI app                     job="agent-trader-backend"
+#
+# Thresholds marked "proposed" are starting points from the blueprint; review
+# them with the owner and remove noisy rules on review (SQ section 15).
+# Validate: promtool check rules ops/alerts/agent-trader.rules.yml
+groups:
+  - name: agent-trader-trading
+    interval: 15s
+    rules:
+      - alert: TradingHalted
+        expr: max by (instance) (trader_halt_state) == 1
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Trading halt is active on {{ $labels.instance }}"
+          description: "Risk-increasing orders are blocked. Read the halt reason with `python -m market_agent.execution status`."
+          runbook_url: "ops/runbooks/trading-halted.md"
+
+      - alert: DailyLossLimitReached
+        expr: |
+          max by (instance) (trader_daily_loss_ratio)
+            >= on (instance) max by (instance) (trader_daily_loss_limit_ratio > 0)
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Daily loss {{ $value | humanizePercentage }} reached the configured limit"
+          description: "The pre-trade guard halts at this point. Confirm the halt and the open exposure."
+          runbook_url: "ops/runbooks/daily-loss-limit.md"
+
+      - alert: UnprotectedPosition
+        expr: max by (instance, symbol) (trader_unprotected_position_seconds) > 10
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "{{ $labels.symbol }} position has had no working stop for {{ $value | humanizeDuration }}"
+          description: "Never a position without a working stop (SAFE-04). Flatten if the stop cannot be placed now."
+          runbook_url: "ops/runbooks/unprotected-position.md"
+
+      - alert: PositionMismatchWithExchange
+        expr: sum by (instance, symbol) (increase(trader_position_mismatch_total[10m])) > 0
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Local and exchange positions disagree for {{ $labels.symbol }}"
+          description: "A reconciliation found a mismatch in the last 10 minutes."
+          runbook_url: "ops/runbooks/position-mismatch.md"
+
+      - alert: RiskRejectionBurst
+        expr: sum by (instance, code) (increase(risk_rejections_total[10m])) > 5
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $value }} orders rejected by the pre-trade guard ({{ $labels.code }}) in 10 minutes"
+          description: "The agent keeps proposing orders the guard refuses. Proposed threshold."
+          runbook_url: "ops/runbooks/risk-rejection-burst.md"
+
+  - name: agent-trader-runtime
+    rules:
+      - alert: TraderDown
+        expr: up{job="agent-trader-trader"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Trader status endpoint {{ $labels.instance }} is not answering"
+          runbook_url: "ops/runbooks/process-down.md"
+
+      - alert: WatcherDown
+        expr: up{job="agent-trader-watcher"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Watcher status endpoint {{ $labels.instance }} is not answering"
+          runbook_url: "ops/runbooks/process-down.md"
+
+      - alert: TraderLoopStalled
+        expr: time() - max by (instance) (trader_last_loop_tick_timestamp_seconds) > 120
+        for: 1m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Trading loop has not ticked for {{ $value | humanizeDuration }}"
+          description: "/healthz returns 503 in this state. Proposed limit: TRADER_MAX_LOOP_TICK_AGE_SECONDS=120."
+          runbook_url: "ops/runbooks/loop-stalled.md"
+
+      - alert: TraderEventLagHigh
+        expr: |
+          histogram_quantile(0.95, sum by (instance, le) (rate(trader_event_lag_seconds_bucket[10m]))) > 60
+        for: 10m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "p95 event lag is {{ $value | humanizeDuration }}"
+          description: "Events reach the trader late; decisions act on stale news. Proposed threshold."
+          runbook_url: "ops/runbooks/event-lag.md"
+
+  - name: agent-trader-workflow
+    rules:
+      - alert: WorkflowSuccessRateLow
+        expr: |
+          (
+            sum by (instance) (rate(trader_decisions_total{outcome="success"}[5m]))
+            /
+            sum by (instance) (rate(trader_decisions_total{outcome=~"success|failure"}[5m]))
+          ) < 0.90
+        for: 5m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Decision success rate is {{ $value | humanizePercentage }} (target 90%)"
+          description: "Blueprint 12: a success rate below 90% for 5 minutes rolls back one stage."
+          runbook_url: "ops/runbooks/workflow-success-rate.md"
+
+      - alert: DecisionLatencyAboveTarget
+        expr: |
+          histogram_quantile(0.99, sum by (instance, le) (rate(trader_decision_latency_seconds_bucket[10m]))) > 180
+        for: 10m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "p99 decision latency is {{ $value | humanizeDuration }} (proposed target 180s)"
+          runbook_url: "ops/runbooks/decision-latency.md"
+
+      - alert: DecisionLatencyAboveBaseline
+        expr: |
+          histogram_quantile(0.99, sum by (instance, le) (rate(trader_decision_latency_seconds_bucket[30m])))
+            > 3 *
+          histogram_quantile(0.99, sum by (instance, le) (rate(trader_decision_latency_seconds_bucket[1d] offset 1d)))
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "p99 decision latency is more than 3x yesterday's baseline"
+          runbook_url: "ops/runbooks/decision-latency.md"
+
+      - alert: TraderErrorRateHigh
+        expr: |
+          (
+            sum by (instance) (rate(trader_errors_total[10m]))
+            /
+            clamp_min(sum by (instance) (rate(trader_loop_ticks_total[10m])), 1e-9)
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "More than 1% of trading-loop iterations raise an error"
+          runbook_url: "ops/runbooks/error-rate.md"
+
+      - alert: BackendErrorRateHigh
+        expr: |
+          (
+            sum by (instance) (rate(market_agent_http_requests_total{status_code=~"5.."}[10m]))
+            /
+            sum by (instance) (rate(market_agent_http_requests_total[10m]))
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Backend 5xx rate is {{ $value | humanizePercentage }}"
+          runbook_url: "ops/runbooks/error-rate.md"
+
+  - name: agent-trader-models
+    rules:
+      - alert: ModelCallFailureRateHigh
+        expr: |
+          (
+            sum by (instance) (rate(llm_calls_total{outcome!="success"}[5m]))
+            /
+            sum by (instance) (rate(llm_calls_total[5m]))
+          ) > 0.10
+        for: 2m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of model calls fail"
+          runbook_url: "ops/runbooks/model-call-failures.md"
+
+      - alert: PrimaryModelHitRateLow
+        expr: |
+          (
+            1 - (
+              sum by (instance) (rate(llm_fallback_total[30m]))
+              /
+              sum by (instance) (rate(llm_calls_total[30m]))
+            )
+          ) < 0.95
+        for: 15m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of model calls are served by the primary model"
+          runbook_url: "ops/runbooks/primary-model-hit-rate.md"
+
+      - alert: ModelDailyCostAbove80Percent
+        expr: max by (instance) (llm_cost_usd_today) / max by (instance) (llm_daily_budget_usd > 0) > 0.80
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Model spend today is {{ $value | humanizePercentage }} of the daily budget"
+          runbook_url: "ops/runbooks/model-cost.md"
+
+      - alert: ModelDailyBudgetExhausted
+        expr: max by (instance) (llm_cost_usd_today) / max by (instance) (llm_daily_budget_usd > 0) >= 1
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Model spend reached the daily budget; the policy is a hard stop to no-trade"
+          runbook_url: "ops/runbooks/model-cost.md"
+
+  - name: agent-trader-watchers
+    rules:
+      - alert: WatcherSourceStale
+        expr: |
+          (
+            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
+          )
+            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
+          and on (instance, source) max by (instance, source) (watcher_top_tier) == 0
+        for: 1m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} has had no successful poll for three intervals"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherTopTierSourceStale
+        expr: |
+          (
+            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
+          )
+            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
+          and on (instance, source) max by (instance, source) (watcher_top_tier) == 1
+        for: 1m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Top-tier source {{ $labels.source }} has had no successful poll for three intervals"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherSourceNeverSucceeded
+        expr: |
+          (
+            3 * max by (instance, source) (watcher_poll_interval_seconds)
+              < on (instance) group_left () (time() - max by (instance) (process_start_time_seconds{job="agent-trader-watcher"}))
+          )
+          unless on (instance, source) watcher_last_success_timestamp_seconds
+        for: 1m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} has not succeeded once since the watcher started"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+  - name: agent-trader-security
+    rules:
+      - alert: SecurityBlockRateAboveBaseline
+        expr: |
+          sum by (instance) (rate(security_verdicts_total{action=~"block|veto"}[1h]))
+            > 2 * sum by (instance) (rate(security_verdicts_total{action=~"block|veto"}[7d]))
+          and sum by (instance) (increase(security_verdicts_total{action=~"block|veto"}[1h])) > 3
+        for: 15m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "Security block/veto rate is above twice its 7-day average"
+          runbook_url: "ops/runbooks/security-verdicts.md"
+
+      - alert: SecurityDeniedCapabilityBurst
+        expr: sum by (instance) (increase(security_verdicts_total{action="deny"}[5m])) > 5
+        labels:
+          severity: critical
+          team: security
+        annotations:
+          summary: "{{ $value }} denied-capability verdicts in 5 minutes"
+          runbook_url: "ops/runbooks/security-verdicts.md"
+
+      - alert: DeadLetterStreamNotEmpty
+        expr: max by (instance) (event_dead_letter_depth) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "{{ $value }} events are waiting in the dead-letter stream"
+          runbook_url: "ops/runbooks/dead-letter.md"
