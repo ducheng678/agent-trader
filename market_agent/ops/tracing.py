@@ -381,6 +381,20 @@ def tool_call_span(tool: str, *, trace_id: Optional[str] = None,
     return span("tool.call", trace_id=trace_id, **{"market_agent.tool": tool or "unknown", **attributes})
 
 
+def local_tool_span(tool: str, *, trace_id: Optional[str] = None, **attributes: Any) -> "span":
+    """``with local_tool_span(...)`` around a tool this process runs itself (market snapshot, memory
+    retrieval, local knowledge): the span opens before the call and ends when it returns or raises."""
+    return tool_call_span(tool, trace_id=trace_id, **{"market_agent.tool.location": "local", **attributes})
+
+
+def guardian_review_span(*, reviewer: str, model: str, trace_id: Optional[str] = None,
+                         **attributes: Any) -> "span":
+    """``with guardian_review_span(...)`` around the Action Guardian's reviewer model call (SEC-04)."""
+    return span("guardian.review", trace_id=trace_id,
+                **{"market_agent.guardian.reviewer": reviewer or "unknown",
+                   "gen_ai.request.model": model or "unknown", **attributes})
+
+
 def risk_span(**attributes: Any) -> "span":
     return span("risk.check", **{f"market_agent.risk.{key}": value for key, value in attributes.items()})
 
@@ -395,7 +409,13 @@ def order_span(action: str, *, symbol: Any = None, side: Any = None, reduce_only
 
 
 def record_tool_calls(response: Any, *, phase: str = "") -> int:
-    """One ``tool.call`` span per server-side tool call (web search) in a Responses-API response."""
+    """One ``tool.call`` span per server-side tool call (web search) in a Responses-API response.
+
+    The provider ran these inside the model call, so their timing is unknown here: each span is
+    an instant marker nested in the open ``model.call`` span and flagged
+    ``market_agent.tool.location=server``. Tools this process runs get a real span around the
+    call instead (:func:`local_tool_span`).
+    """
     if not tracing_enabled():
         return 0
     output = getattr(response, "output", None)
@@ -407,7 +427,8 @@ def record_tool_calls(response: Any, *, phase: str = "") -> int:
         if not isinstance(item_type, str) or not item_type.endswith("_call") or item_type == "function_call_output":
             continue
         status = item.get("status") if isinstance(item, Mapping) else getattr(item, "status", None)
-        with tool_call_span(item_type.removesuffix("_call"), **{"market_agent.phase": phase or None}) as handle:
+        with tool_call_span(item_type.removesuffix("_call"), **{"market_agent.phase": phase or None,
+                                                                "market_agent.tool.location": "server"}) as handle:
             handle.set_outcome("ok" if status in (None, "completed") else str(status))
         count += 1
     return count

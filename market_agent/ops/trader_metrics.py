@@ -163,6 +163,14 @@ class TraderMetrics:
             "llm_budget_ledger_degraded",
             "1 while the spend ledger fails closed (unavailable, or unflushed spend past the window), else 0",
         )
+        # REL-07 rate limits: Redis-shared buckets unavailable, process-local share in use.
+        self.rate_limit_redis_fallback = r.gauge(
+            "rate_limit_redis_fallback",
+            "1 while rate-limit buckets fall back to process-local shares because Redis is unavailable, else 0",
+        )
+        self.rate_limit_redis_fallback_total = r.counter(
+            "rate_limit_redis_fallback_total", "Rate-limit takes served by the process-local fallback buckets"
+        )
         # Online evaluation drift (EVAL-11), from the drift file the online job writes
         self.online_eval_last_run = r.gauge(
             "online_eval_last_run_timestamp_seconds", "Unix time the online evaluation job last wrote its drift file"
@@ -516,6 +524,18 @@ def record_security_verdict(stage: str, action: str, *, trace_id: Optional[str] 
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+@_never_raise
+def set_rate_limit_redis_fallback(active: bool) -> None:
+    """``rate_limit_redis_fallback`` (REL-07): 1 while the shared buckets fall back to local shares."""
+    metrics().rate_limit_redis_fallback.set(1.0 if active else 0.0)
+
+
+@_never_raise
+def record_rate_limit_redis_fallback() -> None:
+    """``rate_limit_redis_fallback_total`` (REL-07): one take served by the local fallback."""
+    metrics().rate_limit_redis_fallback_total.inc()
 
 
 @_never_raise

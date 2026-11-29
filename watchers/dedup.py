@@ -27,6 +27,8 @@ from collections import OrderedDict
 from collections.abc import Hashable
 from typing import Optional
 
+from .poll_isolation import register_fork_lock
+
 DEFAULT_MAX_KEYS = 200_000
 
 
@@ -55,7 +57,7 @@ class BoundedKeyIndex:
         self.max_keys = configured_max_keys() if max_keys is None else max(1, int(max_keys))
         self.window_seconds = configured_window_seconds() if window_seconds is None else max(0.0, float(window_seconds))
         self._items: OrderedDict[Hashable, float] = OrderedDict()
-        self._lock = threading.Lock()
+        self._lock = register_fork_lock(threading.Lock())
         self.evicted = 0
 
     def __len__(self) -> int:

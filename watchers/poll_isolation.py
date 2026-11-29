@@ -16,20 +16,201 @@ by the parent, so a watcher behaves as it did when polls ran in threads.
 
 ``WATCH_POLL_ISOLATION=process`` (default where ``fork`` exists) or ``thread``
 (the previous behaviour, and the fallback elsewhere).
+
+**Why fork, and how the child stays safe.** ``spawn`` / ``forkserver`` would
+start the child without the parent's threads, but they must pickle the poll
+target, and a watcher is not picklable (``requests`` sessions, the state
+store's ``RLock``, compiled parsers, callbacks). So the child is still forked
+while the parent has other threads (status server, heartbeat writer), and a
+lock one of them held at the fork would stay held forever in the child. The
+child therefore:
+
+* re-initialises every known lock right after the fork, through
+  ``os.register_at_fork(after_in_child=...)``: the console line lock, the
+  structured-logging locks, the metric registries, and every lock registered
+  with :func:`register_fork_lock` (state store, event writer, dedup index,
+  heartbeat tracker, stdout tee). An ``RLock`` the forking thread itself holds
+  is kept (it is still valid in the child);
+* never prints: ``sys.stdout`` / ``sys.stderr`` (and logging stream handlers
+  on them) are replaced by an in-memory capture, which is sent back with the
+  result and printed by the parent. The inherited stream objects, whose C-level
+  buffer locks cannot be reset, are never touched, and the child ends with
+  ``os._exit`` so not even a final flush reaches them;
+* dies with its parent: on Linux ``prctl(PR_SET_PDEATHSIG, SIGKILL)`` (set only
+  when the main thread forks, since the signal follows the forking *thread*),
+  and everywhere a watchdog thread that exits the child once its parent PID
+  changes. A SIGKILLed parent therefore leaves no hung poll behind.
+
+**Handing state back.** :func:`simple_attributes` copies plain data (numbers,
+strings, ``datetime`` / ``date`` / ``time`` / ``timedelta``, ``Decimal``, and
+containers of them up to :data:`_MAX_SIMPLE_ITEMS` items). A container that is
+too large or holds anything else is not copied back: that is logged once per
+attribute and counted in ``watcher_attributes_not_copied_total{reason}``.
 """
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
+import datetime as _dt
+import io
+import logging
 import multiprocessing
 import os
+import signal
+import sys
 import threading
 import time
 import warnings
+import weakref
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any, Optional
 
-_SIMPLE_TYPES = (bool, int, float, str, type(None))
+_logger = logging.getLogger("watchers.poll_isolation")
+_SIMPLE_TYPES = (bool, int, float, str, type(None), _dt.datetime, _dt.date, _dt.time, _dt.timedelta, Decimal)
+_CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
 _MAX_SIMPLE_ITEMS = 10_000
+_MAX_DEPTH = 3
+_MAX_CAPTURED_OUTPUT = 64 * 1024
+_PARENT_WATCH_SECONDS = 0.5
+_PR_SET_PDEATHSIG = 1
+_PARENT_GONE_EXIT_CODE = 70
+
+
+# --------------------------------------------------------------------------- fork safety
+
+_fork_locks: "weakref.WeakSet[Any]" = weakref.WeakSet()
+# (module, attribute) of module-level locks re-initialised in a forked child.
+_MODULE_LOCKS = (
+    ("market_agent.logging_utils", "_PRINT_LINE_LOCK"),
+    ("market_agent.ops.structured_logging", "_config_lock"),
+    ("market_agent.ops.structured_logging", "_emit_lock"),
+    ("market_agent.ops.watcher_metrics", "_lock"),
+    ("market_agent.ops.trader_metrics", "_metrics_lock"),
+    ("market_agent.ops.status_server", "_heartbeat_lock"),
+    ("watchers.heartbeat", "_tracker_lock"),
+)
+
+
+def register_fork_lock(lock: Any) -> Any:
+    """Re-initialise ``lock`` in every forked poll child (see the module docstring). Returns ``lock``."""
+    try:
+        _fork_locks.add(lock)
+    except TypeError:
+        pass
+    return lock
+
+
+def _reinit_lock(lock: Any) -> bool:
+    is_owned = getattr(lock, "_is_owned", None)
+    try:
+        if callable(is_owned) and is_owned():
+            return False  # an RLock the forking thread holds: still valid here
+    except Exception:
+        pass
+    reinit = getattr(lock, "_at_fork_reinit", None)
+    if not callable(reinit):
+        return False
+    try:
+        reinit()
+        return True
+    except Exception:
+        return False
+
+
+def _reinit_registry(registry: Any) -> None:
+    _reinit_lock(getattr(registry, "_lock", None))
+    for metric in list(getattr(registry, "_metrics", {}).values()):
+        _reinit_lock(getattr(metric, "_lock", None))
+
+
+def reinit_locks_after_fork() -> int:
+    """Re-initialise every known lock. Runs in the child, which has a single thread. Returns the count."""
+    count = 0
+    for lock in list(_fork_locks):
+        count += _reinit_lock(lock)
+    for module_name, attribute in _MODULE_LOCKS:
+        module = sys.modules.get(module_name)
+        lock = getattr(module, attribute, None) if module is not None else None
+        if lock is not None:
+            count += _reinit_lock(lock)
+    metrics_module = sys.modules.get("market_agent.ops.metrics")
+    registry = getattr(metrics_module, "_default_registry", None) if metrics_module is not None else None
+    if registry is not None:
+        _reinit_registry(registry)
+    for module_name in ("market_agent.ops.watcher_metrics", "market_agent.ops.trader_metrics"):
+        module = sys.modules.get(module_name)
+        bound = getattr(getattr(module, "_metrics", None), "registry", None) if module is not None else None
+        if bound is not None and bound is not registry:
+            _reinit_registry(bound)
+    return count
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=reinit_locks_after_fork)
+
+
+def set_parent_death_signal(sig: int = signal.SIGKILL) -> bool:
+    """Linux: ``prctl(PR_SET_PDEATHSIG, sig)``, so this process gets ``sig`` when its parent dies.
+
+    A no-op returning False elsewhere or when ``prctl`` is unavailable.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        return int(libc.prctl(_PR_SET_PDEATHSIG, int(sig), 0, 0, 0)) == 0
+    except Exception:
+        return False
+
+
+def _watch_parent(parent_pid: int, interval: float = _PARENT_WATCH_SECONDS) -> None:
+    """Exit the child as soon as ``parent_pid`` is no longer its parent (the parent died)."""
+
+    def loop() -> None:
+        while True:
+            if os.getppid() != parent_pid:
+                os._exit(_PARENT_GONE_EXIT_CODE)
+            time.sleep(interval)
+
+    threading.Thread(target=loop, name="poll-parent-watch", daemon=True).start()
+
+
+class _BoundedCapture(io.StringIO):
+    """In-memory stdout/stderr of a poll child, truncated at ``limit`` characters."""
+
+    def __init__(self, limit: int = _MAX_CAPTURED_OUTPUT) -> None:
+        super().__init__()
+        self._limit = limit
+        self.truncated = False
+
+    def write(self, text: str) -> int:
+        room = self._limit - self.tell()
+        if room <= 0:
+            self.truncated = True
+            return len(text)
+        if len(text) > room:
+            self.truncated = True
+        super().write(text[:room])
+        return len(text)
+
+
+def _capture_child_output() -> _BoundedCapture:
+    """Point stdout, stderr and the logging stream handlers on them at one in-memory capture."""
+    capture = _BoundedCapture()
+    originals = {id(sys.stdout), id(sys.stderr), id(sys.__stdout__), id(sys.__stderr__)}
+    sys.stdout = capture
+    sys.stderr = capture
+    loggers: list[Any] = [logging.getLogger(), *logging.Logger.manager.loggerDict.values()]
+    for logger in loggers:
+        for handler in getattr(logger, "handlers", ()):
+            if not isinstance(handler, logging.StreamHandler) or isinstance(handler, logging.FileHandler):
+                continue
+            stream = getattr(handler, "stream", None)
+            if id(stream) in originals or type(stream).__name__ == "_LineTee":
+                handler.stream = capture  # not setStream(): it would flush the inherited stream
+    return capture
 
 
 class PollWorkerDied(RuntimeError):
@@ -50,33 +231,94 @@ def isolation_mode(env: Optional[dict] = None) -> str:
     raise ValueError(f"WATCH_POLL_ISOLATION must be process or thread, got {raw!r}")
 
 
-def _is_simple(value: Any, depth: int = 0) -> bool:
+def _not_simple_reason(value: Any, depth: int = 0) -> Optional[str]:
+    """``None`` when ``value`` is plain data a child can hand back, else why not
+    (``too_large``, ``too_deep`` or ``unsupported_type``)."""
     if isinstance(value, _SIMPLE_TYPES):
-        return True
-    if depth > 3:
-        return False
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return len(value) <= _MAX_SIMPLE_ITEMS and all(_is_simple(item, depth + 1) for item in value)
+        return None
+    if not isinstance(value, _CONTAINER_TYPES):
+        return "unsupported_type"
+    if depth > _MAX_DEPTH:
+        return "too_deep"
+    if len(value) > _MAX_SIMPLE_ITEMS:
+        return "too_large"
     if isinstance(value, dict):
-        return len(value) <= _MAX_SIMPLE_ITEMS and all(
-            isinstance(key, _SIMPLE_TYPES) and _is_simple(item, depth + 1) for key, item in value.items()
-        )
-    return False
+        for key, item in value.items():
+            if not isinstance(key, _SIMPLE_TYPES):
+                return "unsupported_type"
+            reason = _not_simple_reason(item, depth + 1)
+            if reason is not None:
+                return reason
+        return None
+    for item in value:
+        reason = _not_simple_reason(item, depth + 1)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _is_simple(value: Any, depth: int = 0) -> bool:
+    return _not_simple_reason(value, depth) is None
+
+
+_warned_not_copied: set[tuple[str, str, str]] = set()
+_warned_lock = register_fork_lock(threading.Lock())
+# In a poll child, reports are collected and sent back: the parent logs and counts them
+# (metrics recorded in the child would die with it).
+_in_poll_child = False
+_child_reports: list[tuple[str, str, str]] = []
+_MAX_CHILD_REPORTS = 256
+
+
+def _report_not_copied(obj: Any, name: str, reason: str) -> None:
+    key = (type(obj).__name__, name, reason)
+    if _in_poll_child:
+        if key not in _child_reports and len(_child_reports) < _MAX_CHILD_REPORTS:
+            _child_reports.append(key)
+        return
+    report_not_copied(*key)
+
+
+def report_not_copied(type_name: str, name: str, reason: str) -> None:
+    """Warn (once per attribute and reason) and count an attribute the child could not hand back."""
+    key = (str(type_name), str(name), str(reason))
+    with _warned_lock:
+        first = key not in _warned_not_copied
+        if first and len(_warned_not_copied) < 4096:
+            _warned_not_copied.add(key)
+    if first:
+        _logger.warning("poll isolation: %s.%s is not copied back from the poll child (%s); changes the poll "
+                        "makes to it are lost", key[0], key[1], key[2])
+    try:
+        from market_agent.ops import watcher_metrics
+
+        watcher_metrics.record_attribute_not_copied(key[2])
+    except Exception:  # noqa: BLE001 - a metric never breaks a poll
+        _logger.debug("attribute-not-copied metric failed", exc_info=True)
 
 
 def simple_attributes(obj: Any) -> dict[str, Any]:
-    """Snapshot of an object's plain-data attributes (the ones a child can hand back)."""
+    """Snapshot of an object's plain-data attributes (the ones a child can hand back).
+
+    Objects that are not data (sessions, locks, callables) are skipped quietly.
+    A container that cannot be handed back (too large, too deep, or holding a
+    non-plain value) is skipped with a warning (once per attribute) and counted.
+    """
     try:
         items = vars(obj).items()
     except TypeError:
         return {}
     out: dict[str, Any] = {}
     for name, value in items:
-        if _is_simple(value):
-            try:
-                out[name] = _copy_simple(value)
-            except Exception:
-                continue
+        reason = _not_simple_reason(value)
+        if reason is not None:
+            if isinstance(value, _CONTAINER_TYPES):
+                _report_not_copied(obj, name, reason)
+            continue
+        try:
+            out[name] = _copy_simple(value)
+        except Exception:
+            _report_not_copied(obj, name, "copy_failed")
     return out
 
 
@@ -96,23 +338,41 @@ def changed_attributes(before: dict[str, Any], after: dict[str, Any]) -> dict[st
     return {name: value for name, value in after.items() if name not in before or before[name] != value}
 
 
-def _child_main(conn: Any, fn: Callable[..., Any], args: tuple, kwargs: dict) -> None:
+def _child_main(conn: Any, fn: Callable[..., Any], args: tuple, kwargs: dict,
+                parent_pid: Optional[int] = None, death_signal: bool = False) -> None:
+    global _in_poll_child
+    exit_code = 0
+    _in_poll_child = True
+    _child_reports.clear()
     try:
+        if death_signal:
+            set_parent_death_signal()
+        if parent_pid is not None:
+            if os.getppid() != parent_pid:
+                os._exit(_PARENT_GONE_EXIT_CODE)  # the parent died before the death signal was armed
+            _watch_parent(parent_pid)
+        capture = _capture_child_output()
+        kind = "ok"
         try:
-            result = fn(*args, **kwargs)
-            message: tuple[str, Any] = ("ok", result)
+            value: Any = fn(*args, **kwargs)
         except BaseException as error:  # the child reports everything, the parent decides
-            message = ("error", error)
+            kind, value = "error", error
+        output = capture.getvalue() + ("\n[poll output truncated]\n" if capture.truncated else "")
         try:
-            conn.send(message)
+            conn.send((kind, value, output, list(_child_reports)))
         except Exception as send_error:  # result or exception not picklable
-            detail = message[1] if message[0] == "error" else send_error
-            conn.send(("error", RuntimeError(f"{type(detail).__name__}: {detail}")))
+            detail = value if kind == "error" else send_error
+            conn.send(("error", RuntimeError(f"{type(detail).__name__}: {detail}"), output, list(_child_reports)))
+    except BaseException:
+        exit_code = 1
     finally:
         try:
             conn.close()
         except Exception:
             pass
+        # Skip interpreter teardown: it would flush the inherited stdout/stderr, whose
+        # buffer locks a parent thread may have held at the fork.
+        os._exit(exit_code)
 
 
 class ChildPollFuture:
@@ -123,11 +383,14 @@ class ChildPollFuture:
         self._conn = reader
         self._lock = threading.Lock()
         self._outcome: Optional[tuple[str, Any]] = None
-        self.process = ctx.Process(target=_child_main, args=(writer, fn, args, kwargs), daemon=True)
+        self.output = ""
+        # PR_SET_PDEATHSIG follows the forking thread, so arm it only when the main thread forks.
+        death_signal = threading.current_thread() is threading.main_thread()
+        self.process = ctx.Process(target=_child_main, args=(writer, fn, args, kwargs, os.getpid(), death_signal),
+                                   daemon=True)
         with warnings.catch_warnings():
-            # Forking a process that has other threads (status server) is fine
-            # here: the child only runs the poll and exits, it takes no lock the
-            # parent's other threads hold across a fork.
+            # Forking with other threads alive (status server) is handled: the child
+            # re-initialises the known locks and never prints (see the module docstring).
             warnings.simplefilter("ignore", DeprecationWarning)
             self.process.start()
         writer.close()
@@ -138,9 +401,15 @@ class ChildPollFuture:
         pid = self.process.pid
         return None if pid is None else int(pid)
 
-    def _settle(self, outcome: tuple[str, Any]) -> None:
+    def _settle(self, outcome: tuple[Any, ...]) -> None:
         if self._outcome is None:
-            self._outcome = outcome
+            self._outcome = (outcome[0], outcome[1])
+            if len(outcome) > 2 and outcome[2]:
+                self.output = str(outcome[2])
+                _replay_output(self.output)
+            for report in (outcome[3] if len(outcome) > 3 and isinstance(outcome[3], list) else ()):
+                if isinstance(report, (tuple, list)) and len(report) == 3:
+                    report_not_copied(*report)
         try:
             self._conn.close()
         except Exception:
@@ -202,6 +471,21 @@ class ChildPollFuture:
                 pass
             self._settle(("error", PollWorkerKilled(f"poll worker killed: {reason}")))
             return True
+
+
+def _replay_output(text: str) -> None:
+    """Write a child's captured output from the parent (the only process that prints).
+
+    Written as is: in JSON mode the child's lines are already formatted log lines.
+    """
+    try:
+        from market_agent.logging_utils import _PRINT_LINE_LOCK
+
+        with _PRINT_LINE_LOCK:
+            sys.stdout.write(text if text.endswith("\n") else text + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001
+        _logger.debug("could not replay poll output", exc_info=True)
 
 
 class ProcessPollExecutor:

@@ -60,6 +60,7 @@ from __future__ import annotations
 import base64
 import binascii
 import concurrent.futures
+import contextvars
 import hashlib
 import json
 import os
@@ -733,7 +734,14 @@ class ActionGuardian:
         if self.reviewer is not None:
             reviewer_name = str(getattr(self.reviewer, "name", "reviewer"))
             model = str(getattr(self.reviewer, "model", reviewer_name))
-            answer = _call_with_timeout(self.reviewer.review, intent.packet(), self.reviewer_timeout_seconds)
+            from market_agent.ops import tracing
+
+            # OBS-02: the span is open for the whole reviewer call (timeout included).
+            with tracing.guardian_review_span(reviewer=reviewer_name, model=model,
+                                              **{"market_agent.subject_id": subject}) as review_span:
+                answer = _call_with_timeout(self.reviewer.review, intent.packet(), self.reviewer_timeout_seconds)
+                review_span.set_outcome(("timeout" if answer.reason == "timeout" else "error")
+                                        if isinstance(answer, _Failure) else "ok")
             if isinstance(answer, _Failure):
                 return fail_closed(subject, "action", f"reviewer unavailable: {answer.reason}")
             reviewed = interpret_reviewer_answer(answer, subject_id=subject, model=model)
@@ -761,7 +769,8 @@ def _call_with_timeout(fn: Callable[[Any], Any], arg: Any, timeout: float) -> An
     global _REVIEW_POOL
     if _REVIEW_POOL is None:
         _REVIEW_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="action-guardian")
-    future = _REVIEW_POOL.submit(fn, arg)
+    # The worker runs in the caller's context, so its model.call span nests under the review span.
+    future = _REVIEW_POOL.submit(contextvars.copy_context().run, fn, arg)
     try:
         return future.result(timeout=max(0.01, float(timeout)))
     except concurrent.futures.TimeoutError:

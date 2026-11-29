@@ -136,6 +136,11 @@ class BackendSettings:
     # "METHOD /path/pattern=seconds" entries separated by ";" or ","; the
     # method is optional and the pattern is an fnmatch glob on the URL path.
     api_route_timeouts: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_API_ROUTE_TIMEOUTS"))
+    # Timed-out synchronous handlers still hold a worker thread; past this many
+    # still running, new non-health requests get 503 instead of queueing.
+    api_max_timed_out_handlers: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_API_MAX_TIMED_OUT_HANDLERS", 16))
+    # Readiness runs its probes on its own thread, bounded by this deadline.
+    api_readiness_timeout_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_READINESS_TIMEOUT_SECONDS", 5.0))
     redis_stream_maxlen: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_STREAM_MAXLEN", 100000))
     redis_dead_letter_maxlen: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_DEAD_LETTER_MAXLEN", 10000))
     redis_max_delivery_attempts: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_MAX_DELIVERY_ATTEMPTS", 5))
@@ -234,6 +239,10 @@ class BackendSettings:
         if not math.isfinite(self.api_timeout_seconds) or not 0.05 <= self.api_timeout_seconds <= 3600:
             raise ConfigurationError("MARKET_AGENT_API_TIMEOUT_SECONDS must be between 0.05 and 3600")
         self.route_timeouts()
+        if type(self.api_max_timed_out_handlers) is not int or not 1 <= self.api_max_timed_out_handlers <= 10000:
+            raise ConfigurationError("MARKET_AGENT_API_MAX_TIMED_OUT_HANDLERS must be between 1 and 10000")
+        if not math.isfinite(self.api_readiness_timeout_seconds) or not 0.05 <= self.api_readiness_timeout_seconds <= 300:
+            raise ConfigurationError("MARKET_AGENT_API_READINESS_TIMEOUT_SECONDS must be between 0.05 and 300")
         if type(self.redis_stream_maxlen) is not int or not 100 <= self.redis_stream_maxlen <= 100_000_000:
             raise ConfigurationError("MARKET_AGENT_REDIS_STREAM_MAXLEN must be between 100 and 100000000")
         if type(self.redis_dead_letter_maxlen) is not int or not 100 <= self.redis_dead_letter_maxlen <= 100_000_000:

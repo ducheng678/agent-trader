@@ -897,8 +897,10 @@ threats:
       - "env:LLM_LIVE_RESERVED_USD"
       - "env:OPENAI_*"
       - "env:RATE_LIMITS_ENABLED"
+      - "env:RATE_LIMIT_FALLBACK_PROCESSES"
     controls: [C-BUDGET, C-LOOP-GUARD, C-RATE-LIMIT]
     tests:
+      - pytest:market_agent_test_bundle/tests/test_review6_misc_rate_limit.py
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
       - pytest:market_agent_test_bundle/tests/test_obs05_budgets.py
       - pytest:market_agent_test_bundle/tests/test_p5int_budget_wiring.py

@@ -26,6 +26,8 @@ from typing import Any, Mapping, Optional
 
 from market_agent.ops import structured_logging
 
+from .poll_isolation import register_fork_lock
+
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 DEFAULT_BACKUP_COUNT = 5
 
@@ -37,7 +39,7 @@ class _LineTee:
         self._original = original
         self._handler = handler
         self._buffer = ""
-        self._lock = threading.Lock()
+        self._lock = register_fork_lock(threading.Lock())
 
     def write(self, text: str) -> int:
         written = int(self._original.write(text) or 0)

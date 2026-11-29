@@ -37,7 +37,7 @@ from market_agent.workflow_agent_driver import (
     AgentDriver, CacheRequest, CacheUsageObservationError as _EmbeddingObservationError,
 )
 from market_agent.prompt_bundles import default_agent_bundle
-from market_agent.ops import budget_ledger
+from market_agent.ops import budget_ledger, tracing
 from market_agent.providers.policy import model_policy as active_model_policy
 from market_agent.workflow_agents.common import output_schemas, prompt_release_registry
 from market_agent.workflow_audit import AuditEvent, AuditPayload, AuditStore, AuditWriter
@@ -304,14 +304,19 @@ def _request_market_snapshot(
         str(context.get("symbol") or context.get("execution_symbol") or "") if context is not None else ""
     )
     if dependencies.market_snapshot_builder is not None and symbol:
-        try:
-            snapshot = dependencies.market_snapshot_builder(symbol)
-            if not isinstance(snapshot, MarketSnapshot):
-                raise TypeError("market snapshot tool returned an invalid value")
-            return snapshot
-        except Exception as error:  # a tool failure is data, not a crash
-            return MarketSnapshot(symbol[:64], reference_epoch, (),
-                                  error=f"market_snapshot_tool_failed:{type(error).__name__}")
+        # OBS-02: a span around the local tool call itself.
+        with tracing.local_tool_span("market_snapshot", trace_id=request.trace_id,
+                                     **{"market_agent.symbol": symbol[:64]}) as tool_span:
+            try:
+                snapshot = dependencies.market_snapshot_builder(symbol)
+                if not isinstance(snapshot, MarketSnapshot):
+                    raise TypeError("market snapshot tool returned an invalid value")
+                tool_span.set_outcome("ok", **{"market_agent.snapshot.status": getattr(snapshot, "status", None)})
+                return snapshot
+            except Exception as error:  # a tool failure is data, not a crash
+                tool_span.record_error(error)
+                return MarketSnapshot(symbol[:64], reference_epoch, (),
+                                      error=f"market_snapshot_tool_failed:{type(error).__name__}")
     return request_context_snapshot(
         request, reference_epoch=reference_epoch,
         max_age_seconds=dependencies.max_market_data_age_seconds,
@@ -1789,7 +1794,10 @@ def _retrieve_core_memory(
         )
         if cancellation_check() or dependencies.clock() >= deadline_epoch:
             return None
-        summary = build_core_experience_summary(retrieve_memory(query, repository), token_budget=4096)
+        with tracing.local_tool_span("memory_retrieval", trace_id=request.trace_id,
+                                     **{"market_agent.memory.scope": scope}):
+            retrieved = retrieve_memory(query, repository)
+        summary = build_core_experience_summary(retrieved, token_budget=4096)
         now = datetime.fromtimestamp(dependencies.clock(), timezone.utc)
         if (
             cancellation_check()
@@ -1914,7 +1922,9 @@ def _execute_sourced_information(
     origin = "abstention"
     source = None
     if not cancellation_check() and dependencies.clock() < deadline_epoch:
-        source = approved_source(dependencies.local_knowledge_base, request.user_query)
+        with tracing.local_tool_span("local_knowledge", trace_id=request.trace_id) as tool_span:
+            source = approved_source(dependencies.local_knowledge_base, request.user_query)
+            tool_span.set_outcome("ok" if source is not None else "no_match")
     if source is not None:
         invocation = informational_invocation(request, source, deadline_epoch=deadline_epoch, prompt_pin=prompt_pin)
         driver = _driver_for_run(dependencies, tenant_id, observations.record_attempt, cancellation_check)
