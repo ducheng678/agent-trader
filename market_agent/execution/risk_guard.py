@@ -15,7 +15,7 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -76,6 +76,34 @@ class RiskLimits:
             max_planned_loss_ratio=float(values["max_planned_loss_ratio"]),
             policy_preset=policy.preset,
             policy_hash=policy.hash,
+        )
+
+    def scaled_for_canary(self, fraction: float) -> "RiskLimits":
+        """These limits shrunk to a canary ``fraction`` in (0, 1] (blueprint 12, stage 3).
+
+        Used only for intents from the governed workflow. Every exposure cap
+        and loss budget is multiplied by ``fraction``; leverage is floored at
+        1. A cap that is 0 (disabled) stays disabled, so the ratio caps still
+        bound the canary. Rate limits, halt and allowlist are unchanged.
+        """
+        value = float(fraction)
+        if not 0.0 < value <= 1.0:
+            raise ValueError("canary_fraction must be in (0, 1]")
+        if value == 1.0:
+            return self
+
+        def shrink(cap: float) -> float:
+            return float(cap) * value if cap > 0 else 0.0
+
+        return replace(
+            self,
+            max_leverage=max(1, int(self.max_leverage * value)) if self.max_leverage > 0 else 0,
+            max_position_notional_to_equity=shrink(self.max_position_notional_to_equity),
+            max_order_notional_usd=shrink(self.max_order_notional_usd),
+            max_position_notional_usd=shrink(self.max_position_notional_usd),
+            daily_loss_limit_ratio=shrink(self.daily_loss_limit_ratio),
+            max_drawdown_ratio=shrink(self.max_drawdown_ratio),
+            max_planned_loss_ratio=shrink(self.max_planned_loss_ratio),
         )
 
 
@@ -181,6 +209,11 @@ class PreTradeGuard:
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "PreTradeGuard":
         return cls(RiskLimits.from_env(env))
+
+    @classmethod
+    def for_governed_intents(cls, canary_fraction: float, env: Optional[Mapping[str, str]] = None) -> "PreTradeGuard":
+        """The guard for governed-workflow intents: policy limits scaled by the canary fraction."""
+        return cls(RiskLimits.from_env(env).scaled_for_canary(canary_fraction))
 
     # ---- leverage -------------------------------------------------------
     def cap_leverage(self, requested_leverage: int) -> int:

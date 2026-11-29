@@ -100,6 +100,10 @@ KINDS = frozenset({
     "leverage",
     "halt",
     "note",
+    # Convergence shadow (blueprint 3.5): a governed intent that was NOT
+    # executed, and the legacy decision for the same trace.
+    "shadow_intent",
+    "legacy_decision",
 })
 
 
