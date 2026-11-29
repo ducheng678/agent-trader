@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import fnmatch
 import json
 from hashlib import sha256
 import logging
@@ -72,6 +74,54 @@ from market_agent.workflow_harness import InvalidHarnessInputError, UnknownHarne
 from market_agent.workflow_harness_contracts import HarnessSessionView, RunState
 
 _logger = logging.getLogger("market_agent.backend.api")
+# REL-05: liveness and readiness never carry a handler timeout, a rate limit,
+# or a dependency on the trace store.
+# Components whose trouble degrades readiness (status "degraded", HTTP 200)
+# instead of failing it: a trace-store outage loses diagnostics, not
+# correctness; a refused configuration-version pointer leaves the process on
+# its previous, checked release (and alerts). Taking every replica out of
+# rotation for either would turn them into an outage.
+DEGRADABLE_COMPONENTS = frozenset({"trace_store", "shared_trace_state", "config_version"})
+
+
+def _is_health_path(path: str) -> bool:
+    return path == "/healthz" or path.startswith("/health/")
+
+
+def route_timeout(settings: Any, method: str, path: str) -> float | None:
+    """The handler timeout for ``method path`` (first matching entry, else the default)."""
+
+    if _is_health_path(path):
+        return None
+    route_timeouts = getattr(settings, "route_timeouts", None)
+    for entry in (route_timeouts() if callable(route_timeouts) else ()):
+        if (entry.method is None or entry.method == method) and fnmatch.fnmatchcase(path, entry.pattern):
+            return entry.seconds
+    default = getattr(settings, "api_timeout_seconds", None)
+    return float(default) if default else None
+
+
+def request_deadline_exceeded(request: Request) -> bool:
+    """For synchronous handlers: ``True`` once the route's timeout has passed.
+
+    A timed-out async handler is cancelled. A synchronous one runs in a worker
+    thread that cannot be interrupted, so long synchronous work should call
+    this between steps and stop; its result is discarded either way.
+    """
+
+    deadline = getattr(request.state, "deadline", None)
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def readiness_status(components: dict[str, str]) -> tuple[str, int]:
+    """``("ok"|"degraded", http_status)`` for a readiness component map."""
+
+    failed = [name for name, value in components.items()
+              if value != "ok" and not (value == "degraded" and name in DEGRADABLE_COMPONENTS)]
+    if failed:
+        return "degraded", 503
+    return ("ok" if all(value == "ok" for value in components.values()) else "degraded"), 200
+
 _request_id_pattern = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 DEFAULT_SECURITY_AUDIT_LOG_PATH = "runtime/security/api_audit.jsonl"
 
@@ -245,6 +295,72 @@ def _build_security(container: BackendContainer) -> ApiSecurity:
     )
 
 
+class HandlerTimeoutMiddleware:
+    """REL-05: answer 504 when a route's handler outlives its configured timeout.
+
+    The handler runs as a separate task. At the deadline, if it has not
+    started its response, the middleware sends a 504 itself, swallows any
+    later output of the handler and cancels the task without waiting: an
+    async handler stops at its next ``await``; a synchronous one (a worker
+    thread, which cannot be interrupted) finishes in the background, its
+    result discarded, and can stop early by checking
+    :func:`request_deadline_exceeded`. A response already started (streaming)
+    is left to finish. Health routes have no timeout.
+    """
+
+    def __init__(self, app: Any, *, settings: Any) -> None:
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = str(scope.get("method", "GET")).upper()
+        timeout = route_timeout(self.settings, method, str(scope.get("path", "")))
+        if timeout is None:
+            await self.app(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+        state["deadline"] = time.monotonic() + timeout
+        started = False
+        timed_out = False
+
+        async def guarded_send(message: Any) -> None:
+            nonlocal started
+            if timed_out:
+                return
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        task = asyncio.ensure_future(self.app(scope, receive, guarded_send))
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if task in done:
+            task.result()
+            return
+        if started:
+            await task  # a streaming response already began; let it finish
+            return
+        timed_out = True
+        state["handler_timed_out"] = True
+        task.cancel()
+        task.add_done_callback(_discard_task_result)
+        body = json.dumps(jsonable_encoder(ErrorResponse(
+            error="handler_timeout", message="request handler timed out",
+            request_id=str(state.get("request_id", "") or ""), details={"timeout_seconds": timeout},
+        ))).encode("utf-8")
+        await send({"type": "http.response.start", "status": 504,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode("ascii"))]})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+def _discard_task_result(task: "asyncio.Future[Any]") -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 def create_app(container: BackendContainer | None = None) -> FastAPI:
     owns_container = container is None
     resolved_container = container or BackendContainer.create()
@@ -258,7 +374,8 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             yield
         finally:
             if owns_container:
-                resolved_container.shutdown()
+                # REL-05: finish or requeue in-flight tasks within the deadline.
+                resolved_container.drain_and_shutdown()
 
     app = FastAPI(
         title="Market Agent Backend",
@@ -271,6 +388,9 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     )
     app.state.container = resolved_container
     app.state.security = security
+    # Innermost (added before the request-context middleware below), so a 504
+    # still gets the request ID, trace headers, metrics and audit record.
+    app.add_middleware(HandlerTimeoutMiddleware, settings=resolved_container.settings)
 
     @app.middleware("http")
     async def attach_request_context(request: Request, call_next: Any):
@@ -291,12 +411,16 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         method = request.method if request.method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"} else "OTHER"
         with request_context(request_id):
             response = None
+            observability_degraded = False
             try:
+                # REL-05: trace writes are best-effort (buffered, dropped and
+                # counted on failure); they never refuse a request.
                 resolved_container.observability.started(trace, request_id=request_id, malformed_upstream=malformed_upstream)
             except Exception:
-                response = JSONResponse(status_code=503, content=jsonable_encoder(ErrorResponse(
-                    error="dependency_unavailable", message="request observability is unavailable", request_id=request_id)))
-            if response is None and not request.url.path.startswith("/health/"):
+                observability_degraded = True
+                resolved_container.metrics.increment(
+                    "market_agent_observability_failures_total", labels={"phase": "request_start"})
+            if response is None and not _is_health_path(request.url.path):
                 ip_decision = security.ip_limiter.hit(_client_ip(request))
                 if not ip_decision.allowed:
                     security.audit.write("rate_limited", scope="ip", ip=_client_ip(request),
@@ -308,6 +432,10 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             if response is None:
                 try:
                     response = await call_next(request)
+                    if response.status_code == 504 and getattr(request.state, "handler_timed_out", False):
+                        resolved_container.metrics.increment(
+                            "market_agent_http_request_timeouts_total",
+                            labels={"method": method, "path": _route_label(request)})
                 except Exception:
                     resolved_container.metrics.increment("market_agent_http_requests_failed_total",
                         labels={"method": method, "path": _route_label(request)})
@@ -324,12 +452,14 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                 resolved_container.observability.completed(trace, request_id=request_id, method=method,
                     route=_route_label(request), status_code=status_code, latency_seconds=latency)
             except Exception:
-                response.headers["X-Observability-Degraded"] = "1"
+                observability_degraded = True
                 resolved_container.metrics.increment(
                     "market_agent_observability_failures_total", labels={"phase": "request_completion"}
                 )
                 _logger.error("request completion observability unavailable")
-        if not request.url.path.startswith("/health/"):
+            if observability_degraded:
+                response.headers["X-Observability-Degraded"] = "1"
+        if not _is_health_path(request.url.path):
             security.audit.write(
                 "api_request", principal=getattr(request.state, "principal_name", "") or "",
                 route=_route_label(request), method=method, status=status_code,
@@ -482,16 +612,20 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         )
         return JSONResponse(status_code=500, content=jsonable_encoder(payload), headers=_response_headers(request))
 
+    # REL-05: liveness depends on nothing but the event loop answering.
     @app.get("/health/live", response_model=HealthResponse, tags=["health"])
-    def live() -> HealthResponse:
+    async def live() -> HealthResponse:
+        return HealthResponse(status="ok", components={"service": "ok"})
+
+    @app.get("/healthz", response_model=HealthResponse, tags=["health"], include_in_schema=False)
+    async def healthz() -> HealthResponse:
         return HealthResponse(status="ok", components={"service": "ok"})
 
     @app.get("/health/ready", response_model=HealthResponse, tags=["health"])
     def ready(response: Response) -> HealthResponse:
         components = resolved_container.readiness()
-        status = "ok" if all(value == "ok" for value in components.values()) else "degraded"
-        if status != "ok":
-            response.status_code = 503
+        status, code = readiness_status(components)
+        response.status_code = code
         return HealthResponse(status=status, components=components)
 
     @app.get("/v1/prompt-releases/current", response_model=PromptReleaseResponse, tags=["prompts"])

@@ -1,0 +1,86 @@
+# Prometheus alerting rules for the backend API and workers (blueprint REL-05, ENG-09).
+#
+# Metrics (GET /metrics on the backend, market_agent/backend/container.py):
+#   market_agent_trace_events_dropped_total{reason}   trace events dropped instead of blocking
+#                                                     a request (buffer_full, write_failed)
+#   market_agent_trace_store_degraded                 1 while the trace store fails writes
+#   market_agent_dead_letter_messages_total{topic,reason}
+#                                                     Redis stream messages moved to the
+#                                                     dead-letter stream by this worker
+#   market_agent_dead_letter_stream_length{topic}     XLEN of the topic's dead-letter stream
+#   market_agent_http_request_timeouts_total{method,path}
+#                                                     handlers that outlived their timeout (504)
+#   market_agent_shared_breaker_degraded              1 while the shared circuit-breaker state
+#                                                     (Redis) is unavailable and workers fall
+#                                                     back to in-process state
+#   market_agent_config_version_pointer_rejected      1 while the configuration-version pointer
+#                                                     names a release this process refused
+#
+# Validate: promtool check rules ops/alerts/backend.rules.yml
+groups:
+  - name: agent-trader-backend
+    interval: 15s
+    rules:
+      - alert: BackendTraceEventsDropped
+        expr: sum by (instance) (increase(market_agent_trace_events_dropped_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Backend {{ $labels.instance }} is dropping trace events"
+          description: "Requests are still served (REL-05), but traces are incomplete. Check the trace store (readiness component trace_store / shared_trace_state)."
+          runbook_url: "ops/runbooks/error-rate.md"
+
+      - alert: BackendDeadLetterMessages
+        expr: sum by (instance, topic) (increase(market_agent_dead_letter_messages_total[15m])) > 0
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Backend {{ $labels.instance }} dead-lettered {{ $labels.topic }} messages"
+          description: "A message failed terminally or too many times and was moved to the topic's :dead stream. Dispatch messages lose no job: the job store recovers it."
+          runbook_url: "ops/runbooks/dead-letter.md"
+
+      - alert: BackendDeadLetterStreamNotEmpty
+        expr: max by (topic) (market_agent_dead_letter_stream_length) > 0
+        for: 30m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "The {{ $labels.topic }} dead-letter stream has had entries for 30 minutes"
+          description: "Inspect with XRANGE on the :dead stream, fix the cause, then trim it (XTRIM ... MAXLEN 0)."
+          runbook_url: "ops/runbooks/dead-letter.md"
+
+      - alert: BackendHandlerTimeouts
+        expr: sum by (instance, path) (increase(market_agent_http_request_timeouts_total[5m])) > 3
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Backend {{ $labels.instance }} route {{ $labels.path }} is timing out"
+          description: "More than 3 handlers exceeded their timeout (504) in 5 minutes. Check dependencies and MARKET_AGENT_API_ROUTE_TIMEOUTS."
+          runbook_url: "ops/runbooks/error-rate.md"
+
+      - alert: BackendSharedBreakerDegraded
+        expr: max by (instance) (market_agent_shared_breaker_degraded) == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Backend {{ $labels.instance }} circuit breakers run on in-process state"
+          description: "Redis is unavailable for breaker state; each worker now trips its own breaker, so a failing provider sees more calls."
+          runbook_url: "ops/runbooks/model-call-failures.md"
+
+      - alert: ConfigVersionPointerRejected
+        expr: max by (instance) (market_agent_config_version_pointer_rejected) == 1
+        for: 1m
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "{{ $labels.instance }} refused the configuration-version pointer"
+          description: "A rollback or switch did not take effect: the process still runs its previous release. Read the log line 'configuration-version pointer not applied' (docs/release-process.md)."
+          runbook_url: "docs/release-process.md"

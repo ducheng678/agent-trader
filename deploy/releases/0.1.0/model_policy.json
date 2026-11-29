@@ -1,0 +1,205 @@
+{
+  "schema_version": "model-policy-v1",
+  "policy_version": "2026-11-29.2",
+  "notes": "AGT-10. The single source of model IDs, prices and effort settings. Prices are USD per 1M tokens (web search per 1K calls). An entry with verified false was not confirmed against the provider's documentation: platform.openai.com, openai.com and developers.openai.com were unreachable from the build environment (proxy 403) on 2026-11-29. Confirm every OpenAI entry on the provider's model and pricing pages, then set verified true with the date. Change this file only through review; the evaluation binding hashes it.",
+  "providers": {
+    "openai": {
+      "models_docs": "https://platform.openai.com/docs/models",
+      "pricing_docs": "https://platform.openai.com/docs/pricing",
+      "effort_parameter": "reasoning.effort (Responses API)"
+    },
+    "anthropic": {
+      "models_docs": "https://platform.claude.com/docs/en/models/overview",
+      "pricing_docs": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "effort_parameter": "output_config.effort (Messages API)"
+    }
+  },
+  "models": {
+    "gpt-5.6-sol": {
+      "provider": "openai",
+      "role": "governed workflow tier sol",
+      "pinned": false,
+      "pin_note": "No dated snapshot ID could be checked; replace with the provider's dated snapshot once verified.",
+      "pricing_usd_per_1m": {
+        "short": {"input": "4.00", "cached_input": "0.40", "cache_write": "5.00", "output": "20.00"},
+        "long": {"input": "8.00", "cached_input": "0.80", "cache_write": "10.00", "output": "30.00"}
+      },
+      "price_as_of": "2026-08-01",
+      "price_source": "repository table (market_agent/openai_usage.py, pricing version openai-standard-2026-08-01); provider page not reachable",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": null,
+      "effort_note": "The routing table carried effort high but never sent it. Removed: effort support for this ID is unverified and sending it would change decisions without an evaluation."
+    },
+    "gpt-5.6-terra": {
+      "provider": "openai",
+      "role": "governed workflow tier terra",
+      "pinned": false,
+      "pin_note": "No dated snapshot ID could be checked; replace with the provider's dated snapshot once verified.",
+      "pricing_usd_per_1m": {
+        "short": {"input": "2.00", "cached_input": "0.20", "cache_write": "2.50", "output": "12.00"},
+        "long": {"input": "4.00", "cached_input": "0.40", "cache_write": "5.00", "output": "18.00"}
+      },
+      "price_as_of": "2026-08-01",
+      "price_source": "repository table (market_agent/openai_usage.py, pricing version openai-standard-2026-08-01); provider page not reachable",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": null,
+      "effort_note": "The routing table carried effort medium but never sent it. Removed for the same reason as gpt-5.6-sol."
+    },
+    "gpt-5.6-luna": {
+      "provider": "openai",
+      "role": "governed workflow tier luna",
+      "pinned": false,
+      "pin_note": "No dated snapshot ID could be checked; replace with the provider's dated snapshot once verified.",
+      "pricing_usd_per_1m": {
+        "short": {"input": "0.20", "cached_input": "0.02", "cache_write": "0.25", "output": "1.20"},
+        "long": {"input": "0.40", "cached_input": "0.04", "cache_write": "0.50", "output": "1.80"}
+      },
+      "price_as_of": "2026-08-01",
+      "price_source": "repository table (market_agent/openai_usage.py, pricing version openai-standard-2026-08-01); provider page not reachable",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": null,
+      "effort_note": "The routing table carried effort low but never sent it. Removed for the same reason as gpt-5.6-sol."
+    },
+    "gpt-5.4": {
+      "provider": "openai",
+      "role": "live engine decision model (OPENAI_ACTIVE_MODEL, OPENAI_PASSIVE_MODEL)",
+      "pinned": false,
+      "pin_note": "Alias, not a dated snapshot; the provider may change what it serves.",
+      "pricing_usd_per_1m": {"standard": {"input": "1.25", "cached_input": "0.125", "output": "10.00"}},
+      "price_as_of": "2026-09-15",
+      "price_source": "repository table (market_agent/constants.py at the initial release); origin undocumented",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29. The numbers equal the published gpt-5 prices, so they may be a copy.",
+      "effort": "env",
+      "effort_note": "Sent as reasoning.effort from OPENAI_ACTIVE_REASONING_EFFORT / OPENAI_PASSIVE_REASONING_EFFORT, as before."
+    },
+    "gpt-5.4-mini": {
+      "provider": "openai",
+      "role": "live engine fallback for non-decision phases (OPENAI_FALLBACK_MODEL)",
+      "pinned": false,
+      "pin_note": "Alias, not a dated snapshot.",
+      "pricing_usd_per_1m": {"standard": {"input": "0.25", "cached_input": "0.025", "output": "2.00"}},
+      "price_as_of": "2026-09-15",
+      "price_source": "repository table (market_agent/constants.py at the initial release); origin undocumented",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": "env",
+      "effort_note": "Inherits the phase's reasoning effort, as before."
+    },
+    "gpt-5": {
+      "provider": "openai",
+      "role": "price lookup for responses that report gpt-5",
+      "pinned": false,
+      "pricing_usd_per_1m": {"standard": {"input": "1.25", "cached_input": "0.125", "output": "10.00"}},
+      "price_as_of": "2026-09-15",
+      "price_source": "repository table (market_agent/constants.py at the initial release)",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": null
+    },
+    "gpt-5-mini": {
+      "provider": "openai",
+      "role": "price lookup for responses that report gpt-5-mini",
+      "pinned": false,
+      "pricing_usd_per_1m": {"standard": {"input": "0.25", "cached_input": "0.025", "output": "2.00"}},
+      "price_as_of": "2026-09-15",
+      "price_source": "repository table (market_agent/constants.py at the initial release)",
+      "verified": false,
+      "verification_note": "OpenAI documentation unreachable from the build environment on 2026-11-29.",
+      "effort": null
+    },
+    "text-embedding-3-small": {
+      "provider": "openai",
+      "role": "memory and semantic-cache embeddings",
+      "pinned": false,
+      "pin_note": "OpenAI embedding models are not versioned by date.",
+      "pricing_usd_per_1m": {"standard": {"input": "0.02"}},
+      "price_as_of": "2026-09-15",
+      "price_source": "https://developers.openai.com/api/docs/models/text-embedding-3-small (as recorded in market_agent/workflow_embedding_client.py)",
+      "verified": false,
+      "verification_note": "Recorded with a source URL on 2026-09-15; not re-checked on 2026-11-29 (unreachable).",
+      "effort": null
+    },
+    "claude-opus-5-5": {
+      "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
+      "role": "evaluation judge, security reviewers, second-provider fallback candidate",
+      "pinned": true,
+      "pin_note": "Since the 4.6 generation Claude model IDs carry no date; the provider does not change the weights or configuration behind an existing ID (Model IDs and versioning page).",
+      "pricing_usd_per_1m": {"standard": {"input": "4.00", "cached_input": "0.20", "cache_write": "5.00", "cache_write_1h": "8.00", "output": "20.00"}},
+      "price_as_of": "2026-11-29",
+      "price_source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified": true,
+      "verification_note": "Fetched the pricing, models overview and model-ID pages on 2026-11-29.",
+      "effort": "medium",
+      "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+      "effort_note": "Sent as output_config.effort; medium is the model's default."
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
+      "role": "second-provider fallback candidate",
+      "pinned": true,
+      "pin_note": "Undated pinned ID (see claude-opus-5-5).",
+      "pricing_usd_per_1m": {"standard": {"input": "2.00", "cached_input": "0.10", "cache_write": "2.50", "cache_write_1h": "4.00", "output": "10.00"}},
+      "price_as_of": "2026-11-29",
+      "price_source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified": true,
+      "verification_note": "Fetched the pricing and models overview pages on 2026-11-29.",
+      "effort": "high",
+      "effort_note": "Sent as output_config.effort; high is the model's default per the models overview (other levels not checked)."
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
+      "role": "second-provider fallback candidate for extraction-tier nodes",
+      "pinned": true,
+      "pin_note": "Undated pinned ID (see claude-opus-5-5).",
+      "pricing_usd_per_1m": {
+        "short": {"input": "0.10", "cached_input": "0.01", "cache_write": "0.125", "cache_write_1h": "0.20", "output": "0.50"},
+        "long": {"input": "0.50", "cached_input": "0.05", "cache_write": "0.625", "cache_write_1h": "1.00", "output": "2.50"}
+      },
+      "long_context_threshold_tokens": 100000,
+      "price_as_of": "2026-11-29",
+      "price_source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified": true,
+      "verification_note": "Fetched the pricing and models overview pages on 2026-11-29 (short: prompts up to 100,000 tokens).",
+      "effort": "medium",
+      "effort_note": "Sent as output_config.effort; medium is the model's default per the effort page (other levels not checked)."
+    }
+  },
+  "tools": {
+    "openai_web_search": {
+      "price_usd_per_1k_calls": "10.00",
+      "price_as_of": "2026-09-15",
+      "price_source": "repository constant (market_agent/constants.py); OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD overrides it",
+      "verified": false
+    }
+  },
+  "workflow": {
+    "pricing_version": "openai-standard-2026-08-01",
+    "tiers": {"sol": "gpt-5.6-sol", "terra": "gpt-5.6-terra", "luna": "gpt-5.6-luna"},
+    "embedding_model": "text-embedding-3-small",
+    "fallback_tiers": ["terra", "luna"],
+    "fallback_rule": "A tier listed here serves as a downgrade target only with a signed, release-eligible evaluation report for (workflow prompt digest, that tier's model ID); without one strict mode disables it."
+  },
+  "live": {
+    "active_model": "gpt-5.4",
+    "passive_model": "gpt-5.4",
+    "fallback_model": "gpt-5.4-mini",
+    "fallback_phases": ["market_news_context"],
+    "fallback_rule": "The fallback model serves only the listed phases, never the playbook decision, and in strict mode only with a signed, release-eligible evaluation report for (live prompt digest, fallback model ID)."
+  },
+  "security": {
+    "judge_model": "claude-opus-5-5",
+    "adjudicator_model": "claude-opus-5-5",
+    "guardian_model": "claude-opus-5-5",
+    "note": "Evaluation judge (EVAL_JUDGE_MODEL), ingest adjudicator (SECURITY_ADJUDICATOR_MODEL) and action-guardian reviewer (SECURITY_GUARDIAN_MODEL). An override must name a model in this file; each call goes through market_agent.providers with budget admission."
+  }
+}

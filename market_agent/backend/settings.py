@@ -42,6 +42,43 @@ def _legacy_playbook_default() -> bool:
     return environment not in {"production", "prod", "staging"}
 
 
+@dataclass(frozen=True, slots=True)
+class RouteTimeout:
+    method: str | None
+    pattern: str
+    seconds: float
+
+
+def parse_route_timeouts(text: str) -> tuple[RouteTimeout, ...]:
+    """``"POST /v1/workflows=15; /v1/traces/*=5"`` -> route timeouts, in order (first match wins)."""
+
+    entries: list[RouteTimeout] = []
+    for raw in str(text or "").replace(",", ";").split(";"):
+        item = raw.strip()
+        if not item:
+            continue
+        target, separator, value = item.rpartition("=")
+        if not separator or not target.strip():
+            raise ConfigurationError(f"MARKET_AGENT_API_ROUTE_TIMEOUTS entry {item!r} must be [METHOD] /path=seconds")
+        try:
+            seconds = float(value)
+        except ValueError as exc:
+            raise ConfigurationError(f"MARKET_AGENT_API_ROUTE_TIMEOUTS entry {item!r} has a non-numeric timeout") from exc
+        if not math.isfinite(seconds) or not 0.05 <= seconds <= 3600:
+            raise ConfigurationError(f"MARKET_AGENT_API_ROUTE_TIMEOUTS entry {item!r} must be between 0.05 and 3600 seconds")
+        parts = target.split()
+        if len(parts) == 1:
+            method, pattern = None, parts[0]
+        elif len(parts) == 2:
+            method, pattern = parts[0].upper(), parts[1]
+        else:
+            raise ConfigurationError(f"MARKET_AGENT_API_ROUTE_TIMEOUTS entry {item!r} must be [METHOD] /path=seconds")
+        if not pattern.startswith("/"):
+            raise ConfigurationError(f"MARKET_AGENT_API_ROUTE_TIMEOUTS path {pattern!r} must start with /")
+        entries.append(RouteTimeout(method, pattern, seconds))
+    return tuple(entries)
+
+
 @dataclass(frozen=True)
 class BackendSettings:
     database_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_DATABASE_PATH", "runtime/market_agent_backend.sqlite3")))
@@ -92,10 +129,27 @@ class BackendSettings:
     api_ip_rate_limit_per_minute: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_IP_RATE_LIMIT_PER_MINUTE", 240.0))
     api_max_body_bytes: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_API_MAX_BODY_BYTES", 1048576))
     security_audit_log_path: str = field(default_factory=lambda: _environment_value("SECURITY_AUDIT_LOG_PATH"))
+    # REL-05: trace writes off the request path, handler timeouts, bounded
+    # Redis streams with a dead-letter stream, drain on shutdown.
+    trace_buffer_capacity: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_TRACE_BUFFER_CAPACITY", 4096))
+    api_timeout_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_TIMEOUT_SECONDS", 30.0))
+    # "METHOD /path/pattern=seconds" entries separated by ";" or ","; the
+    # method is optional and the pattern is an fnmatch glob on the URL path.
+    api_route_timeouts: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_API_ROUTE_TIMEOUTS"))
+    redis_stream_maxlen: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_STREAM_MAXLEN", 100000))
+    redis_dead_letter_maxlen: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_DEAD_LETTER_MAXLEN", 10000))
+    redis_max_delivery_attempts: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_REDIS_MAX_DELIVERY_ATTEMPTS", 5))
+    drain_deadline_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_DRAIN_DEADLINE_SECONDS", 20.0))
+    # ENG-09: the configuration-version pointer (rollback without redeploy).
+    config_version_file: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_CONFIG_VERSION_FILE"))
+    config_version_check_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS", 30.0))
 
     @classmethod
     def from_env(cls) -> "BackendSettings":
         return cls()
+
+    def route_timeouts(self) -> tuple[RouteTimeout, ...]:
+        return parse_route_timeouts(self.api_route_timeouts)
 
     def validate(self) -> "BackendSettings":
         if type(self.trace_event_capacity) is not int or not 1 <= self.trace_event_capacity <= 100000:
@@ -175,4 +229,20 @@ class BackendSettings:
             raise ConfigurationError("workflow request deadline must be finite and between 1 and 300 seconds")
         if not math.isfinite(self.workflow_response_cache_ttl_seconds) or self.workflow_response_cache_ttl_seconds <= 0:
             raise ConfigurationError("workflow response cache TTL must be finite and positive")
+        if type(self.trace_buffer_capacity) is not int or not 16 <= self.trace_buffer_capacity <= 1_000_000:
+            raise ConfigurationError("MARKET_AGENT_TRACE_BUFFER_CAPACITY must be between 16 and 1000000")
+        if not math.isfinite(self.api_timeout_seconds) or not 0.05 <= self.api_timeout_seconds <= 3600:
+            raise ConfigurationError("MARKET_AGENT_API_TIMEOUT_SECONDS must be between 0.05 and 3600")
+        self.route_timeouts()
+        if type(self.redis_stream_maxlen) is not int or not 100 <= self.redis_stream_maxlen <= 100_000_000:
+            raise ConfigurationError("MARKET_AGENT_REDIS_STREAM_MAXLEN must be between 100 and 100000000")
+        if type(self.redis_dead_letter_maxlen) is not int or not 100 <= self.redis_dead_letter_maxlen <= 100_000_000:
+            raise ConfigurationError("MARKET_AGENT_REDIS_DEAD_LETTER_MAXLEN must be between 100 and 100000000")
+        if type(self.redis_max_delivery_attempts) is not int or not 1 <= self.redis_max_delivery_attempts <= 1000:
+            raise ConfigurationError("MARKET_AGENT_REDIS_MAX_DELIVERY_ATTEMPTS must be between 1 and 1000")
+        if not math.isfinite(self.drain_deadline_seconds) or not 0 <= self.drain_deadline_seconds <= 3600:
+            raise ConfigurationError("MARKET_AGENT_DRAIN_DEADLINE_SECONDS must be between 0 and 3600")
+        if not math.isfinite(self.config_version_check_seconds) or not 1 <= self.config_version_check_seconds <= 300:
+            # 300 s is the ENG-09 rollback target: a slower poll could miss it.
+            raise ConfigurationError("MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS must be between 1 and 300")
         return self

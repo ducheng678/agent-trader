@@ -93,6 +93,21 @@ class SanitizedTaskError:
 
 
 @dataclass(frozen=True)
+class DrainReport:
+    """What :meth:`BackgroundTaskQueue.drain` did with the in-flight work."""
+
+    completed: int
+    requeued: int
+    abandoned: int
+    seconds: float
+    within_deadline: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"completed": self.completed, "requeued": self.requeued, "abandoned": self.abandoned,
+                "seconds": round(self.seconds, 3), "within_deadline": self.within_deadline}
+
+
+@dataclass(frozen=True)
 class TaskSubmission:
     job: JobRecord
     reused: bool
@@ -424,10 +439,16 @@ class BackgroundTaskQueue:
                     self._capacity.release()
 
     def _task_done(self, future: Future[Any], job: JobRecord) -> None:
-        try:
-            unexpected = future.exception()
-        except Exception as exc:
-            unexpected = exc
+        if future.cancelled():
+            # Drained before it started: the lease is released below, so the
+            # job is recoverable by any worker at once.
+            unexpected = None
+            self._metrics.increment("market_agent_task_requeued_total", labels={"task_name": job.task_name})
+        else:
+            try:
+                unexpected = future.exception()
+            except Exception as exc:
+                unexpected = exc
         if unexpected is not None:
             self._logger.error("background task future failed", exc_info=(type(unexpected), unexpected, unexpected.__traceback__))
             self._metrics.increment("market_agent_task_infrastructure_failed_total", labels={"task_name": job.task_name})
@@ -606,11 +627,12 @@ class BackgroundTaskQueue:
                         stopped = delay > 0 and self._shutdown_event.wait(delay)
                         self._check_execution_fence(job)
                         if stopped:
-                            self._repository.mark_failed(
-                                job.job_id,
-                                {"type": "TaskShutdown", "message": "task queue shut down before retry", "retryable": False},
-                                execution_token=job.execution_token,
-                            )
+                            # REL-05 drain: the job is ``accepted`` again after
+                            # mark_retry_scheduled; give up the lease so another
+                            # worker runs the retry instead of failing it.
+                            self._repository.release_job_lease(job.job_id, job.execution_token)
+                            self._metrics.increment("market_agent_task_requeued_total",
+                                                    labels={"task_name": job.task_name})
                             return
                         continue
                     self._check_execution_fence(job)
@@ -653,6 +675,59 @@ class BackgroundTaskQueue:
 
     def is_healthy(self) -> bool:
         return not self._shutdown_event.is_set()
+
+    @property
+    def draining(self) -> bool:
+        return self._shutdown_event.is_set()
+
+    def inflight_count(self) -> int:
+        with self._active_jobs_lock:
+            return len(self._active_job_ids)
+
+    def drain(self, deadline_seconds: float) -> DrainReport:
+        """Stop taking work, then finish or requeue in-flight tasks within ``deadline_seconds``.
+
+        New submissions and dispatch deliveries are refused at once. Tasks
+        that have not started are cancelled and their leases released, so any
+        worker picks them up immediately. Running tasks get until the
+        deadline to finish. A task still running then is fenced (it can no
+        longer commit a result) and its lease is no longer renewed, so it
+        expires within the lease period and the job is recovered by another
+        worker; this process does not release it early because the handler
+        thread may still be working.
+        """
+
+        started = time.monotonic()
+        deadline = started + max(0.0, float(deadline_seconds))
+        self._shutdown_event.set()
+        if self._dispatch_unsubscribe is not None:
+            self._dispatch_unsubscribe()
+            self._dispatch_unsubscribe = None
+        with self._active_jobs_changed:
+            self._active_jobs_changed.notify_all()
+            initial = len(self._active_job_ids)
+        with self._futures_lock:
+            futures = tuple(self._futures)
+        requeued = sum(1 for future in futures if future.cancel())
+        with self._active_jobs_changed:
+            while self._active_job_ids:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._active_jobs_changed.wait(min(remaining, 0.5))
+            stragglers = tuple(self._execution_tokens.items())
+        for job_id, token in stragglers:
+            self._latch_execution_lost(job_id, token)
+        abandoned = len(stragglers)
+        completed = max(0, initial - requeued - abandoned)
+        report = DrainReport(completed=completed, requeued=requeued, abandoned=abandoned,
+                             seconds=time.monotonic() - started, within_deadline=not stragglers)
+        self._metrics.increment("market_agent_task_drain_total",
+                                labels={"outcome": "clean" if report.within_deadline else "deadline_exceeded"})
+        if stragglers:
+            self._logger.warning("drain deadline reached with %d running task(s); their leases will expire "
+                                 "and another worker recovers them", abandoned)
+        return report
 
     def shutdown(self, wait: bool = True) -> None:
         self._shutdown_event.set()

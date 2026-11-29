@@ -8,6 +8,12 @@ from typing import Protocol
 
 from pydantic import TypeAdapter
 
+from market_agent.backend.trace_buffer import (
+    DEFAULT_CAPACITY as DEFAULT_BUFFER_CAPACITY,
+    TraceBufferStats,
+    TraceWriteBuffer,
+    flush_all,
+)
 from market_agent.workflow_metrics import MetricLabels, WorkflowMetrics
 from market_agent.workflow_structured_logging import StructuredEvent, StructuredLogger, identity_digest, summarize_payload
 from market_agent.workflow_tracing import TraceContext, TraceId
@@ -65,8 +71,29 @@ class BoundedTraceSink:
 
 
 class BackendObservability:
+    """Trace events for requests and workflow components.
+
+    REL-05: with :meth:`enable_write_buffer` (the container does this for every
+    shared store) :meth:`record` never touches the store on the caller's
+    thread: events go through a bounded :class:`TraceWriteBuffer` and a store
+    outage only drops (and counts) trace events. The in-memory default sink
+    is written synchronously because it cannot be unavailable.
+    """
+
     def __init__(self, *, sink: TraceSink, metrics: WorkflowMetrics, logger: StructuredLogger):
         self.sink, self.metrics, self.logger = sink, metrics, logger
+        self.write_buffer: TraceWriteBuffer | None = None
+
+    def enable_write_buffer(self, *, capacity: int = DEFAULT_BUFFER_CAPACITY) -> TraceWriteBuffer:
+        """Route writes through a bounded background buffer (idempotent)."""
+
+        if self.write_buffer is None:
+            # Resolve the sink at write time: callers may replace ``sink``.
+            self.write_buffer = TraceWriteBuffer(lambda event: self.sink.record(event), capacity=capacity)
+        return self.write_buffer
+
+    def buffer_stats(self) -> TraceBufferStats | None:
+        return None if self.write_buffer is None else self.write_buffer.stats()
 
     @classmethod
     def create(cls, *, event_capacity: int = 10000, maximum_query: int = 100,
@@ -77,12 +104,23 @@ class BackendObservability:
                    logger=StructuredLogger(lambda line: logger.info(line.rstrip("\n"))))
 
     def record(self, event: StructuredEvent) -> None:
-        self.sink.record(event)
-        self.logger.emit(event)
+        if self.write_buffer is not None:
+            # Validate here so a malformed event is the caller's error, not a drop.
+            self.write_buffer.submit(StructuredEvent.model_validate(event))
+        else:
+            self.sink.record(event)
+        try:
+            self.logger.emit(event)
+        except Exception:  # a log handler failure must not fail the caller either
+            logging.getLogger("market_agent.backend.trace").debug("trace log emission failed")
 
     def query(self, trace_id: str, *, after_sequence: int = 0, limit: int = 100) -> TracePage:
         """Unified trace repository entrypoint used by API and operators."""
 
+        if self.write_buffer is not None:
+            # Read-your-writes within this process, bounded so a dead store
+            # cannot hold the query up for long.
+            flush_all()
         return self.sink.query(trace_id, after_sequence=after_sequence, limit=limit)
 
     def record_component(

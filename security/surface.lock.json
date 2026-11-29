@@ -7,10 +7,10 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 543,
+  "env": 554,
   "model": 11,
   "order": 13,
-  "route": 40,
+  "route": 41,
   "secret": 29,
   "tool": 1,
   "watcher": 19
@@ -1073,6 +1073,12 @@
   "env:MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE": [
    "market_agent/backend/settings.py"
   ],
+  "env:MARKET_AGENT_API_ROUTE_TIMEOUTS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_TIMEOUT_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
   "env:MARKET_AGENT_API_TOKENS_FILE": [
    "market_agent/backend/settings.py"
   ],
@@ -1097,7 +1103,16 @@
   "env:MARKET_AGENT_CONFIDENCE_MIN_SAMPLES": [
    "deployment/host/confidence.py"
   ],
+  "env:MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS": [
+   "market_agent/backend/config_version.py"
+  ],
+  "env:MARKET_AGENT_CONFIG_VERSION_FILE": [
+   "market_agent/backend/config_version.py"
+  ],
   "env:MARKET_AGENT_DATABASE_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_DRAIN_DEADLINE_SECONDS": [
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_EMBEDDING_DIMENSION": [
@@ -1178,8 +1193,20 @@
   "env:MARKET_AGENT_PROMPT_REGISTRY_PATH": [
    "market_agent/backend/settings.py"
   ],
+  "env:MARKET_AGENT_REDIS_DEAD_LETTER_MAXLEN": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_MAX_DELIVERY_ATTEMPTS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_STREAM_MAXLEN": [
+   "market_agent/backend/settings.py"
+  ],
   "env:MARKET_AGENT_REDIS_URL": [
    "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_RELEASES_DIR": [
+   "market_agent/backend/config_version.py"
   ],
   "env:MARKET_AGENT_TASK_MAX_ATTEMPTS": [
    "market_agent/backend/settings.py"
@@ -1195,6 +1222,9 @@
   ],
   "env:MARKET_AGENT_TENANT_ID": [
    "market_agent/approvals.py"
+  ],
+  "env:MARKET_AGENT_TRACE_BUFFER_CAPACITY": [
+   "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_TRACE_EVENT_CAPACITY": [
    "market_agent/backend/settings.py"
@@ -1502,6 +1532,9 @@
   "env:REDTEAM_ATTACKER_MODEL": [
    "market_agent/security/incident_pipeline.py"
   ],
+  "env:RELEASE_PROMOTION_KEY_FILE": [
+   "market_agent/backend/release_promotion.py"
+  ],
   "env:REQUERY_ON_PLAYBOOK_END": [
    "unified_market_agent.py"
   ],
@@ -1806,7 +1839,7 @@
    "market_agent/security/incident_pipeline.py"
   ],
   "env:SECURITY_POLICY_PRESET": [
-   "market_agent/security/policy.py"
+   "market_agent/backend/config_version.py"
   ],
   "env:SECURITY_QUARANTINE_PATH": [
    "market_agent/security/drill_injector.py"
@@ -2264,6 +2297,9 @@
    "market_agent/backend/api.py"
   ],
   "route:backend:GET /health/ready": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /healthz": [
    "market_agent/backend/api.py"
   ],
   "route:backend:GET /metrics": [

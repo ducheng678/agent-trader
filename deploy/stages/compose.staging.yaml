@@ -1,0 +1,35 @@
+# ENG-09 staging overlay for the compose stack: Hyperliquid testnet with
+# testnet orders, staging strictness, the release pinned in stages.json.
+#
+#   docker compose -f deploy/docker/compose.yaml -f deploy/stages/compose.staging.yaml up -d
+#
+# Relative paths resolve from deploy/docker/ (the first file's directory).
+# `environment:` here overrides the base file key by key; values mirror
+# config/stages/staging.env, which documents them.
+#
+# Roll back without a redeploy:
+#   docker compose exec backend python scripts/release/promote.py rollback <version> \
+#     --stage staging --pointer /app/runtime/release/config-version.json --by <you> --reason "<why>"
+#   docker compose kill -s SIGHUP trader backend     # or wait for the 30 s periodic check
+
+x-staging-env: &staging-env
+  MARKET_AGENT_ENVIRONMENT: staging
+  HYPERLIQUID_NETWORK: testnet
+  ENABLE_LIVE_TRADING: "true"
+  SECURITY_POLICY_PRESET: testnet
+  MARKET_AGENT_CONFIG_VERSION_FILE: /app/runtime/release/config-version.json
+  MARKET_AGENT_RELEASES_DIR: /app/deploy/releases
+  MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS: "30"
+  MARKET_AGENT_DRAIN_DEADLINE_SECONDS: "20"
+
+services:
+  watchers:
+    environment:
+      <<: *staging-env
+  trader:
+    environment:
+      <<: *staging-env
+  backend:
+    environment:
+      <<: *staging-env
+      MARKET_AGENT_HARNESS_HOST_FACTORY: deployment.host:create_bindings

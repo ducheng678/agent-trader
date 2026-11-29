@@ -236,3 +236,14 @@ standby**, not as several active replicas (blueprint section 3.5).
   from current equity and the risk session is rebuilt from exchange fills.
 * The stateless backend may run on both hosts behind a load balancer; only it
   follows the multi-replica advice.
+
+## Releases, stages and rollback (ENG-09)
+
+Each deployment runs a versioned release (`deploy/releases/<version>/`) in one
+of three stages defined in `deploy/stages/stages.json` (development, staging
+on Hyperliquid testnet, production), with the stage's overlay from
+`config/stages/`. Staging uses the compose override
+`deploy/stages/compose.staging.yaml`. Promotions are recorded in the
+append-only `deploy/promotions.jsonl`. A rollback switches the
+configuration-version pointer and reloads the processes (`systemctl reload`
+sends SIGHUP); no redeploy. See [docs/release-process.md](../docs/release-process.md).
