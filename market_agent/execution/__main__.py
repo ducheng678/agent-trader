@@ -2,13 +2,23 @@
 
     python -m market_agent.execution status
     python -m market_agent.execution halt --reason "investigating fills"
-    python -m market_agent.execution resume
+    python -m market_agent.execution resume --request --reason "cause fixed" --operator alice
+    python -m market_agent.execution resume --approve resume-1a2b3c4d5e6f --operator bob
+    python -m market_agent.execution resume --list
     python -m market_agent.execution cancel-all --yes
     python -m market_agent.execution flatten --reason "runaway agent" --yes
 
 A halt blocks every risk-increasing order in every process that reads the same
 halt file. Reduce-only exits and cancels keep working, so existing stops still
 protect open positions.
+
+Clearing a halt takes two people (blueprint 6.5, :mod:`market_agent.execution.halt_control`):
+one registered operator requests the resume, a different one approves it
+within 30 minutes (``--ttl-minutes``). Operators are authenticated by
+``--operator-token-file`` or by ``SUDO_USER`` (run through ``sudo -u`` the
+service user). Development and test may use ``resume --single-operator
+--reason ... --operator NAME`` (loud warning); strict mode refuses it. Every
+halt, request, approval and refusal is journaled (kind ``halt_control``).
 
 ``cancel-all`` cancels every resting order on the account, including stop and
 take-profit orders. ``flatten`` halts first, cancels every resting order, then
@@ -77,13 +87,60 @@ def _journal_command(args: argparse.Namespace) -> int:
     return 0 if shipped.get("ok") else 1
 
 
+def _resume_command(args: argparse.Namespace, switch: HaltSwitch) -> int:
+    from market_agent.execution.halt_control import (
+        DEFAULT_RESUME_TTL_SECONDS,
+        HaltControl,
+        HaltControlError,
+        authenticate,
+    )
+
+    control = HaltControl(switch)
+    if not (args.request or args.approve or args.single_operator or args.list):
+        print("resume needs two people: `resume --request --reason ... --operator A`, then "
+              "`resume --approve <request_id> --operator B` (B is not A). `resume --list` shows pending "
+              "requests; development and test may use `--single-operator`.", file=sys.stderr)
+        return 2
+    try:
+        if args.list:
+            result: dict[str, object] = {"ok": True, "pending": control.pending(), "status": switch.status()}
+        else:
+            operator = authenticate(args.operator, token_file=args.operator_token_file,
+                                    registry_path=args.operators)
+            if args.request:
+                ttl = float(args.ttl_minutes) * 60.0 if args.ttl_minutes else DEFAULT_RESUME_TTL_SECONDS
+                result = control.request_resume(args.reason, operator, ttl_seconds=ttl)
+            elif args.approve:
+                result = control.approve_resume(args.approve, operator)
+            else:
+                result = control.single_operator_resume(args.reason, operator)
+    except HaltControlError as exc:
+        print(json.dumps({"ok": False, "refused": str(exc), "status": switch.status()}, sort_keys=True, default=str))
+        return 1
+    print(json.dumps(result, sort_keys=True, default=str))
+    return 0 if result.get("ok") is not False else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m market_agent.execution")
     sub = parser.add_subparsers(dest="command", required=True)
     halt = sub.add_parser("halt", help="Block all risk-increasing orders")
     halt.add_argument("--reason", required=True)
     halt.add_argument("--actor", default="operator")
-    sub.add_parser("resume", help="Clear the halt")
+    resume = sub.add_parser("resume", help="Request, approve or list a two-person halt resume")
+    mode = resume.add_mutually_exclusive_group()
+    mode.add_argument("--request", action="store_true", help="Ask for the halt to be cleared (step 1 of 2)")
+    mode.add_argument("--approve", default="", metavar="REQUEST_ID",
+                      help="Approve another operator's pending request and clear the halt (step 2 of 2)")
+    mode.add_argument("--single-operator", action="store_true",
+                      help="Development and test only: request and approve in one step (refused in strict mode)")
+    mode.add_argument("--list", action="store_true", help="Show pending resume requests")
+    resume.add_argument("--reason", default="", help="Why trading may resume (with --request/--single-operator)")
+    resume.add_argument("--operator", default="", help="Your registered operator id (ops/operators.json)")
+    resume.add_argument("--operator-token-file", default=None,
+                        help="Your operator token (when not authenticated by sudo's SUDO_USER)")
+    resume.add_argument("--operators", default=None, help="Operator registry (default ops/operators.json)")
+    resume.add_argument("--ttl-minutes", type=float, default=30.0, help="Request lifetime (default 30)")
     sub.add_parser("status", help="Show halt status")
     cancel = sub.add_parser("cancel-all", help="Cancel every resting order, including stops")
     cancel.add_argument("--yes", action="store_true", help="Confirm")
@@ -111,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "halt":
         result = switch.halt(args.reason, actor=args.actor)
     elif args.command == "resume":
-        result = switch.resume()
+        return _resume_command(args, switch)
     elif args.command == "status":
         result = switch.status()
     elif args.command == "cancel-all":

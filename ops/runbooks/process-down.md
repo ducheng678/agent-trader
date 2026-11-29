@@ -35,6 +35,7 @@ exchange.
 Restart through the supervisor. A second trader refuses to start while the leader lock is held, so check for a stale instance first. Confirm `/healthz` is `ok`.
 
 ```bash
-python -m market_agent.execution resume
+python -m market_agent.execution resume --request --reason "<why it is safe now>" --operator <you>
+python -m market_agent.execution resume --approve <request_id> --operator <a second operator>   # within 30 min
 curl -s http://127.0.0.1:9310/healthz    # expect "halted": false and a fresh loop tick
 ```

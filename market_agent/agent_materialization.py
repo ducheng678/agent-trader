@@ -48,6 +48,7 @@ class MaterializationMixin(MaterializationPartsMixin):
                 audit("position_mismatch", {"symbol": resolved, "reason": reason, "local": local, "exchange": exchange})
         except Exception:
             return
+        self._check_position_mismatch_persistence(reason, symbol=resolved, local=local, exchange=exchange)
 
     def _derive_local_sizing(
         self,

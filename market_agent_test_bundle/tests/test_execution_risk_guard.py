@@ -147,8 +147,12 @@ def test_halt_cli_round_trip(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["halted"] is True
     assert halt_cli(["status"]) == 0
     assert json.loads(capsys.readouterr().out)["reason"] == "drill"
-    assert halt_cli(["resume"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"halted": False}
+    # A bare resume is refused: clearing a halt is a two-person action (blueprint 6.5).
+    assert halt_cli(["resume"]) == 2
+    capsys.readouterr()
+    # The test environment allows the one-person path (strict mode refuses it).
+    assert halt_cli(["resume", "--single-operator", "--reason", "drill over", "--operator", "tester"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == {"halted": False}
 
 
 def test_env_limits_parse_and_reject_negative():
