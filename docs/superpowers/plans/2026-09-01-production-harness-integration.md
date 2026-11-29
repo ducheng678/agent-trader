@@ -37,7 +37,7 @@
 - [x] Make the Redis consumer loop reconnect/back off without losing group semantics and expose health failure state.
 - [x] Add bounded compatible `redis` and `psycopg[binary]` requirements.
 - [x] Run `python -m compileall market_agent` and `git diff --check`; do not run tests.
-- [x] Commit with author `Du Du <v6hit7cd@gmail.com>`.
+- [x] Commit with author the repository owner's configured git identity.
 
 ### Task 2: Compose the Production Coordinated Application
 
@@ -91,4 +91,4 @@
 - [x] Persist prompt release audit/outbox state so failed telemetry can be replayed; expose atomic rollback for new runs.
 - [x] Ensure structured logs/metrics/spans cover API, queue, Harness, agent/model/tool, cache, memory, retry/circuit, and final outcome using trace exemplars rather than high-cardinality labels.
 - [x] Add a schema-validated, versioned JSONL acceptance corpus with active/passive, cache, memory, reflection, loop, retry/circuit, trace, permissions, prompt rollback, and degradation cases; do not run it.
-- [ ] Perform static verification and review, synchronize equivalent tracked content to `multi-agent-trader`, commit both repositories with `Du Du <v6hit7cd@gmail.com>`, and push both remotes as already authorized by the user.
+- [ ] Perform static verification and review, synchronize equivalent tracked content to `multi-agent-trader`, commit both repositories with the repository owner's configured git identity, and push both remotes as already authorized by the user.
