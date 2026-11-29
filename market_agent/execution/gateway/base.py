@@ -55,6 +55,7 @@ class ExecutorBase:
             side: str,
             order_notional_usd: float,
             requested_leverage: int,
+            entry_price: Optional[float] = None,
         ) -> bool: ...
 
         def _ensure_exchange(self) -> None: ...

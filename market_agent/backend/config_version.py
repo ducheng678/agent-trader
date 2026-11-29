@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Any
 
 from market_agent.backend import release_manifest as manifests
+from market_agent.execution.risk_guard import is_unsigned
 
 _logger = logging.getLogger("market_agent.backend.config_version")
 
@@ -96,7 +97,10 @@ config_version_lock = threading.RLock()
 # means "off" (no cap), the loosest value.
 _LARGER_IS_LOOSER = ("max_leverage", "max_position_notional_to_equity", "daily_loss_limit_ratio",
                      "max_drawdown_ratio", "max_risk_orders_per_minute", "max_planned_loss_ratio")
-_ZERO_IS_OFF = ("max_order_notional_usd", "max_position_notional_usd")
+_ZERO_IS_OFF = ("max_order_notional_usd", "max_position_notional_usd",
+                # SAFE-01 guard checks (P7): 0 disables each.
+                "max_total_notional_usd", "max_total_notional_to_equity", "max_entry_deviation_from_mark",
+                "max_mark_age_seconds", "max_event_age_seconds", "max_planned_loss_to_equity")
 
 
 class ConfigVersionError(RuntimeError):
@@ -281,6 +285,8 @@ def approved_policy_release(preset: str, digest: str, releases: list[Mapping[str
             continue
         approver = str(item.get("second_approver", "") or "").strip()
         author = str(item.get("author", "") or "").strip()
+        if is_unsigned(approver) or is_unsigned(author):
+            continue  # an UNSIGNED: placeholder is never an approval
         if (approver and approver != author) or (not loosens and str(item.get("direction", "")) != "looser"):
             return True
     return False

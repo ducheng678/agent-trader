@@ -61,6 +61,9 @@ COVERED_CAPS = {
     "max_leverage", "max_position_notional_to_equity", "max_order_notional_usd", "max_position_notional_usd",
     "daily_loss_limit_ratio", "max_drawdown_ratio", "max_risk_orders_per_minute", "symbol_allowlist",
     "max_planned_loss_ratio",
+    # SAFE-01 (P7): boundary tests in the "SAFE-01 checks" section below.
+    "max_total_notional_usd", "max_total_notional_to_equity", "max_entry_deviation_from_mark",
+    "max_mark_age_seconds", "max_event_age_seconds", "max_planned_loss_to_equity",
 }
 NOT_CAPS = {"halt_path", "state_path", "policy_preset", "policy_hash"}
 
@@ -362,3 +365,289 @@ def test_rejected_order_is_not_retried(uma, tmp_path):
     for _ in range(3):
         executor.place_market_order(side="long", notional_usd=2_000.0, requested_leverage=3, reason="boundary")
     assert _orders(calls) == []
+
+
+# ---- SAFE-01 checks (P7): total notional, price band, mark age, event age, planned loss
+
+
+def safe_guard(tmp_path, *, strict=False, clock=None, **overrides) -> PreTradeGuard:
+    limits = RiskLimits(halt_path=str(tmp_path / "halt.json"), state_path=str(tmp_path / "state.json"), **overrides)
+    return PreTradeGuard(limits, clock=clock or Clock(), strict=lambda: strict)
+
+
+def check_facts(g, *, order=100.0, position=None, equity=10_000.0, **facts):
+    from market_agent.execution.risk_guard import OrderInputs, bound_order_inputs
+
+    with bound_order_inputs(OrderInputs(**{"side": "long", **facts})):
+        return check(g, order=order, position=position, equity=equity)
+
+
+@pytest.mark.parametrize("total, allowed", [(2_000.0 - EPS, True), (2_000.0, True), (2_000.0 + EPS, False)])
+def test_total_notional_usd_cap(tmp_path, total, allowed):
+    decision = check_facts(safe_guard(tmp_path, max_total_notional_usd=2_000.0), total_notional_usd=total)
+    assert decision.allowed is allowed
+    assert allowed or decision.code == "total_notional_limit"
+
+
+@pytest.mark.parametrize("total, allowed", [(30_000.0 - EPS, True), (30_000.0, True), (30_000.0 + EPS, False)])
+def test_total_notional_to_equity_cap(tmp_path, total, allowed):
+    g = safe_guard(tmp_path, max_total_notional_to_equity=3.0, max_position_notional_to_equity=0.0)
+    decision = check_facts(g, total_notional_usd=total)
+    assert decision.allowed is allowed
+    assert allowed or decision.code == "total_to_equity_limit"
+
+
+def test_total_notional_is_at_least_this_symbols_position(tmp_path):
+    # A total below this symbol's own resulting position is not believed.
+    g = safe_guard(tmp_path, max_total_notional_usd=2_000.0)
+    assert check_facts(g, order=100.0, position=2_500.0, total_notional_usd=0.0).code == "total_notional_limit"
+
+
+@pytest.mark.parametrize("total", [None, float("nan"), float("inf"), -1.0, "abc"])
+def test_unknown_or_malformed_positions_fail_closed(tmp_path, total):
+    g = safe_guard(tmp_path, max_total_notional_usd=2_000.0)
+    assert check_facts(g, total_notional_usd=total, positions_error="read failed").code == "positions_unknown"
+
+
+@pytest.mark.parametrize("entry, allowed", [
+    (102.0 - 1e-6, True), (102.0, True), (102.0 + 1e-4, False),
+    (98.0 + 1e-6, True), (98.0, True), (98.0 - 1e-4, False),
+])
+def test_entry_price_band_against_mark(tmp_path, entry, allowed):
+    g = safe_guard(tmp_path, max_entry_deviation_from_mark=0.02)
+    decision = check_facts(g, entry_price=entry, mark_price=100.0)
+    assert decision.allowed is allowed
+    assert allowed or decision.code == "entry_price_band"
+
+
+@pytest.mark.parametrize("mark", [None, 0.0, -100.0, float("nan"), float("inf"), "abc"])
+def test_unavailable_mark_fails_closed(tmp_path, mark):
+    g = safe_guard(tmp_path, max_entry_deviation_from_mark=0.02)
+    assert check_facts(g, entry_price=100.0, mark_price=mark).code == "mark_unavailable"
+
+
+@pytest.mark.parametrize("entry", [None, 0.0, -1.0, float("nan")])
+def test_unknown_entry_fails_the_band_closed(tmp_path, entry):
+    g = safe_guard(tmp_path, max_entry_deviation_from_mark=0.02)
+    assert check_facts(g, entry_price=entry, mark_price=100.0).code == "entry_price_unknown"
+
+
+@pytest.mark.parametrize("age, code", [
+    (10.0 - EPS, None), (10.0, None), (10.0 + EPS, "mark_stale"), (3_600.0, "mark_stale"),
+    (-4.0, None), (-6.0, "mark_time_invalid"),
+])
+def test_mark_age_boundary(tmp_path, age, code):
+    g = safe_guard(tmp_path, max_mark_age_seconds=10.0)
+    decision = check_facts(g, entry_price=100.0, mark_price=100.0, mark_read_at=T0 - age)
+    assert decision.allowed is (code is None)
+    assert code is None or decision.code == code
+
+
+@pytest.mark.parametrize("read_at", [None, float("nan"), "yesterday"])
+def test_unknown_mark_time_fails_closed(tmp_path, read_at):
+    g = safe_guard(tmp_path, max_mark_age_seconds=10.0)
+    assert check_facts(g, mark_price=100.0, mark_read_at=read_at).code == "mark_age_unknown"
+
+
+def test_mark_age_without_a_mark_fails_closed(tmp_path):
+    g = safe_guard(tmp_path, max_mark_age_seconds=10.0)
+    assert check_facts(g, mark_read_at=T0).code == "mark_unavailable"
+
+
+@pytest.mark.parametrize("age, code", [
+    (600.0 - EPS, None), (600.0, None), (600.0 + EPS, "event_age_limit"),
+    (-59.0, None), (-61.0, "event_time_invalid"),
+])
+def test_event_age_boundary(tmp_path, age, code):
+    g = safe_guard(tmp_path, max_event_age_seconds=600.0)
+    decision = check_facts(g, event_triggered=True, event_time=T0 - age)
+    assert decision.allowed is (code is None)
+    assert code is None or decision.code == code
+
+
+@pytest.mark.parametrize("event_time", [None, 0.0, float("nan"), "soon"])
+def test_undated_triggering_event_fails_closed(tmp_path, event_time):
+    g = safe_guard(tmp_path, max_event_age_seconds=600.0)
+    assert check_facts(g, event_triggered=True, event_time=event_time).code == "event_time_unknown"
+
+
+def test_event_age_applies_only_to_event_triggered_decisions(tmp_path):
+    g = safe_guard(tmp_path, max_event_age_seconds=600.0)
+    # A later plan step under the same origin carries the time but is no new decision.
+    assert check_facts(g, event_triggered=False, event_time=T0 - DAY).allowed
+    assert check_facts(g, event_triggered=False, event_time=None).allowed
+
+
+# Equity 10 000, entry 100, stop 99 (1 % away): an order of N USD plans to lose N / 100.
+@pytest.mark.parametrize("order, allowed", [(15_000.0 - 1.0, True), (15_000.0, True), (15_000.0 + 1.0, False)])
+def test_planned_loss_to_equity_cap(tmp_path, order, allowed):
+    g = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015, max_position_notional_to_equity=0.0)
+    decision = check_facts(g, order=order, entry_price=100.0, stop_price=99.0)
+    assert decision.allowed is allowed
+    assert allowed or decision.code == "planned_loss_limit"
+
+
+@pytest.mark.parametrize("order, allowed", [(15_000.0 - 1.0, True), (15_000.0, True), (15_000.0 + 1.0, False)])
+def test_planned_loss_cap_for_a_short(tmp_path, order, allowed):
+    g = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015, max_position_notional_to_equity=0.0)
+    decision = check_facts(g, order=order, side="short", entry_price=100.0, stop_price=101.0)
+    assert decision.allowed is allowed
+
+
+@pytest.mark.parametrize("side, stop", [("long", 100.0), ("long", 101.0), ("short", 99.0), ("", 99.0), ("buy", 99.0)])
+def test_stop_on_the_wrong_side_is_refused(tmp_path, side, stop):
+    g = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015)
+    assert check_facts(g, side=side, entry_price=100.0, stop_price=stop).code == "stop_invalid"
+
+
+@pytest.mark.parametrize("stop", [None, 0.0, -5.0, float("nan"), "none"])
+def test_strict_mode_refuses_a_risk_increase_without_a_stop(tmp_path, stop):
+    g = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015)
+    assert check_facts(g, entry_price=100.0, stop_price=stop).code == "stop_required"
+
+
+def test_hedge_leg_and_relaxed_mode_need_no_stop(tmp_path):
+    strict = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015)
+    assert check_facts(strict, entry_price=100.0, hedge=True).allowed
+    relaxed = safe_guard(tmp_path, strict=False, max_planned_loss_to_equity=0.015)
+    assert check_facts(relaxed, entry_price=100.0).allowed
+
+
+def test_planned_loss_without_any_price_fails_closed(tmp_path):
+    g = safe_guard(tmp_path, strict=True, max_planned_loss_to_equity=0.015)
+    assert check_facts(g, stop_price=99.0).code == "entry_price_unknown"
+
+
+def test_safe01_checks_without_order_facts_fail_closed(tmp_path):
+    # A caller that binds no order facts (backtest, an old guard caller) gets
+    # each enabled SAFE-01 check refused, never skipped.
+    for overrides, code in [
+        ({"max_total_notional_usd": 2_000.0}, "positions_unknown"),
+        ({"max_total_notional_to_equity": 3.0}, "positions_unknown"),
+        ({"max_entry_deviation_from_mark": 0.02}, "mark_unavailable"),
+        ({"max_mark_age_seconds": 10.0}, "mark_unavailable"),
+    ]:
+        g = safe_guard(tmp_path, **overrides)
+        assert check(g).code == code
+
+
+def test_nonfinite_order_notional_is_refused(tmp_path):
+    for value in (float("nan"), float("inf")):
+        assert check(safe_guard(tmp_path), order=value).allowed is False
+
+
+# ---- SAFE-01 at the executor: nothing past a limit reaches the exchange
+
+
+class FactsReader(Reader):
+    """A reader with the exchange facts the SAFE-01 checks read."""
+
+    def __init__(self, snapshot, *, positions=None, mark=100.0, mark_age=0.0, positions_error=None):
+        super().__init__(snapshot)
+        self.positions = positions if positions is not None else []
+        self.mark = mark
+        self.mark_age = mark_age
+        self.positions_error = positions_error
+
+    def get_all_positions(self):
+        if self.positions_error is not None:
+            raise self.positions_error
+        return {"known": True, "positions": list(self.positions)}
+
+    def get_mark_price_snapshot(self, symbol):
+        import time as _time
+
+        return {"mark_price": self.mark, "read_at": _time.time() - self.mark_age}
+
+
+def facts_executor(uma, tmp_path, reader, *, strict=False, **limits):
+    import time as _time
+
+    executor, calls = executor_with(uma, tmp_path, **limits)
+    executor.reader = reader
+    executor.risk_guard = PreTradeGuard(executor.risk_guard.limits, clock=_time.time, strict=lambda: strict)
+    return executor, calls
+
+
+RICH = {**FLAT, "account_equity_usd": 10_000.0}
+
+
+@pytest.mark.parametrize("notional, reaches", [(500.0 - 1.0, True), (500.0, True), (500.0 + 1.0, False)])
+def test_executor_total_notional_cap_counts_other_symbols(uma, tmp_path, notional, reaches):
+    reader = FactsReader(RICH, positions=[{"symbol": "ETH", "notional_usd": -1_500.0},
+                                          {"symbol": "BTC", "notional_usd": 0.0}])
+    executor, calls = facts_executor(uma, tmp_path, reader, max_total_notional_usd=2_000.0)
+    result = executor.place_market_order(side="long", notional_usd=notional, requested_leverage=3, reason="boundary")
+    assert bool(_orders(calls)) is reaches
+    assert reaches or result["risk_guard"]["code"] == "total_notional_limit"
+
+
+@pytest.mark.parametrize("error, positions", [
+    (ConnectionError("info down"), None),
+    (None, [{"symbol": "ETH", "notional_usd": "n/a"}]),
+    (None, ["garbage"]),
+])
+def test_executor_unknown_positions_never_reach_the_exchange(uma, tmp_path, error, positions):
+    reader = FactsReader(RICH, positions=positions, positions_error=error)
+    executor, calls = facts_executor(uma, tmp_path, reader, max_total_notional_usd=2_000.0)
+    result = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="boundary")
+    assert result["risk_guard"]["code"] == "positions_unknown"
+    assert _orders(calls) == []
+
+
+@pytest.mark.parametrize("mark, mark_age, code", [
+    (100.0, 0.0, None), (103.0, 0.0, "entry_price_band"), (None, 0.0, "mark_unavailable"),
+    (100.0, 60.0, "mark_stale"),
+])
+def test_executor_mark_checks_before_the_exchange(uma, tmp_path, mark, mark_age, code):
+    reader = FactsReader(RICH, mark=mark, mark_age=mark_age)
+    executor, calls = facts_executor(uma, tmp_path, reader, max_entry_deviation_from_mark=0.02,
+                                     max_mark_age_seconds=10.0)
+    result = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="boundary")
+    assert bool(_orders(calls)) is (code is None)
+    assert code is None or result["risk_guard"]["code"] == code
+
+
+def test_executor_limit_entry_is_banded_against_mark(uma, tmp_path):
+    reader = FactsReader(RICH, mark=100.0)
+    executor, calls = facts_executor(uma, tmp_path, reader, max_entry_deviation_from_mark=0.02)
+    result = executor.place_entry_limit_order(side="long", notional_usd=100.0, requested_leverage=3,
+                                              limit_price=110.0, reason="boundary")
+    assert result["risk_guard"]["code"] == "entry_price_band"
+    assert _orders(calls) == []
+
+
+def test_executor_stale_event_never_reaches_the_exchange(uma, tmp_path):
+    import time as _time
+
+    from market_agent.risk_engine.origin_trace import bind_event_time
+
+    executor, calls = facts_executor(uma, tmp_path, FactsReader(RICH), max_event_age_seconds=600.0)
+    with bind_event_time(_time.time() - 601.0):
+        stale = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="boundary")
+    assert stale["risk_guard"]["code"] == "event_age_limit" and _orders(calls) == []
+    with bind_event_time(None):
+        undated = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3,
+                                              reason="boundary")
+    assert undated["risk_guard"]["code"] == "event_time_unknown" and _orders(calls) == []
+    with bind_event_time(_time.time() - 30.0):
+        executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="boundary")
+    assert len(_orders(calls)) == 1
+
+
+def test_executor_strict_risk_increase_needs_a_stop(uma, tmp_path):
+    from market_agent.risk_engine.origin_trace import bound_order_context
+
+    executor, calls = facts_executor(uma, tmp_path, FactsReader(RICH), strict=True, max_planned_loss_to_equity=0.015,
+                                     max_position_notional_to_equity=0.0)
+    no_stop = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="boundary")
+    assert no_stop["risk_guard"]["code"] == "stop_required" and _orders(calls) == []
+    with bound_order_context(stop_price=99.0):
+        too_big = executor.place_market_order(side="long", notional_usd=20_000.0, requested_leverage=3,
+                                              reason="boundary")
+        assert too_big["risk_guard"]["code"] == "planned_loss_limit"
+        executor.place_market_order(side="long", notional_usd=1_000.0, requested_leverage=3, reason="boundary")
+    assert len(_orders(calls)) == 1
+    with bound_order_context(hedge=True):
+        executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=3, reason="hedge")
+    assert len(_orders(calls)) == 2

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from market_agent.risk_session.locking import holds_risk_state_lock
 from market_agent.logging_utils import print_line
 from market_agent.ops import budget_ledger, structured_logging, trader_metrics
+from market_agent.risk_engine import origin_trace
 from market_agent.symbols import canonicalize_execution_symbol
 from market_agent.utils import safe_float
 
@@ -39,7 +40,9 @@ class DecisionPipelineMixin:
         self._shadow_live_context = None
         self._shadow_legacy_playbook = None
         try:
-            with structured_logging.bind_trace_id(trace_id) as bound_trace_id:
+            # SAFE-01: the event's time rides with its trace, so the gateway
+            # refuses a risk increase decided on a stale (or undated) event.
+            with structured_logging.bind_trace_id(trace_id) as bound_trace_id, origin_trace.bind_event(event):
                 self._shadow_trace_id = bound_trace_id
                 # OBS-05 hard stop: an exhausted tenant, daily or global budget
                 # means no new decision (no model call, no new entry); the risk

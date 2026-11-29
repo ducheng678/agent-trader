@@ -1,5 +1,16 @@
 # Testnet preset: real orders against Hyperliquid testnet.
 #
-# Same limits as base; environment overrides are refused, so a testnet run
-# exercises exactly the limits a live run would use.
+# The same limits as live, so a testnet run exercises exactly the limits a
+# live run uses; environment overrides are refused. The USD caps and the
+# symbol allowlist below are proposed starting values (the owner's risk
+# decision, blueprint section 4); the release record that lists this hash
+# carries an UNSIGNED: author until the owner signs it.
 extends: base
+risk:
+  max_order_notional_usd: 500
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 2000
+  symbol_allowlist:
+    - BTC
+    - ETH
+    - SOL

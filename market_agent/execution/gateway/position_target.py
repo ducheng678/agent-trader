@@ -12,6 +12,7 @@ from market_agent.execution.gateway.journal import (
     _journaled,
 )
 from market_agent.models import ManagementDecision, StrategyDecision
+from market_agent.risk_engine.origin_trace import bound_order_context
 from market_agent.utils import safe_float
 
 
@@ -64,6 +65,7 @@ class PositionTargetMixin(ExecutorBase):
                 side=open_side,
                 order_notional_usd=result["open_notional_usd"],
                 requested_leverage=int(requested_leverage or 0),
+                entry_price=safe_float(execution_mid_price, None),
             ):
                 return False
             if not self.enabled:
@@ -166,6 +168,11 @@ class PositionTargetMixin(ExecutorBase):
 
     @_journaled("intent")
     def execute(self, decision: StrategyDecision, plan_name: Optional[str] = None, trigger_confidence_raw: Optional[float] = None) -> Dict[str, Any]:
+        # SAFE-01: the decision's planned stop and entry go to the pre-trade guard.
+        with bound_order_context(stop_price=decision.stop_loss_price, entry_price=decision.entry_price):
+            return self._execute_strategy_decision(decision, plan_name)
+
+    def _execute_strategy_decision(self, decision: StrategyDecision, plan_name: Optional[str]) -> Dict[str, Any]:
         position = self.reader.get_position_snapshot(self.symbol)
         current_side, _, _ = self._snapshot_side_notional(position)
         result: Dict[str, Any] = {
@@ -220,6 +227,17 @@ class PositionTargetMixin(ExecutorBase):
         trigger_confidence_raw: Optional[float] = None,
         position_before: Optional[dict] = None,
         execution_mid_price: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        # SAFE-01: the decision's planned stop and entry go to the pre-trade guard.
+        with bound_order_context(stop_price=decision.stop_loss_price, entry_price=decision.entry_price):
+            return self._execute_management_decision(decision, plan_name, position_before, execution_mid_price)
+
+    def _execute_management_decision(
+        self,
+        decision: ManagementDecision,
+        plan_name: Optional[str],
+        position_before: Optional[dict],
+        execution_mid_price: Optional[float],
     ) -> Dict[str, Any]:
         snapshot = position_before if isinstance(position_before, dict) else self.reader.get_position_snapshot(self.symbol)
         current_side, _, current_notional = self._snapshot_side_notional(snapshot)

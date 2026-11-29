@@ -3,6 +3,16 @@
 # The only preset that honours RISK_* and MAX_PLANNED_LOSS_RATIO environment
 # overrides (each one is logged as a warning). Live trading
 # (ENABLE_LIVE_TRADING=true) refuses to start with this preset.
+#
+# The SAFE-01 checks that need exchange facts a mocked executor does not
+# provide (positions across symbols, a mark price read, an event time, a
+# stop) are off here; every other preset inherits them on from base.yaml,
+# and the guard's own tests turn them on explicitly.
 extends: base
 risk:
   allow_env_overrides: true
+  max_total_notional_to_equity: 0
+  max_entry_deviation_from_mark: 0
+  max_mark_age_seconds: 0
+  max_event_age_seconds: 0
+  max_planned_loss_to_equity: 0

@@ -78,6 +78,13 @@ RISK_ENV_OVERRIDES: Mapping[str, Tuple[str, ...]] = MappingProxyType(
         "max_risk_orders_per_minute": ("RISK_MAX_RISK_ORDERS_PER_MINUTE",),
         "symbol_allowlist": ("RISK_SYMBOL_ALLOWLIST",),
         "max_planned_loss_ratio": ("MAX_PLANNED_LOSS_RATIO", "MAX_PLANNED_LOSS_FRACTION"),
+        # SAFE-01 guard checks (P7).
+        "max_total_notional_usd": ("RISK_MAX_TOTAL_NOTIONAL_USD",),
+        "max_total_notional_to_equity": ("RISK_MAX_TOTAL_NOTIONAL_TO_EQUITY",),
+        "max_entry_deviation_from_mark": ("RISK_MAX_ENTRY_DEVIATION_FROM_MARK",),
+        "max_mark_age_seconds": ("RISK_MAX_MARK_AGE_SECONDS",),
+        "max_event_age_seconds": ("RISK_MAX_EVENT_AGE_SECONDS",),
+        "max_planned_loss_to_equity": ("RISK_MAX_PLANNED_LOSS_TO_EQUITY",),
     }
 )
 _INT_RISK_FIELDS = frozenset({"max_leverage", "max_risk_orders_per_minute"})

@@ -1,8 +1,20 @@
 # Live preset: real money on mainnet.
 #
 # The runtime refuses to start unless the canonical hash of this preset is
-# listed in releases.json. Environment overrides are refused.
+# listed in releases.json, and the pre-trade guard refuses risk increases
+# while that release still carries an UNSIGNED: placeholder (author and
+# second approver). Environment overrides are refused. The USD caps and the
+# symbol allowlist are proposed starting values (the owner's risk decision,
+# blueprint section 4).
 extends: base
+risk:
+  max_order_notional_usd: 500
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 2000
+  symbol_allowlist:
+    - BTC
+    - ETH
+    - SOL
 sentinel:
   mode: enforce
 guardian:

@@ -106,8 +106,23 @@ def test_non_dev_presets_refuse_env_overrides(clean_env, preset, name):
 
 
 @pytest.mark.parametrize("preset", ["testnet", "live"])  # shadow never executes: see test_review3_exec_policy
-def test_non_dev_presets_load_without_overrides(clean_env, preset):
-    limits = RiskLimits.from_env({**clean_env, "SECURITY_POLICY_PRESET": preset, "ENABLE_LIVE_TRADING": "true"})
+def test_non_dev_presets_load_without_overrides(clean_env, preset, tmp_path, monkeypatch):
+    env = {**clean_env, "SECURITY_POLICY_PRESET": preset, "ENABLE_LIVE_TRADING": "true"}
+    # P7: the released limits still carry UNSIGNED: sign-off placeholders, so
+    # a strict process refuses them until a person signs (test_p7_guard_safe01).
+    with pytest.raises(PolicyError, match="not signed"):
+        RiskLimits.from_env(env)
+    signed_dir = tmp_path / "security" / "policy"
+    shutil.copytree(policy_mod.DEFAULT_POLICY_DIR, signed_dir)
+    releases = json.loads((signed_dir / "releases.json").read_text(encoding="utf-8"))
+    for item in releases["releases"]:
+        if str(item.get("author", "")).startswith("UNSIGNED:"):
+            item["author"] = "owner"
+        if str(item.get("second_approver", "")).startswith("UNSIGNED:"):
+            item["second_approver"] = "reviewer"
+    (signed_dir / "releases.json").write_text(json.dumps(releases), encoding="utf-8")
+    monkeypatch.setattr(policy_mod, "DEFAULT_POLICY_DIR", signed_dir)
+    limits = RiskLimits.from_env(env)
     assert limits.policy_preset == preset
     assert limits.max_leverage == 5
 

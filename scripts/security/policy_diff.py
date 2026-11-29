@@ -89,6 +89,16 @@ def classify(old: Any, new: Any, schema: Mapping[str, Any]) -> List[Tuple[str, s
     if old is None or new is None:
         if new is None:
             return [("tighter", "removed")] if looser in {"more", "higher"} else [("looser", "removed; review")]
+        if (
+            looser == "higher"
+            and schema.get("x-zero-disables")
+            and isinstance(new, (int, float))
+            and not isinstance(new, bool)
+        ):
+            # A new cap where 0 disables: before it existed nothing was capped.
+            if _cap(new, schema) == math.inf:
+                return [("neutral", "added, 0 disables this cap")]
+            return [("tighter", "new cap")]
         return [("looser", "added")]
     if isinstance(order, list) and old in order and new in order:
         return [("looser" if order.index(new) > order.index(old) else "tighter", "")]
