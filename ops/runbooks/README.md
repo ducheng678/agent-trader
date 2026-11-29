@@ -1,6 +1,6 @@
 # Runbooks
 
-One runbook per alert in `ops/alerts/agent-trader.rules.yml`.
+One runbook per alert in `ops/alerts/agent-trader.rules.yml`, `ops/alerts/watchers.rules.yml` and the other rule files listed below.
 
 | Alert | Severity | Runbook |
 |---|---|---|
@@ -22,9 +22,10 @@ One runbook per alert in `ops/alerts/agent-trader.rules.yml`.
 | PrimaryModelHitRateLow | warning | [primary-model-hit-rate.md](primary-model-hit-rate.md) |
 | ModelDailyCostAbove80Percent | warning / critical | [model-cost.md](model-cost.md) |
 | ModelDailyBudgetExhausted | warning / critical | [model-cost.md](model-cost.md) |
-| WatcherSourceStale | warning (critical for top-tier sources in `WATCHER_TOP_TIER_SOURCES`) | [watcher-stale.md](watcher-stale.md) |
+| WatcherSourceStale (`watchers.rules.yml`) | warning (critical for top-tier sources in `WATCHER_TOP_TIER_SOURCES`) | [watcher-stale.md](watcher-stale.md) |
 | WatcherTopTierSourceStale | warning (critical for top-tier sources in `WATCHER_TOP_TIER_SOURCES`) | [watcher-stale.md](watcher-stale.md) |
 | WatcherSourceNeverSucceeded | warning (critical for top-tier sources in `WATCHER_TOP_TIER_SOURCES`) | [watcher-stale.md](watcher-stale.md) |
+| WatcherSourceFailing, WatcherPollWorkerRestarts (`watchers.rules.yml`) | warning | [watcher-stale.md](watcher-stale.md) |
 | SecurityBlockRateAboveBaseline | warning / critical | [security-verdicts.md](security-verdicts.md) |
 | SecurityDeniedCapabilityBurst | warning / critical | [security-verdicts.md](security-verdicts.md) |
 | DeadLetterStreamNotEmpty | warning | [dead-letter.md](dead-letter.md) |

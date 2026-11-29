@@ -221,6 +221,8 @@ class SafeFetcher:
                     if written > self.limits.max_bytes:
                         raise FetchRefused(f"body exceeds {self.limits.max_bytes} bytes")
                     handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(tmp_name, final_path)
         except BaseException:
             try:

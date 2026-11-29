@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+
+if __package__ in (None, ""):  # run as `python tools/<name>.py`: make the repo importable
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import json
 import subprocess
@@ -9,8 +15,8 @@ from pathlib import Path
 from typing import Callable
 
 from watchers.common import OUTPUT_ROOT
-from soak_all_watchers import default_output_path, probe_watcher, run_soak
-from watch_free_sources_modular import build_watchers
+from tools.soak_all_watchers import default_output_path, probe_watcher, run_soak
+from watchers.free_sources import build_watchers
 
 
 def utc_now() -> datetime:
@@ -92,7 +98,7 @@ def start_live_watcher(log_path: Path) -> int:
     handle = log_path.open("a", encoding="utf-8")
     process = subprocess.Popen(
         [sys.executable, "-u", "watch_free_sources_modular.py"],
-        cwd=Path(__file__).resolve().parent,
+        cwd=Path(__file__).resolve().parents[1],
         stdout=handle,
         stderr=subprocess.STDOUT,
         start_new_session=True,

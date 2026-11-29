@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+
+if __package__ in (None, ""):  # run as `python tools/<name>.py`: make the repo importable
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import json
 import math
@@ -10,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from watchers.common import OUTPUT_ROOT
-from probe_protected_sources import ProbeResult, run_selected_probes
+from tools.probe_protected_sources import ProbeResult, run_selected_probes
 
 DEFAULT_SOURCES = ["truth_social", "irna", "bloomberg", "dol", "bls"]
 
@@ -123,7 +129,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sources",
         default=",".join(DEFAULT_SOURCES),
-        help="Comma-separated subset of sources supported by probe_protected_sources.py",
+        help="Comma-separated subset of sources supported by tools/probe_protected_sources.py",
     )
     parser.add_argument("--interval-seconds", type=int, default=60, help="Sleep between rounds")
     parser.add_argument("--duration-hours", type=float, default=2.0, help="Target runtime in hours when --rounds is omitted")

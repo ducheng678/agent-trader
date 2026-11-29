@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 509,
+  "env": 519,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -849,7 +849,7 @@
    "market_agent/agent_runtime.py"
   ],
   "env:HL_ACCOUNT_ADDRESS": [
-   "check_hyperliquid_all_positions_fixed.py"
+   "funding_fee_avoidance/config.py"
   ],
   "env:HL_ALLOW_MAIN_WALLET_SIGNER": [
    "market_agent/execution/risk_guard.py"
@@ -894,7 +894,7 @@
    "web_trade/backend/web_trade/service.py"
   ],
   "env:HYPERLIQUID_NETWORK": [
-   "check_hyperliquid_all_positions_fixed.py"
+   "cross_asset/trend_fetcher.py"
   ],
   "env:HYPERLIQUID_SLIPPAGE": [
    "market_agent/execution/gateway/orders.py"
@@ -1851,7 +1851,7 @@
    "watchers/truth_social_requests_watcher.py"
   ],
   "env:TRUTH_MEDIA_DIR": [
-   "watch_truth_print.py"
+   "tools/watch_truth_print.py"
   ],
   "env:TRUTH_MEDIA_TIMEOUT": [
    "watchers/truth_social_requests_watcher.py"
@@ -1901,11 +1901,32 @@
   "env:WATCH_CURL_IMPERSONATE": [
    "watchers/common.py"
   ],
+  "env:WATCH_DEDUP_MAX_KEYS": [
+   "watchers/dedup.py"
+  ],
+  "env:WATCH_DEDUP_WINDOW_SECONDS": [
+   "watchers/dedup.py"
+  ],
   "env:WATCH_EVENTS_FSYNC": [
    "watchers/common.py"
   ],
   "env:WATCH_EVENTS_PATH": [
    "unified_market_agent.py"
+  ],
+  "env:WATCH_HEARTBEAT_PATH": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_HEARTBEAT_WRITE_SECONDS": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_LOG_BACKUP_COUNT": [
+   "watchers/log_rotation.py"
+  ],
+  "env:WATCH_LOG_FILE": [
+   "watchers/log_rotation.py"
+  ],
+  "env:WATCH_LOG_MAX_BYTES": [
+   "watchers/log_rotation.py"
   ],
   "env:WATCH_MAX_POLL_WORKERS": [
    "watchers/free_sources.py"
@@ -1913,11 +1934,20 @@
   "env:WATCH_OUTPUT_DIR": [
    "market_agent/security/drill_injector.py"
   ],
+  "env:WATCH_POLL_ISOLATION": [
+   "watchers/poll_isolation.py"
+  ],
   "env:WATCH_POLL_TIMEOUT_SECONDS": [
    "watchers/free_sources.py"
   ],
   "env:WATCH_REQUEST_TIMEOUT": [
    "watchers/common.py"
+  ],
+  "env:WATCH_RESTART_BACKOFF_BASE_SECONDS": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_RESTART_BACKOFF_MAX_SECONDS": [
+   "watchers/heartbeat.py"
   ],
   "env:WATCH_USER_AGENT": [
    "watchers/common.py"
@@ -2321,7 +2351,7 @@
    "watchers/truth_social_requests_watcher.py"
   ],
   "secret:TRUTHSOCIAL_TOKEN": [
-   "watch_truth_print.py"
+   "tools/watch_truth_print.py"
   ],
   "secret:TWELVEDATA_API_KEY": [
    "cross_asset/trend_fetcher.py"

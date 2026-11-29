@@ -8,6 +8,7 @@
 # Thresholds marked "proposed" are starting points from the blueprint; review
 # them with the owner and remove noisy rules on review (SQ section 15).
 # Validate: promtool check rules ops/alerts/agent-trader.rules.yml
+# Per-source watcher staleness rules live in watchers.rules.yml (REL-06).
 groups:
   - name: agent-trader-trading
     interval: 15s
@@ -232,53 +233,6 @@ groups:
         annotations:
           summary: "Model spend reached the daily budget; the policy is a hard stop to no-trade"
           runbook_url: "ops/runbooks/model-cost.md"
-
-  - name: agent-trader-watchers
-    rules:
-      - alert: WatcherSourceStale
-        expr: |
-          (
-            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
-          )
-            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
-          and on (instance, source) max by (instance, source) (watcher_top_tier) == 0
-        for: 1m
-        labels:
-          severity: warning
-          team: trading
-        annotations:
-          summary: "{{ $labels.source }} has had no successful poll for three intervals"
-          runbook_url: "ops/runbooks/watcher-stale.md"
-
-      - alert: WatcherTopTierSourceStale
-        expr: |
-          (
-            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
-          )
-            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
-          and on (instance, source) max by (instance, source) (watcher_top_tier) == 1
-        for: 1m
-        labels:
-          severity: critical
-          team: trading
-        annotations:
-          summary: "Top-tier source {{ $labels.source }} has had no successful poll for three intervals"
-          runbook_url: "ops/runbooks/watcher-stale.md"
-
-      - alert: WatcherSourceNeverSucceeded
-        expr: |
-          (
-            3 * max by (instance, source) (watcher_poll_interval_seconds)
-              < on (instance) group_left () (time() - max by (instance) (process_start_time_seconds{job="agent-trader-watcher"}))
-          )
-          unless on (instance, source) watcher_last_success_timestamp_seconds
-        for: 1m
-        labels:
-          severity: warning
-          team: trading
-        annotations:
-          summary: "{{ $labels.source }} has not succeeded once since the watcher started"
-          runbook_url: "ops/runbooks/watcher-stale.md"
 
   - name: agent-trader-security
     rules:

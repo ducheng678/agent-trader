@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from soak_all_watchers import WatcherProbeResult, build_summary, compute_rounds, probe_watcher, run_soak
+from tools.soak_all_watchers import WatcherProbeResult, build_summary, compute_rounds, probe_watcher, run_soak
 
 
 def test_compute_rounds_defaults_to_two_hours_at_sixty_seconds():

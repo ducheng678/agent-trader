@@ -22,6 +22,15 @@ Trading agent:
 nohup .venv/bin/python -u unified_market_agent.py >> logs/unified_market_agent_console.log 2>&1 &
 ```
 
+The `>> logs/...` redirects above grow without bound. For the watcher, set
+`WATCH_LOG_FILE` (with `WATCH_LOG_MAX_BYTES`, `WATCH_LOG_BACKUP_COUNT`) to get a
+rotated file instead, or run it under `deploy/`, where journald or Docker
+rotates the output. Per-source health: `python -m watchers.heartbeat`.
+
+One-off operator scripts (watcher soak tests, protected-source probes,
+read-only Hyperliquid account checks) live in `tools/`; see
+[tools/README.md](tools/README.md).
+
 ## LLM Architecture
 
 Two decision paths exist. The **live path** (`unified_market_agent.py` and the

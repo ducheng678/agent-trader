@@ -1,0 +1,128 @@
+# Unit tests for watchers.rules.yml (REL-06):
+#   promtool test rules ops/alerts/watchers.rules.test.yml
+#
+# Exit criterion: a dead source raises an alert within three poll intervals.
+# Every source below polls every 60s, so the alert must be firing at the first
+# rule evaluation after 180s without a success, and not before.
+rule_files:
+  - watchers.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # fed (top tier) dies right after its success at t=0; axios succeeds at 0
+  # and 60s, then dies; bls keeps succeeding every minute.
+  - interval: 1m
+    input_series:
+      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="fed"}'
+        values: "0x10"
+      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="fed"}'
+        values: "60x10"
+      - series: 'watcher_top_tier{instance="w:9311",job="agent-trader-watcher",source="fed"}'
+        values: "1x10"
+      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="axios"}'
+        values: "0 60x9"
+      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="axios"}'
+        values: "60x10"
+      - series: 'watcher_top_tier{instance="w:9311",job="agent-trader-watcher",source="axios"}'
+        values: "0x10"
+      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="bls"}'
+        values: "0+60x10"
+      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="bls"}'
+        values: "60x10"
+      - series: 'watcher_top_tier{instance="w:9311",job="agent-trader-watcher",source="bls"}'
+        values: "1x10"
+    alert_rule_test:
+      # Exactly three intervals since fed's last success: not yet.
+      - eval_time: 3m
+        alertname: WatcherTopTierSourceStale
+        exp_alerts: []
+      # First evaluation past three intervals: firing (no `for:` delay).
+      - eval_time: 3m15s
+        alertname: WatcherTopTierSourceStale
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "w:9311", source: fed}
+            exp_annotations:
+              summary: "Top-tier source fed has had no successful poll for three intervals"
+              runbook_url: "ops/runbooks/watcher-stale.md"
+      - eval_time: 3m15s
+        alertname: WatcherSourceStale
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: WatcherSourceStale
+        exp_alerts: []
+      - eval_time: 4m15s
+        alertname: WatcherSourceStale
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "w:9311", source: axios}
+            exp_annotations:
+              summary: "axios has had no successful poll for three intervals"
+              runbook_url: "ops/runbooks/watcher-stale.md"
+      # bls never goes stale; fed stays firing until it succeeds again.
+      - eval_time: 9m
+        alertname: WatcherTopTierSourceStale
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "w:9311", source: fed}
+            exp_annotations:
+              summary: "Top-tier source fed has had no successful poll for three intervals"
+              runbook_url: "ops/runbooks/watcher-stale.md"
+      - eval_time: 9m
+        alertname: WatcherSourceNeverSucceeded
+        exp_alerts: []
+
+  # nyt has never succeeded since the watcher started at t=0.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{instance="w:9311",job="agent-trader-watcher"}'
+        values: "0x10"
+      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="nyt"}'
+        values: "60x10"
+      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="wsj"}'
+        values: "60x10"
+      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="wsj"}'
+        values: "0+60x10"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WatcherSourceNeverSucceeded
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: WatcherSourceNeverSucceeded
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "w:9311", source: nyt}
+            exp_annotations:
+              summary: "nyt has not succeeded once since the watcher started"
+              runbook_url: "ops/runbooks/watcher-stale.md"
+
+  # Consecutive failures and hung-worker restarts.
+  - interval: 1m
+    input_series:
+      - series: 'watcher_consecutive_failures{instance="w:9311",job="agent-trader-watcher",source="reuters"}'
+        values: "0 1 2 3 0"
+      - series: 'watcher_poll_restarts_total{instance="w:9311",job="agent-trader-watcher",source="bloomberg"}'
+        values: "0 1 2 3 3"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WatcherSourceFailing
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WatcherSourceFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "w:9311", source: reuters}
+            exp_annotations:
+              summary: "reuters has failed 3 polls in a row"
+              description: "Each failure doubles the source's restart backoff (WATCH_RESTART_BACKOFF_*). Staleness follows if it does not recover."
+              runbook_url: "ops/runbooks/watcher-stale.md"
+      - eval_time: 4m
+        alertname: WatcherSourceFailing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WatcherPollWorkerRestarts
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WatcherPollWorkerRestarts
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "w:9311", source: bloomberg}
+            exp_annotations:
+              summary: "bloomberg poll worker was killed for hanging at least 3 times in the last hour"
+              description: "The poll exceeded its timeout (WATCH_POLL_TIMEOUT_SECONDS or <SOURCE>_POLL_TIMEOUT_SECONDS) and its child process was replaced."
+              runbook_url: "ops/runbooks/watcher-stale.md"

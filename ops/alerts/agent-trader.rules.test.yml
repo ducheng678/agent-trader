@@ -47,39 +47,6 @@ tests:
 
   - interval: 1m
     input_series:
-      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="fed"}'
-        values: "0x20"
-      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="fed"}'
-        values: "60x20"
-      - series: 'watcher_top_tier{instance="w:9311",job="agent-trader-watcher",source="fed"}'
-        values: "1x20"
-      - series: 'watcher_last_success_timestamp_seconds{instance="w:9311",job="agent-trader-watcher",source="axios"}'
-        values: "0x20"
-      - series: 'watcher_poll_interval_seconds{instance="w:9311",job="agent-trader-watcher",source="axios"}'
-        values: "60x20"
-      - series: 'watcher_top_tier{instance="w:9311",job="agent-trader-watcher",source="axios"}'
-        values: "0x20"
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: WatcherTopTierSourceStale
-        exp_alerts: []
-      - eval_time: 5m
-        alertname: WatcherTopTierSourceStale
-        exp_alerts:
-          - exp_labels: {severity: critical, team: trading, instance: "w:9311", source: fed}
-            exp_annotations:
-              summary: "Top-tier source fed has had no successful poll for three intervals"
-              runbook_url: "ops/runbooks/watcher-stale.md"
-      - eval_time: 5m
-        alertname: WatcherSourceStale
-        exp_alerts:
-          - exp_labels: {severity: warning, team: trading, instance: "w:9311", source: axios}
-            exp_annotations:
-              summary: "axios has had no successful poll for three intervals"
-              runbook_url: "ops/runbooks/watcher-stale.md"
-
-  - interval: 1m
-    input_series:
       - series: 'trader_decisions_total{instance="t",job="agent-trader-trader",kind="event",outcome="success"}'
         values: "0+8x15"
       - series: 'trader_decisions_total{instance="t",job="agent-trader-trader",kind="event",outcome="failure"}'

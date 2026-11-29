@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from gate_then_run_live_watchers import count_fail_rounds, should_start_live
+from tools.gate_then_run_live_watchers import count_fail_rounds, should_start_live
 
 
 def test_count_fail_rounds_sums_per_source_failures():

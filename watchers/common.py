@@ -17,6 +17,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 from xml.etree.ElementTree import ParseError
 
+from .dedup import BoundedKeyIndex
 from .safe_fetch import safe_xml_fromstring
 
 import requests
@@ -135,7 +136,7 @@ class StateStore:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         corrupt_path = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
         try:
-            corrupt_path.write_bytes(self.path.read_bytes())
+            atomic_write_bytes(corrupt_path, self.path.read_bytes())
             kept = str(corrupt_path)
         except OSError as copy_error:
             kept = f"<copy failed: {copy_error!r}>"
@@ -219,24 +220,28 @@ class JsonlWriter:
             self._signing_key: Optional[bytes] = signing_key
         else:
             self._signing_key, _required = resolve_signing(env)
-        self._written_keys: set[tuple[str, str]] = set()
+        # Bounded and rebuilt from the log at start-up (REL-06): see watchers/dedup.py.
+        self._written_keys = BoundedKeyIndex()
         self._load_existing()
 
     def _load_existing(self) -> None:
         with self._lock:
             if not self.path.exists():
                 return
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    payload = json.loads(line)
-                except Exception:
-                    continue
-                source = clean_text(str(payload.get("source", "")))
-                item_id = clean_text(str(payload.get("item_id", "")))
-                if source and item_id:
-                    self._written_keys.add((source, item_id))
+            with self.path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    source = clean_text(str(payload.get("source", "")))
+                    item_id = clean_text(str(payload.get("item_id", "")))
+                    if source and item_id:
+                        self._written_keys.add((source, item_id), _iso_to_epoch(payload.get("seen_at")))
 
     def append(self, event: Event) -> bool:
         key = (event.source, event.item_id)
@@ -266,6 +271,15 @@ class JsonlWriter:
                 os.close(fd)
             self._written_keys.add(key)
             return True
+
+
+def _iso_to_epoch(value: Any) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 class BaseWatcher:

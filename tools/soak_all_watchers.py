@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+
+if __package__ in (None, ""):  # run as `python tools/<name>.py`: make the repo importable
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import json
 import math
@@ -10,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from watchers.common import OUTPUT_ROOT
-from watch_free_sources_modular import build_watchers
+from watchers.free_sources import build_watchers
 
 
 @dataclass

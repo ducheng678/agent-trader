@@ -147,7 +147,7 @@
    "code": "4 import json\n5 import subprocess\n6 import sys\n",
    "col_offset": 0,
    "end_col_offset": 17,
-   "filename": "./gate_then_run_live_watchers.py",
+   "filename": "./tools/gate_then_run_live_watchers.py",
    "issue_confidence": "HIGH",
    "issue_cwe": {
     "id": 78,
@@ -167,7 +167,7 @@
    "code": "92     handle = log_path.open(\"a\", encoding=\"utf-8\")\n93     process = subprocess.Popen(\n94         [sys.executable, \"-u\", \"watch_free_sources_modular.py\"],\n95         cwd=Path(__file__).resolve().parent,\n96         stdout=handle,\n97         stderr=subprocess.STDOUT,\n98         start_new_session=True,\n99     )\n100     return process.pid\n",
    "col_offset": 14,
    "end_col_offset": 5,
-   "filename": "./gate_then_run_live_watchers.py",
+   "filename": "./tools/gate_then_run_live_watchers.py",
    "issue_confidence": "HIGH",
    "issue_cwe": {
     "id": 78,
@@ -1919,7 +1919,7 @@
    "code": "92 \n93     with urlopen(request, timeout=timeout) as response:\n94         content_type = response.headers.get(\"Content-Type\", \"\")\n",
    "col_offset": 9,
    "end_col_offset": 42,
-   "filename": "./watch_truth_print.py",
+   "filename": "./tools/watch_truth_print.py",
    "issue_confidence": "HIGH",
    "issue_cwe": {
     "id": 22,
