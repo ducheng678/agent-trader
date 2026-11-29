@@ -375,6 +375,8 @@ threats:
       - "env:WATCHTOWER_*"
       - "env:WEB_POLL_SECONDS"
       - "env:WHITEHOUSE_URLS"
+      - "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS"
+      - "env:WORKFLOW_MARKET_SNAPSHOT_SOURCE"
       - "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS"
       - "env:WSJ_*"
       - "route:backend:POST /v1/prompt-releases*"

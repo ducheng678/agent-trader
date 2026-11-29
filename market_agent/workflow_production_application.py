@@ -22,6 +22,12 @@ from typing import Any
 from market_agent.backend.errors import ConfigurationError
 from market_agent.backend.execution_fence import current_execution_fence
 from market_agent.backend.settings import BackendSettings
+from market_agent.data.snapshot import (
+    MarketSnapshot,
+    MarketSnapshotBuilder,
+    SnapshotPolicy,
+    snapshot_from_context,
+)
 from market_agent.local_knowledge_base import LocalKnowledgeBase
 from market_agent.models import Condition, EntryPlan, EntryScenario, StrategyDecision
 from market_agent.playbook import GenericPlaybook
@@ -55,7 +61,14 @@ from market_agent.workflow_contracts import (
     canonical_workflow_request_digest,
     canonical_workflow_result_digest,
 )
-from market_agent.workflow_coordinator_agent import CoordinatorDirective
+from market_agent.workflow_coordinator_agent import (
+    CoordinatorDirective,
+    bind_contexts,
+    dispatch_tasks,
+    reconcile_reports,
+    reschedule,
+)
+from market_agent.workflow_conflicts import SPECIALIST_CONFLICT, mark_specialist_conflict
 from market_agent.workflow_coordinator_services import AgentCoordinatorServices
 from market_agent.workflow_embedding_client import (
     EmbeddingClient, EmbeddingRequest, OpenAIEmbeddingClient, validate_embedding_vector,
@@ -63,7 +76,7 @@ from market_agent.workflow_embedding_client import (
 from market_agent.workflow_embedding_executor import BoundedEmbeddingExecutor
 from market_agent.workflow_evaluation import EvaluationBinding
 from market_agent.workflow_fallback import FallbackPolicy
-from market_agent.workflow_graph import CoordinatedWorkflow
+from market_agent.workflow_graph import CoordinatedWorkflow, _trigger_refusal
 from market_agent.workflow_historical_answer_cache import (
     HistoricalAnswerCache,
     HistoricalAnswerMetadata,
@@ -171,6 +184,13 @@ class ProductionDependencies:
     # measured against the request's clock. Older, missing or untimestamped
     # snapshots make the risk gate reject the trade (fail closed).
     max_market_data_age_seconds: float = field(default_factory=lambda: _max_market_data_age_seconds())
+    # AGT-02: live market snapshot tool (symbol -> MarketSnapshot). ``None``
+    # applies the same snapshot rules (sources, staleness, cross-check) to the
+    # request's own ``trade_symbol_context``.
+    market_snapshot_builder: Callable[[str], MarketSnapshot] | None = None
+    # Mark versus second-source price disagreement that marks a snapshot
+    # ``conflict`` (basis points).
+    market_price_conflict_bps: float = field(default_factory=lambda: _market_price_conflict_bps())
 
 
 def _max_market_data_age_seconds(environ: Mapping[str, str] | None = None) -> float:
@@ -183,6 +203,75 @@ def _max_market_data_age_seconds(environ: Mapping[str, str] | None = None) -> fl
     if not math.isfinite(value) or value <= 0.0:
         raise ConfigurationError("WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS must be a positive number of seconds")
     return value
+
+
+def _market_price_conflict_bps(environ: Mapping[str, str] | None = None) -> float:
+    source = os.environ if environ is None else environ
+    raw = source.get("WORKFLOW_MARKET_PRICE_CONFLICT_BPS", "50")
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise ConfigurationError("WORKFLOW_MARKET_PRICE_CONFLICT_BPS must be a number of basis points") from error
+    if not math.isfinite(value) or value <= 0.0:
+        raise ConfigurationError("WORKFLOW_MARKET_PRICE_CONFLICT_BPS must be a positive number of basis points")
+    return value
+
+
+def _market_snapshot_source(environ: Mapping[str, str] | None = None) -> str:
+    source = os.environ if environ is None else environ
+    value = (source.get("WORKFLOW_MARKET_SNAPSHOT_SOURCE", "request") or "request").strip().lower()
+    if value not in {"request", "hyperliquid"}:
+        raise ConfigurationError("WORKFLOW_MARKET_SNAPSHOT_SOURCE must be 'request' or 'hyperliquid'")
+    return value
+
+
+def _hyperliquid_snapshot_builder(conflict_bps: float) -> Callable[[str], MarketSnapshot]:
+    """Live AGT-02 tool: the Hyperliquid REST reader, constructed on first use."""
+
+    lock = threading.Lock()
+    state: dict[str, MarketSnapshotBuilder] = {}
+
+    def build(symbol: str) -> MarketSnapshot:
+        with lock:
+            builder = state.get("builder")
+            if builder is None:
+                from market_agent.exchange import HyperliquidRestReader
+
+                builder = MarketSnapshotBuilder(
+                    HyperliquidRestReader(), clock=time.time,
+                    policy=SnapshotPolicy(conflict_threshold_bps=conflict_bps),
+                )
+                state["builder"] = builder
+        return builder.build(symbol)
+
+    return build
+
+
+def _request_market_snapshot(
+    request: WorkflowRequest, dependencies: ProductionDependencies, reference_epoch: float,
+) -> MarketSnapshot | None:
+    """The request's AGT-02 snapshot, or ``None`` when no market data applies."""
+
+    context = request.trade_symbol_context
+    symbol = request.active_symbol or (
+        str(context.get("symbol") or context.get("execution_symbol") or "") if context is not None else ""
+    )
+    policy = SnapshotPolicy(conflict_threshold_bps=dependencies.market_price_conflict_bps)
+    if dependencies.market_snapshot_builder is not None and symbol:
+        try:
+            snapshot = dependencies.market_snapshot_builder(symbol)
+            if not isinstance(snapshot, MarketSnapshot):
+                raise TypeError("market snapshot tool returned an invalid value")
+            return snapshot
+        except Exception as error:  # a tool failure is data, not a crash
+            return MarketSnapshot(symbol[:64], reference_epoch, (),
+                                  error=f"market_snapshot_tool_failed:{type(error).__name__}")
+    if context is None:
+        return None
+    return snapshot_from_context(
+        context, symbol=symbol or None, now=reference_epoch,
+        max_age_seconds=dependencies.max_market_data_age_seconds, policy=policy,
+    )
 
 
 class ProductionWorkflowApplication:
@@ -424,7 +513,11 @@ class ProductionWorkflowApplication:
                 result=result, usage=observations.usage(), checkpoints=(),
                 completion_kind="informational", prompt_release_digest=prompt_release_digest,
             )
-        records = _request_context_records(request, started_at)
+        freshness_epoch = _freshness_reference_epoch(
+            request, started_at, replay=self._evaluation_code_revision is not None,
+        )
+        snapshot = _request_market_snapshot(request, dependencies, freshness_epoch)
+        records = _request_context_records(request, started_at, snapshot)
         memory_scope = "default"
         check_execution_fence()
         memory = _retrieve_core_memory(
@@ -503,13 +596,20 @@ class ProductionWorkflowApplication:
                 - dependencies.semantic_embedding_attempt_limit,
             ),
         )
-        risk_policy = RiskPolicy(market_data=measure_market_data_freshness(
-            request.trade_symbol_context,
-            request_epoch=_freshness_reference_epoch(
-                request, started_at, replay=self._evaluation_code_revision is not None,
+        freshness_context = (
+            snapshot.freshness_context()
+            if snapshot is not None and dependencies.market_snapshot_builder is not None
+            else request.trade_symbol_context
+        )
+        risk_policy = RiskPolicy(
+            market_data=measure_market_data_freshness(
+                freshness_context,
+                request_epoch=freshness_epoch,
+                max_age_seconds=dependencies.max_market_data_age_seconds,
             ),
-            max_age_seconds=dependencies.max_market_data_age_seconds,
-        ))
+            market_snapshot_status=snapshot.status if snapshot is not None else None,
+            trigger_refusal=_trigger_refusal(request),
+        )
         runtime = CoordinatorRuntime(
             budget=budget,
             risk_policy=risk_policy,
@@ -532,7 +632,8 @@ class ProductionWorkflowApplication:
         )
         try:
             check_execution_fence()
-            result = dependencies.workflow_factory().invoke(request, runtime.services_for(request))
+            result = dependencies.workflow_factory().invoke(request, _with_specialist_conflicts(
+                runtime.services_for(request), runtime))
         except Exception:
             _trace_component(dependencies.trace_observability, request, "agent_failed", "failed", "coordinator")
             raise
@@ -850,6 +951,10 @@ def _production_dependencies(
         result_store=result_store,
         local_knowledge_base=local_knowledge_base or LocalKnowledgeBase(),
         semantic_embedding_attempt_limit=1 if semantic_cache is not None else 0,
+        market_snapshot_builder=(
+            _hyperliquid_snapshot_builder(_market_price_conflict_bps())
+            if _market_snapshot_source() == "hyperliquid" else None
+        ),
     )
 
 
@@ -982,6 +1087,9 @@ def _observed_at(value: object, fallback: datetime) -> tuple[datetime, str | Non
     return fallback, "source timestamp was not supplied or was invalid"
 
 
+_CLAIM_LIMIT = 512
+
+
 def _context_record(source_id: str, value: object, now: datetime) -> ContextRecord:
     rendered = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
                           allow_nan=False, default=str)
@@ -1067,12 +1175,122 @@ def _screened_external_values(request: WorkflowRequest) -> list[tuple[str, objec
     return values
 
 
-def _request_context_records(request: WorkflowRequest, epoch: float) -> tuple[ContextRecord, ...]:
+def _with_specialist_conflicts(services: Any, runtime: CoordinatorRuntime) -> Any:
+    """AGT-06: let a specialist-pair disagreement reach reconciliation.
+
+    ``reconcile_reports`` schedules reconciliation only for typed ``CONFLICT``
+    reports, which production never produced. Before recovery, a confident
+    fundamental direction opposed by the technical specialist turns the
+    fundamental report into such a conflict (see ``workflow_conflicts``).
+
+    Recovery without such a conflict is unchanged. With one, the bounded
+    reconciliation loop below runs instead, so that an unresolved conflict
+    returns the accumulated plan and reports (and ends in a safe no-trade at
+    the decision node) rather than ``None`` after dispatching reconciliation
+    work the graph observer cannot attribute to a plan.
+    """
+
+    recover = services.recover
+    if recover is None:
+        return services
+
+    def recover_with_conflicts(plan: CoordinatorPlan, reports: tuple[AgentReport, ...]) -> Any:
+        task_types = {task.task_id: task.task_type for task in plan.tasks}
+        marked = mark_specialist_conflict(reports, task_types)
+        if marked == reports:
+            return recover(plan, reports)
+        return _reconcile_conflicts(runtime, plan, marked)
+
+    return replace(services, recover=recover_with_conflicts)
+
+
+def _remaining_after(state: WorkflowBudgetState, plan: CoordinatorPlan) -> WorkflowBudgetState:
+    # Same accounting as ``CoordinatorRuntime``: reservations and maximum call
+    # counts of admitted tasks are charged before more recovery is admitted.
+    reserved = sum(task.reserved_cost for task in plan.tasks)
+    attempts = sum(task.maximum_retries + 1 for task in plan.tasks)
+    return state.model_copy(update={
+        "remaining_cost": max(0.0, state.remaining_cost - reserved),
+        "reserved_cost": state.reserved_cost + reserved,
+        "remaining_attempts": max(0, state.remaining_attempts - attempts),
+    })
+
+
+def _reconcile_conflicts(
+    runtime: CoordinatorRuntime, plan: CoordinatorPlan, reports: tuple[AgentReport, ...],
+) -> tuple[CoordinatorPlan, tuple[AgentReport, ...]] | None:
+    current_plan, current_reports = plan, reports
+    available = _remaining_after(WorkflowBudgetState.model_validate(runtime.budget), current_plan)
+    dispatched = False
+    while True:
+        directive = reconcile_reports(current_plan, current_reports, available)
+        if directive.action == "continue":
+            return current_plan, current_reports
+        if directive.action not in ("reschedule", "schedule_reconciliation"):
+            # Unresolved: no side is picked. Returning the reports keeps every
+            # dispatched task attributable; the decision node then abstains.
+            return (current_plan, current_reports) if dispatched else None
+        recovery_plan = reschedule(current_plan, directive, available)
+        contexts = (runtime.recovery_contexts(recovery_plan, current_reports, directive)
+                    if runtime.recovery_contexts is not None else runtime.contexts(recovery_plan))
+        bound = bind_contexts(recovery_plan, contexts)
+        recovery_reports = tuple(dispatch_tasks(
+            bound, contexts, runtime.driver, runtime.grants(recovery_plan),
+            deadline_epoch=runtime.deadline_epoch, authorize=runtime.authorize,
+            memory_context=runtime.memory_context, memory_tenant_id=runtime.memory_tenant_id,
+            memory_scope=runtime.memory_scope, prompt_pin=runtime.prompt_pin,
+            execution_node="recover", cancellation_check=runtime.cancellation_check,
+        ))
+        dispatched = True
+        replaced = set(directive.task_ids)
+        current_plan = CoordinatorPlan(
+            workflow_id=bound.workflow_id, trace_id=bound.trace_id, revision=bound.revision,
+            mode=bound.mode,
+            tasks=tuple(task for task in current_plan.tasks if task.task_id not in replaced) + bound.tasks,
+            unresolved_conflicts=bound.unresolved_conflicts,
+        )
+        current_reports = tuple(r for r in current_reports if r.task_id not in replaced) + recovery_reports
+        available = _remaining_after(available, bound)
+
+
+def _trade_symbol_metadata(context: Mapping[str, Any]) -> dict[str, Any]:
+    """Non-numeric request metadata; every market number comes from the snapshot."""
+
+    kept: dict[str, Any] = {}
+    for key, value in context.items():
+        if isinstance(value, bool) or (isinstance(value, str) and value.strip()):
+            kept[key] = value
+        elif key == "position" and isinstance(value, Mapping):
+            kept[key] = {k: v for k, v in value.items() if isinstance(v, (str, bool))}
+    return kept
+
+
+def _snapshot_records(snapshot: MarketSnapshot, now: datetime) -> list[ContextRecord]:
+    """Structured AGT-02 tool data: split into bounded records, never truncated."""
+
+    records = []
+    # The request snapshot keeps its historical source id so existing
+    # evidence mappings (``trade-symbol-context`` -> market_snapshot) hold.
+    for source_id, value in snapshot.context_records("trade-symbol-context"):
+        rendered = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        if len(rendered) > _CLAIM_LIMIT:
+            raise ValueError("market snapshot record exceeds the bounded claim size")
+        records.append(_context_record(source_id, value, now))
+    return records
+
+
+def _request_context_records(
+    request: WorkflowRequest, epoch: float, snapshot: MarketSnapshot | None = None,
+) -> tuple[ContextRecord, ...]:
     now = datetime.fromtimestamp(epoch, timezone.utc)
     values: list[tuple[str, object]] = [("trigger-reason", {"value": request.trigger_reason})]
     values.extend(_screened_external_values(request))
     if request.trade_symbol_context is not None:
-        values.append(("trade-symbol-context", request.trade_symbol_context))
+        metadata = _trade_symbol_metadata(request.trade_symbol_context)
+        if snapshot is None:
+            values.append(("trade-symbol-context", request.trade_symbol_context))
+        elif metadata:
+            values.append(("trade-symbol-metadata", metadata))
     if request.active_symbol is not None:
         values.append(("active-symbol", {"symbol": request.active_symbol}))
     if request.prefetched_passive_event_judge is not None:
@@ -1083,6 +1301,8 @@ def _request_context_records(request: WorkflowRequest, epoch: float) -> tuple[Co
             _context_record(f"{source}-{index:03d}", value, now)
             for index, (source, value) in enumerate(values)
         )
+    if snapshot is not None:
+        records += tuple(_snapshot_records(snapshot, now))
     return records
 
 
@@ -1133,6 +1353,8 @@ def _recovery_contexts_for_plan(
         _context_record(f"recovery-code-{index:02d}", {"code": code}, now)
         for index, code in enumerate(codes)
     )
+    if directive.action == "schedule_reconciliation":
+        recovery_records.extend(_conflict_group_records(reports, directive, now))
     contexts: dict[str, ContextSummary] = {}
     for task in plan.tasks:
         selection = select_context(tuple(recovery_records), max_records=30, max_bytes=12000)
@@ -1158,6 +1380,38 @@ def _recovery_contexts_for_plan(
             "unresolved_questions": questions or base.unresolved_questions,
         })
     return contexts
+
+
+def _conflict_group_records(
+    reports: tuple[AgentReport, ...], directive: CoordinatorDirective, now: datetime,
+) -> list[ContextRecord]:
+    """AGT-06: the disputed claims of each conflicting report as one conflict group.
+
+    The reconciliation specialist then sees an explicit, unresolved conflict
+    (``ContextSummary.conflicts``) with both sides of the specialist pair,
+    instead of a plain recovery code.
+    """
+
+    records: list[ContextRecord] = []
+    selected = set(directive.task_ids)
+    for report in reports:
+        if report.status is not ReportStatus.CONFLICT or report.task_id not in selected:
+            continue
+        claims = tuple(dict.fromkeys(report.disputed_claims))
+        if len(claims) < 2:
+            continue
+        group = "conflict-" + sha256(report.task_id.encode("utf-8")).hexdigest()[:24]
+        description = ("specialist direction conflict" if report.error_category == SPECIALIST_CONFLICT
+                       else "conflicting specialist evidence")
+        for index, claim in enumerate(claims[:10]):
+            record = _context_record(f"disputed-claim-{group[9:17]}-{index:02d}", {"claim": claim}, now)
+            records.append(ContextRecord.model_validate({
+                **record.model_dump(mode="python"),
+                "conflict_group_id": group,
+                "conflict_description": description,
+                "conflict_unresolved": True,
+            }))
+    return records
 
 
 def _task_scope(task: Any, tenant_id: str) -> CapabilityScope:

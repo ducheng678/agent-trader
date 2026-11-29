@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 438,
+  "env": 440,
   "model": 6,
   "order": 13,
   "route": 32,
@@ -654,7 +654,7 @@
    "scripts/dry_run_passive_prefetch_timing.py"
   ],
   "env:ENABLE_LIVE_TRADING": [
-   "market_agent/evaluation/gates.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:ENABLE_PASSIVE_EVENT_QUERY": [
    "unified_market_agent.py"
@@ -999,7 +999,7 @@
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_ENVIRONMENT": [
-   "market_agent/backend/settings.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:MARKET_AGENT_EVAL_CODE_REVISION": [
    "market_agent/evaluation/factories.py"
@@ -1813,6 +1813,12 @@
   ],
   "env:WHITEHOUSE_URLS": [
    "watchers/white_house_watcher.py"
+  ],
+  "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MARKET_SNAPSHOT_SOURCE": [
+   "market_agent/workflow_production_application.py"
   ],
   "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS": [
    "market_agent/workflow_production_application.py"

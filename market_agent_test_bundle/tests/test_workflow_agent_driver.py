@@ -529,16 +529,21 @@ def test_fixed_cache_precedes_semantic_cache():
     '{"answer":"known"} {"answer":"other"}', '{"answer":Infinity}',
 ])
 def test_driver_rejects_malformed_provider_output_without_retry_or_fallback(content):
-    """Coercion, duplicate keys, wrappers, or schema errors must never become answers."""
-    client = Client(response(content))
+    """Coercion, duplicate keys, wrappers, or schema errors must never become answers.
+
+    AGT-05: exactly one schema-repair retry runs (no backoff, no fallback);
+    malformed output after that repair is a terminal failure.
+    """
+    client = Client(response(content), response(content))
     driver, observer, clock = make_driver(client)
 
     result = driver.execute(invocation())
 
-    assert result.failure.code == "malformed_output"
+    assert result.failure.code == "malformed_output_repeated"
     assert result.failure.retryable is False
     assert result.output is None
-    assert len(client.requests) == 1
+    assert len(client.requests) == 2
+    assert content not in client.requests[1].messages[-1][1]
     assert clock.waits == []
     assert "fallback_selected" not in [event.event_type for event in observer.events]
 
@@ -563,9 +568,12 @@ def test_malformed_provider_output_still_records_authoritative_attempt_usage() -
         Client(provider_response), attempt_observer=observations.record_attempt
     )
 
-    result = driver.execute(invocation(execution_node="recover"))
+    # One attempt only: no budget for the AGT-05 schema repair, so the
+    # malformed-once failure stays retryable for the coordinator.
+    result = driver.execute(invocation(execution_node="recover", max_attempts=1))
 
     assert result.failure is not None and result.failure.code == "malformed_output"
+    assert result.failure.retryable is True
     usage = observations.usage()
     assert len(usage.attempts) == 1
     assert usage.attempts[0].provider_request_id == "response-malformed"
@@ -654,19 +662,20 @@ def test_fixed_cache_hit_records_explicit_zero_provider_execution() -> None:
 def test_deep_json_returns_typed_malformed_output_and_terminal_audit(depth):
     """Parsing and later result freezing must not leak recursion failures or lose the trace."""
     content = '{"answer":' + '[' * depth + '0' + ']' * depth + '}'
-    client = Client(response(content))
+    client = Client(response(content), response(content))
     driver, observer, clock = make_driver(client)
     result = driver.execute(invocation())
 
     assert result.failure is not None
-    assert result.failure.code == "malformed_output"
+    # AGT-05: one schema-repair retry, then a terminal failure.
+    assert result.failure.code == "malformed_output_repeated"
     assert result.failure.retryable is False
     assert result.output is None
-    assert len(client.requests) == 1
+    assert len(client.requests) == 2
     assert clock.waits == []
     assert observer.events[-1].event_type == "task_failed"
     assert {event.trace_id for event in observer.events} == {result.trace_id} == {TRACE_ID}
-    assert not {"fallback_selected", "task_completed", "retry_scheduled"} & {event.event_type for event in observer.events}
+    assert not {"fallback_selected", "task_completed"} & {event.event_type for event in observer.events}
 
 
 def test_model_request_has_stable_prefix_then_canonical_user_context():
@@ -1080,7 +1089,7 @@ def test_deadline_is_rechecked_after_audit_and_before_provider_dispatch():
 def test_excessively_nested_provider_json_returns_typed_failure():
     content = '{"answer":' + '[' * 2000 + '0' + ']' * 2000 + '}'
     driver, _, _ = make_driver(Client(response(content)))
-    result = driver.execute(invocation())
+    result = driver.execute(invocation(max_attempts=1))  # no budget for the AGT-05 repair
     assert result.failure.code == "malformed_output"
 
 
@@ -1089,7 +1098,7 @@ def test_strict_validation_enforces_extra_field_denial_independent_of_schema_hin
         model_config = ConfigDict(extra="ignore", json_schema_extra={"additionalProperties": False})
     output_schema = schema(Misconfigured)
     driver, _, _ = make_driver(Client(response('{"answer":"known","hidden":"secret"}')), output_schema=output_schema)
-    result = driver.execute(invocation(output_schema))
+    result = driver.execute(invocation(output_schema, max_attempts=1))  # no budget for the AGT-05 repair
     assert result.failure is not None and result.failure.code == "malformed_output"
 
 
@@ -1112,7 +1121,8 @@ def test_nested_output_is_validated_without_coercing_or_ignoring_fields():
         detail: Detail | None = None
     output_schema = schema(Nested)
     driver, _, _ = make_driver(Client(response('{"answer":"known","detail":{"count":"2"}}')), output_schema=output_schema)
-    assert driver.execute(invocation(output_schema)).failure.code == "malformed_output"
+    # No budget for the AGT-05 repair retry, so the first rejection is final.
+    assert driver.execute(invocation(output_schema, max_attempts=1)).failure.code == "malformed_output"
 
 
 @pytest.mark.parametrize("usage", [None, {"input_tokens": 1}, AgentUsage(input_tokens=1, output_tokens=1, cost_usd=0.01, model_tier=ModelTier.SOL)])

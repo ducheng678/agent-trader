@@ -35,6 +35,7 @@ htmlcov/
 # Runtime state, market data, and logs
 logs/
 data/
+!market_agent/data/
 downloads/
 runtime/
 web_trade/runtime/
