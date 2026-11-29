@@ -181,6 +181,14 @@ sudo systemctl enable --now agent-trader-trader      # active host only
 journalctl -u agent-trader-trader -f
 ```
 
+* **Signer (SAFE-03).** The key lives only in `agent-trader-signer.service`,
+  which runs as its own user (`agent-trader-signer`, group `agent-trader-sign`)
+  and signs over `/run/agent-trader-signer/signer.sock`. The trader unit sets
+  `HL_SIGNER=remote`, joins the `agent-trader-sign` group and never loads the
+  key; strict live mode refuses to start if the trader can read the key file.
+  Create the user and group, set `HL_SIGNER_ALLOWED_UIDS` to the trader's uid
+  (`systemctl edit agent-trader-signer`), and enable the signer before the
+  trader. The notes below on `LoadCredential=` now apply to the signer unit.
 * `LoadCredential=` copies the key into a private credentials directory
   (`$CREDENTIALS_DIRECTORY`, `%d` in the unit) that only this service can read,
   and `HL_SECRET_KEY_FILE` points there. Do not set `HL_SECRET_KEY` or

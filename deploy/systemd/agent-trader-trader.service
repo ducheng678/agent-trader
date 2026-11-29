@@ -9,8 +9,8 @@
 [Unit]
 Description=agent-trader trader (unified_market_agent.py)
 Documentation=file:///opt/agent-trader/deploy/README.md
-Wants=network-online.target agent-trader-watchers.service
-After=network-online.target agent-trader-watchers.service
+Wants=network-online.target agent-trader-watchers.service agent-trader-signer.service
+After=network-online.target agent-trader-watchers.service agent-trader-signer.service
 # Give up after 5 failed starts in 10 minutes; an operator must look.
 StartLimitIntervalSec=600
 StartLimitBurst=5
@@ -31,18 +31,21 @@ Environment=MARKET_AGENT_ENVIRONMENT=production
 # JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
 Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib
-Environment=HL_REQUIRE_KEY_FILE=true
-# The signing key: copied by systemd into a private, non-swappable credentials
-# directory readable only by this service. %d expands to that directory.
-LoadCredential=hl_api_wallet_key:/etc/agent-trader/credentials/hl_api_wallet.key
-Environment=HL_SECRET_KEY_FILE=%d/hl_api_wallet_key
+# SAFE-03: this process never holds the signing key. agent-trader-signer.service
+# holds it and signs over a Unix socket; strict live mode refuses to start if
+# this process can read the key file. The trader's uid must be listed in the
+# signer's HL_SIGNER_ALLOWED_UIDS.
+Environment=HL_SIGNER=remote
+Environment=HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE
+SupplementaryGroups=agent-trader-sign
 
 ExecStart=/opt/agent-trader/.venv/bin/python -u unified_market_agent.py
 # ENG-09: `systemctl reload` re-reads the configuration-version pointer
 # (MARKET_AGENT_CONFIG_VERSION_FILE) and switches policy preset, prompt pin and
 # model policy to that release without a restart; docs/release-process.md.
-# The process must install the SIGHUP handler
-# (market_agent.backend.config_version.install_config_version_reload).
+# unified_market_agent.py installs the SIGHUP handler at startup; without a
+# pointer configured, SIGHUP is logged and ignored.
 ExecReload=/bin/kill -HUP $MAINPID
 
 # Restart a crashed or killed trader with exponential backoff (5s .. 2min).

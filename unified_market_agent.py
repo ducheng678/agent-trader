@@ -675,6 +675,11 @@ def main() -> None:
     print(f"[active_search_mode] {os.getenv('OPENAI_ACTIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     print(f"[passive_search_mode] {os.getenv('OPENAI_PASSIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     structured_logging.configure_process_logging("trader")
+    # ENG-09: apply the configuration-version pointer before anything reads the
+    # policy preset, prompt pin or model policy, and make SIGHUP a reload
+    # (systemd ExecReload sends it). Without a pointer SIGHUP is ignored, so a
+    # reload never kills the trader.
+    _install_config_version_reload()
     try:
         runtime_config = validate_live_runtime_config()
     except RuntimeConfigError as exc:
@@ -748,6 +753,18 @@ def main() -> None:
             held_lease.release()
             trader_lease.install_lease(None)
         instance_lock.release()
+
+
+def _install_config_version_reload() -> Any:
+    import signal
+
+    from market_agent.backend.config_version import install_config_version_reload
+
+    watcher = install_config_version_reload(process="trader")
+    if watcher is None and hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, lambda _signum, _frame: print(
+            "[config_version] SIGHUP ignored: MARKET_AGENT_CONFIG_VERSION_FILE is not set", flush=True))
+    return watcher
 
 
 def _acquire_trader_lease(trader_lease: Any) -> Any:
