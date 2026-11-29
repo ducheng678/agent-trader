@@ -116,6 +116,7 @@ KINDS = frozenset({
     "signature",
     # SAFE-07: an order refused because this trader does not hold the lease.
     "fencing_refused",
+    "halt_control",  # SAFE-02 / 6.5: halts, two-person resume requests, approvals and refusals.
 })
 
 

@@ -99,6 +99,10 @@ def _isolated_risk_guard(tmp_path, tmp_path_factory, monkeypatch):
 
     monkeypatch.delenv("SECURITY_POLICY_PRESET", raising=False)
     monkeypatch.setattr(security_policy, "LIVE_TRADING_REQUIRES_NON_DEV_PRESET", False)
+    # The shipped testnet/shadow/live releases await a second approver, so a
+    # strict process refuses them (SEC-13 runtime check). Tests of other strict
+    # behaviour load them anyway; test_p7_policy_approval_*.py switches it on.
+    monkeypatch.setattr(security_policy, "REQUIRE_LOOSENING_APPROVAL", False)
 
 
 @pytest.fixture(autouse=True)

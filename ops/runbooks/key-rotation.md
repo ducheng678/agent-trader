@@ -113,6 +113,6 @@ account's main wallet (`verify_signer_is_not_account` refuses that).
 - Search logs and the security audit stream for the old value's prefix to
   confirm it is gone (the redaction filter masks known shapes; a search is
   still required).
-- A person clears the halt: `python -m market_agent.execution resume`.
+- Two operators clear the halt: `python -m market_agent.execution resume --request ...`, then `resume --approve <request_id>` by a second person (see [trading-halted.md](trading-halted.md#when-to-resume)).
 - Fill in the post-incident review (`incident-playbook.md`), including how the
   key leaked and the regression test or scan rule that would have caught it.

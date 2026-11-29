@@ -4,7 +4,7 @@
 
 ## What it means
 
-Reconciliation found local position state that disagrees with the exchange. The trader may size or protect orders against the wrong position.
+Reconciliation found local position state that disagrees with the exchange. The trader may size or protect orders against the wrong position. A single report can be snapshot lag, so the trader re-reads the exchange once: when the re-read agrees the mismatch is logged as transient (`position_mismatch_transient`). When it persists, present on two consecutive checks or still there after 60 s, the trader **halts itself** with `actor=reconcile_mismatch` (SAFE-02); a flat exchange position is alerted but never halted on. Reduce-only exits, stops and closes keep working while halted. Clearing the halt takes two operators ([trading-halted.md](trading-halted.md#when-to-resume)).
 
 ## First three checks
 
@@ -35,6 +35,7 @@ exchange.
 When local state is rebuilt from the exchange, the cause is known, and a fresh reconciliation reports no mismatch. Roll back one go-live stage (blueprint section 12).
 
 ```bash
-python -m market_agent.execution resume
+python -m market_agent.execution resume --request --reason "<why it is safe now>" --operator <you>
+python -m market_agent.execution resume --approve <request_id> --operator <a second operator>   # within 30 min
 curl -s http://127.0.0.1:9310/healthz    # expect "halted": false and a fresh loop tick
 ```

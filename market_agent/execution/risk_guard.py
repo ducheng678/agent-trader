@@ -506,14 +506,22 @@ class HaltSwitch:
             "halted_at": datetime.now(timezone.utc).isoformat(),
             "host": socket.gethostname(),
         }
+        created = False
         with _SAFETY_IO_LOCK:
             if not self.path.exists():
                 _atomic_write_json(self.path, payload)
+                created = True
             # Halted anywhere means halted everywhere: write through to the
             # shared store (the sync pushes it later when this fails).
             store = _shared_store_for(self.path, build=True)
             if store is not None:
                 store.push_local_halt(self.path)
+        if created:
+            # SAFE-02 / blueprint 6.5: every halt is journaled (kind halt_control).
+            # Best effort: a journal failure never stops the halt.
+            from market_agent.execution.halt_control import journal_halt_event
+
+            journal_halt_event("halt", {**payload, "halt_path": str(self.path)})
         return self.status()
 
     def resume(self) -> dict[str, Any]:

@@ -30,10 +30,10 @@ controls:
     description: Deterministic pre-trade guard (leverage, notional, equity ratio, daily loss, drawdown, order rate, symbol allowlist); fails closed
     implemented_by: [market_agent/execution/risk_guard.py]
   C-HALT:
-    description: File-backed trading halt shared across processes; tripped by limits, cleared only by a person; emergency cancel/flatten
-    implemented_by: [market_agent/execution/risk_guard.py, market_agent/execution/emergency.py]
+    description: File-backed trading halt shared across processes; tripped by limits, a failed stop, reconciliation and a persistent position mismatch (actor reconcile_mismatch); cleared only by two registered operators (request, then approval by a different person within 30 minutes; strict mode has no one-person path); every halt, request, approval and refusal journaled (kind halt_control); emergency cancel/flatten
+    implemented_by: [market_agent/execution/risk_guard.py, market_agent/execution/halt_control.py, market_agent/execution/emergency.py, market_agent/materialization/mismatch_halt.py]
   C-SEC-POLICY:
-    description: Versioned security policy presets with canonical hash; env overrides dev-only; live needs a released hash
+    description: Versioned security policy presets with canonical hash; env overrides dev-only; live needs a released hash; a strict process refuses a non-dev preset whose release chain holds a loosening without a second approver other than the author
     implemented_by: [market_agent/security/policy.py, security/policy/base.yaml, security/policy/releases.json]
   C-SOURCE-TRUST:
     description: Source trust tiers hashed into the policy (corroboration enforcement is SEC-03)
@@ -1175,6 +1175,9 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_trading_requires_an_explicit_non_dev_preset
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_halt_file_and_env_flag_block_orders
+      - pytest:market_agent_test_bundle/tests/test_p7_policy_approval_runtime.py::test_tighter_release_on_an_unapproved_loosening_is_still_refused
+      - pytest:market_agent_test_bundle/tests/test_p7_halt_resume.py::test_requester_cannot_approve_their_own_request
+      - pytest:market_agent_test_bundle/tests/test_p7_mismatch_halt.py::test_mismatch_held_over_two_checks_halts
     owner: trading-security
     reviewed: 2026-11-28
   - id: T-EOP-06

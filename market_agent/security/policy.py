@@ -14,6 +14,12 @@ A process selects its preset with ``SECURITY_POLICY_PRESET`` (default
    release with author and reason) whenever the process is strict
    (:func:`market_agent.security.environment.is_strict`: production-like,
    unset/unknown environment, or live trading on) and always for ``live``.
+6. in strict mode, refuses a non-dev preset whose release chain up to that
+   hash holds a ``looser`` release without a ``second_approver`` other than
+   its author (:func:`release_approval_problem`; blueprint 6.5). The error
+   names the release entry to sign. The shipped testnet, shadow and live
+   releases await that signature, so strict processes refuse to start until
+   it is recorded (docs/release-process.md).
 
 Rules enforced here rather than by convention:
 
@@ -317,6 +323,75 @@ def is_released(preset: str, digest: str, policy_dir: Optional[Path] = None) -> 
     )
 
 
+# --------------------------------------------------------------------------- loosening approval (runtime)
+
+#: Strict processes refuse a preset whose release history up to the active
+#: hash holds a loosening without a valid second approver (blueprint 6.5,
+#: SEC-13). Only the legacy test suite may turn this off; no environment
+#: variable or file can.
+REQUIRE_LOOSENING_APPROVAL = True
+#: The dev preset is exempt: it is refused with live trading, and it is the
+#: only preset whose risk limits environment variables may override, so a
+#: second approver on its releases would not bind anything.
+LOOSENING_APPROVAL_EXEMPT_PRESETS = frozenset({"dev"})
+_APPROVER_PLACEHOLDERS = frozenset({"", "-", "pending", "tbd", "todo", "none", "n/a", "na", "null", "unknown"})
+
+
+def _person(value: Any) -> str:
+    return " ".join(str(value or "").split()).lower()
+
+
+def _second_approver_problem(item: Mapping[str, Any]) -> Optional[str]:
+    approver = _person(item.get("second_approver"))
+    if approver in _APPROVER_PLACEHOLDERS:
+        return "has no second_approver"
+    if approver == _person(item.get("author")):
+        return "names its author as the second_approver"
+    return None
+
+
+def release_approval_problem(
+    preset: str, digest: str, releases: Sequence[Mapping[str, Any]], *, releases_path: str = RELEASES_FILE
+) -> Optional[str]:
+    """Why the active release of ``preset`` is not approved for a strict process (``None`` when it is).
+
+    The loader only has the hashes of earlier releases, not their contents,
+    so it judges the chain of declared directions: every release of
+    ``preset`` up to and including the active hash that is ``looser`` must
+    name a ``second_approver`` who is not the author. A release after the
+    first one that claims ``initial`` is a re-baseline of unknown direction
+    and is judged as looser. A ``tighter`` release on top of an unapproved
+    loosening does not cure it: compared with the last approved release, the
+    active policy is still looser. (CI, ``policy_diff.py diff``, also checks
+    the declared direction against the leaf-by-leaf diff.)
+    """
+    chain = [(index, item) for index, item in enumerate(releases) if item.get("preset") == preset]
+    active = [position for position, (_, item) in enumerate(chain) if item.get("hash") == digest]
+    if not active:
+        return None
+    for position, (index, item) in enumerate(chain[: active[-1] + 1]):
+        direction = str(item.get("direction", "") or "").strip()
+        looser = direction == "looser" or (position > 0 and direction in {"initial", ""})
+        if not looser:
+            continue
+        problem = _second_approver_problem(item)
+        if problem is None:
+            continue
+        hash_text = str(item.get("hash", ""))
+        label = "loosens the policy" if direction == "looser" else f"is labelled {direction or 'without a direction'} " \
+            "after the first release (judged as a loosening)"
+        via = "" if item.get("hash") == digest else f", which the active release {digest[:12]} builds on,"
+        return (
+            f"policy preset {preset!r} is refused in strict mode: release entry releases[{index}] in {releases_path} "
+            f"(preset {preset}, hash {hash_text}, author {item.get('author')!r}, approved_at "
+            f"{item.get('approved_at')!r}){via} {label} and {problem}. A second person, not the author, must "
+            f"review that loosening and sign it by adding \"second_approver\": \"<their name>\" to that entry "
+            f"(hash {hash_text[:12]}) in a pull request with code-owner review (docs/release-process.md); "
+            "refusing to start"
+        )
+    return None
+
+
 # --------------------------------------------------------------------------- policy object
 
 
@@ -397,6 +472,13 @@ def load_policy(
             f"policy preset {preset!r} hash {digest} is not an approved release in "
             f"{directory / RELEASES_FILE}; refusing to start"
         )
+    if (needs_release and released and REQUIRE_LOOSENING_APPROVAL and is_strict(env)
+            and preset not in LOOSENING_APPROVAL_EXEMPT_PRESETS):
+        problem = release_approval_problem(preset, digest, load_releases(directory),
+                                           releases_path=str(directory / RELEASES_FILE))
+        if problem:
+            _logger.critical(problem)
+            raise PolicyError(problem)
     return SecurityPolicy(preset=preset, hash=digest, data=_freeze(data), released=released)
 
 
@@ -464,7 +546,8 @@ def active_policy(env: Optional[Mapping[str, str]] = None, *, policy_dir: Option
         cached = _cache.get(key)
     if cached is not None:
         return cached
-    policy = load_policy(preset, policy_dir=directory, require_release=(preset in RELEASE_REQUIRED_PRESETS or strict))
+    policy = load_policy(preset, policy_dir=directory, require_release=(preset in RELEASE_REQUIRED_PRESETS or strict),
+                         env=env)
     with _cache_lock:
         _cache.clear()
         _cache[key] = policy

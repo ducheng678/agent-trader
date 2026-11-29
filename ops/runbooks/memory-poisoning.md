@@ -79,7 +79,7 @@ temporary TTL override and restart.
 ## When to resume
 
 After the source is quarantined or blocked at ingest, `reverify()` reports no new quarantines, and the security owner
-agrees. Then `python -m market_agent.execution resume` if you halted.
+agrees. Then, if you halted, two operators resume (`resume --request`, then `resume --approve` by a second person; [trading-halted.md](trading-halted.md#when-to-resume)).
 
 ## Tested by
 

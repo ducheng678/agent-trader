@@ -6,6 +6,35 @@ evaluation gate, **staging on testnet**, **production**, monitoring with fast
 rollback. This page says how a version is cut, how it moves between stages
 and how it is rolled back in under five minutes without a redeploy.
 
+> **Production refuses to start until the policy loosenings are signed (SEC-13, blueprint 6.5).**
+> A strict process (production-like `MARKET_AGENT_ENVIRONMENT`, an unset one, or
+> `ENABLE_LIVE_TRADING=true`) refuses to load the `testnet`, `shadow` or `live`
+> preset when any release of that preset up to the active hash in
+> `security/policy/releases.json` is `direction: looser` (or a later
+> `initial`, judged as looser) and lacks a `second_approver` who is not its
+> author. A `tighter` release on top of an unapproved loosening does not cure
+> it. Today the `review3 policy fixes` releases of all three presets are
+> looser and unsigned, so **production, shadow and testnet processes stop
+> with `PolicyError` until a second person signs them**:
+>
+> | preset | release entry to sign (hash) |
+> |---|---|
+> | testnet | `fcc02a6dbc59f009de7ccf94daa270860a7b051fca4f770fe470fbb67f1f26da` |
+> | shadow | `fa4987c8d88ea80c94878a8f674e04e62ff68744f8a7bbed420e376f8ec523be` |
+> | live | `ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3` |
+>
+> To sign: a reviewer other than the author reads the loosening
+> (`python scripts/security/policy_diff.py diff --base-ref <ref before it>`),
+> then adds `"second_approver": "<their name>"` to that entry in a pull request
+> that gets code-owner review. The startup error names the exact entry
+> (`releases[N]`, preset, hash, author, date). Development and test
+> (`MARKET_AGENT_ENVIRONMENT=development|test` with live trading off) and the
+> `dev` preset (refused with live trading; its limits are env-overridable) are
+> not affected. The check is `release_approval_problem` in
+> `market_agent/security/policy.py`; it has only the hashes of earlier
+> releases, so the leaf-by-leaf direction is still checked in CI by
+> `policy_diff.py diff`.
+
 ## 1. Versions and the changelog
 
 * The version is `[project] version` in [`pyproject.toml`](../pyproject.toml), a

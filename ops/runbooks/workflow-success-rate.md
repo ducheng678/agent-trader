@@ -35,6 +35,7 @@ exchange.
 Halt if failures could lead to unsafe actions. Resume when the rate stays above 95% for 30 minutes after the fix.
 
 ```bash
-python -m market_agent.execution resume
+python -m market_agent.execution resume --request --reason "<why it is safe now>" --operator <you>
+python -m market_agent.execution resume --approve <request_id> --operator <a second operator>   # within 30 min
 curl -s http://127.0.0.1:9310/healthz    # expect "halted": false and a fresh loop tick
 ```
