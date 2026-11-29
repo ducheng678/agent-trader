@@ -13,6 +13,14 @@ A governed intent may reach the execution gateway only when
 canary-scaled :class:`~market_agent.execution.risk_guard.PreTradeGuard` and
 refuses every risk-increasing order unless the active governed intent is
 verified, unexpired and for the order's symbol.
+
+Legacy decisions (blueprint 3.4 for the live single-prompt engine) use the
+same record with ``source="legacy"`` and no Harness receipt
+(:func:`legacy_trade_intent`): every live decision that leads to an order is
+recorded as a ``trade_intent`` journal entry with its ``intent_id``,
+``expires_at`` and ``data_snapshot_ids``, and its ``intent_id`` is handed to
+the gateway's order context. A legacy intent never satisfies
+:class:`GovernedIntentGuard`, and an expired one is never executed.
 """
 
 from __future__ import annotations
@@ -30,12 +38,25 @@ from market_agent.execution.risk_guard import GuardDecision, HaltSwitch, PreTrad
 DEFAULT_INTENT_TTL_SECONDS = 120.0
 INTENT_TTL_ENV = "GOVERNED_INTENT_TTL_SECONDS"
 INTENT_FORMAT = "governed-trade-intent-v1"
+LEGACY_INTENT_FORMAT = "legacy-trade-intent-v1"
+LEGACY_INTENT_TTL_ENV = "LEGACY_INTENT_TTL_SECONDS"
+INTENT_SOURCES = ("governed", "legacy")
 
 
 def intent_ttl_from_env(env: Optional[Mapping[str, str]] = None) -> float:
     """``GOVERNED_INTENT_TTL_SECONDS`` in (0, 3600]; the default when unset or invalid."""
     source = os.environ if env is None else env
-    raw = str(source.get("GOVERNED_INTENT_TTL_SECONDS", "") or "").strip()
+    return _ttl(source.get("GOVERNED_INTENT_TTL_SECONDS", ""))
+
+
+def legacy_intent_ttl_from_env(env: Optional[Mapping[str, str]] = None) -> float:
+    """``LEGACY_INTENT_TTL_SECONDS`` (live-engine intents) in (0, 3600]; the default when unset or invalid."""
+    source = os.environ if env is None else env
+    return _ttl(source.get("LEGACY_INTENT_TTL_SECONDS", ""))
+
+
+def _ttl(value: Any) -> float:
+    raw = str(value or "").strip()
     if not raw:
         return DEFAULT_INTENT_TTL_SECONDS
     try:
@@ -124,22 +145,76 @@ class GovernedTradeIntent:
     model_policy_hash: str = ""
     security_verdict_ids: tuple[str, ...] = field(default_factory=tuple)
     format: str = INTENT_FORMAT
+    # "governed" (Harness receipt required) or "legacy" (live engine; no receipt).
+    source: str = "governed"
 
     def refusal(self, now: float, *, symbol: str = "") -> str:
         """"" when this intent may be executed now (for ``symbol``), else the reason it may not."""
-        receipt = self.harness_receipt
-        if receipt is None or not receipt.verified:
-            return "governed_intent_unverified"
-        if receipt.run_id != self.workflow_id or receipt.trace_id != self.trace_id:
-            return "governed_intent_receipt_mismatch"
+        if self.source not in INTENT_SOURCES:
+            return "intent_source_unknown"
+        prefix = "legacy_intent" if self.source == "legacy" else "governed_intent"
+        if self.source == "governed":
+            receipt = self.harness_receipt
+            if receipt is None or not receipt.verified:
+                return "governed_intent_unverified"
+            if receipt.run_id != self.workflow_id or receipt.trace_id != self.trace_id:
+                return "governed_intent_receipt_mismatch"
         if not math.isfinite(self.expires_at) or now >= self.expires_at:
-            return "governed_intent_expired"
+            return f"{prefix}_expired"
         if symbol and self.symbol and symbol.strip().upper() != self.symbol.strip().upper():
-            return "governed_intent_symbol_mismatch"
+            return f"{prefix}_symbol_mismatch"
         return ""
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def legacy_trade_intent(
+    *,
+    trace_id: str,
+    plan_name: str,
+    symbol: str,
+    action: str,
+    entry_price: Optional[float],
+    stop_price: Optional[float],
+    confidence: Optional[float],
+    created_at: float,
+    ttl_seconds: float,
+    data_snapshot_ids: tuple[str, ...] = (),
+    evidence_refs: tuple[str, ...] = (),
+    prompt_release_digest: str = "",
+    model_policy_hash: str = "",
+    security_verdict_ids: tuple[str, ...] = (),
+) -> GovernedTradeIntent:
+    """The blueprint 3.4 ``TradeIntent`` of one live-engine decision (``source="legacy"``, no receipt).
+
+    ``intent_id`` hashes the trace, the decision (``plan_name``, action,
+    levels, confidence) and its decision time, so a retry of the same order
+    keeps its id while a later decision gets a new one.
+    """
+    from market_agent.convergence import decisions
+
+    def level(value: Optional[float]) -> float:
+        try:
+            number = float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        return number if math.isfinite(number) and number > 0 else 0.0
+
+    trace = str(trace_id or "")
+    workflow_id = f"live-engine:{plan_name}:{int(round(float(created_at) * 1000))}"[:200]
+    record = {"action": str(action or ""), "entry_price": level(entry_price), "stop_price": level(stop_price),
+              "confidence": confidence, "symbol": str(symbol or ""), "plan_name": str(plan_name or "")}
+    return GovernedTradeIntent(
+        intent_id=decisions.intent_id(trace, workflow_id, record), trace_id=trace, workflow_id=workflow_id,
+        symbol=str(symbol or ""), action=str(action or ""), entry_price=level(entry_price),
+        stop_price=level(stop_price), confidence=confidence, created_at=float(created_at),
+        expires_at=float(created_at) + float(ttl_seconds), harness_receipt=None,
+        data_snapshot_ids=tuple(str(item) for item in data_snapshot_ids),
+        evidence_refs=tuple(str(item) for item in evidence_refs), prompt_release_digest=str(prompt_release_digest),
+        model_policy_hash=str(model_policy_hash), security_verdict_ids=tuple(security_verdict_ids),
+        format=LEGACY_INTENT_FORMAT, source="legacy",
+    )
 
 
 class GovernedIntentGuard(PreTradeGuard):
@@ -178,7 +253,7 @@ class GovernedIntentGuard(PreTradeGuard):
             intent = self._intent_source()
         except Exception:
             intent = None
-        if not isinstance(intent, GovernedTradeIntent):
+        if not isinstance(intent, GovernedTradeIntent) or intent.source != "governed":
             return GuardDecision(False, "governed_intent_missing",
                                  "No verified governed intent is active; risk-increasing orders are refused.")
         reason = intent.refusal(self._intent_clock(), symbol=symbol)

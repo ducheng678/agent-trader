@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from market_agent.calibration import extract_raw_confidence_value
+from market_agent.execution_loop.exceptional_actions import ExceptionalActionsMixin
 from market_agent.logging_utils import print_line
 from market_agent.models import (
     ManagementDecision,
@@ -11,6 +12,7 @@ from market_agent.models import (
 )
 from market_agent.playbook import GenericPlaybook
 from market_agent.positions import snapshot_has_open_position
+from market_agent.security import action_guardian
 from market_agent.presentation import (
     _status_decision_brief,
     _status_execution_result_brief,
@@ -22,7 +24,7 @@ from market_agent.runtime_views import (
 from market_agent.utils import safe_float
 
 
-class PlaybookActionsMixin:
+class PlaybookActionsMixin(ExceptionalActionsMixin):
     """Immediate playbook actions and decision execution through the Execution Gateway."""
 
     def _resolve_immediate_playbook_action(
@@ -185,7 +187,19 @@ class PlaybookActionsMixin:
         plan_name: str,
         trigger_confidence_raw: Optional[float] = None,
     ) -> dict:
-        result = self.executor.execute(decision, plan_name=plan_name, trigger_confidence_raw=trigger_confidence_raw)
+        intent, journaled = self._record_legacy_trade_intent(
+            decision, plan_name=plan_name, position_before=None,  # type: ignore[arg-type]
+            execution_mid_price=safe_float(getattr(decision, "entry_price", None), None),
+        )
+        refusal = self._legacy_intent_refusal(intent, journaled) if decision.action in {"long", "short"} else ""
+        if refusal:
+            result = {"mode": "dry_run", "symbol": self.symbol, "plan_name": plan_name, "decision": decision.to_dict(),
+                      "actions": [], "local_blocked": True, "trade_intent": {"blocked": True, "reason": refusal},
+                      "message": f"Order not sent: trade intent {refusal}."}
+        else:
+            with self._order_intent_context(intent):
+                result = self.executor.execute(decision, plan_name=plan_name, trigger_confidence_raw=trigger_confidence_raw)
+        result["trade_intent_id"] = intent.intent_id
         _, position_after, _ = self._fetch_selected_symbol_position_context(self.symbol)
         result["position_after"] = position_after
         if int(decision.requested_leverage or 0) > 0 and snapshot_has_open_position(position_after) and hasattr(self.executor, "reconcile_requested_leverage_after_execution"):
@@ -247,6 +261,53 @@ class PlaybookActionsMixin:
         )
         return result
 
+    def _send_management_decision(
+        self,
+        decision: ManagementDecision,
+        *,
+        plan_name: str,
+        playbook_reason: str,
+        trigger_confidence_raw: Optional[float],
+        position_before: dict,
+        execution_mid_price: Optional[float],
+    ) -> dict:
+        """Hand one checked management decision to the executor (the Execution Gateway)."""
+        if (
+            playbook_reason == "passive_event_trigger"
+            and str(getattr(decision, "action", "") or "") in {"long", "short"}
+            and not snapshot_has_open_position(position_before)
+            and hasattr(self.executor, "execute_position_target")
+        ):
+            result = self._call_with_optional_position_before(
+                self.executor.execute_position_target,
+                target_side=str(decision.action or ""),
+                target_notional_usd=float(decision.new_notional_usd or 0.0),
+                requested_leverage=int(decision.leverage or 0),
+                reason="management_market_open_from_flat_passive",
+                plan_name=plan_name,
+                position_before=position_before,
+                execution_mid_price=execution_mid_price,
+            )
+            result["decision"] = decision.to_dict()
+            return result
+        if hasattr(self.executor, "execute_management"):
+            return self._call_with_optional_position_before(
+                self.executor.execute_management,
+                decision,
+                plan_name=plan_name,
+                trigger_confidence_raw=trigger_confidence_raw,
+                position_before=position_before,
+                execution_mid_price=execution_mid_price,
+            )
+        return {
+            "mode": "dry_run",
+            "symbol": self.symbol,
+            "plan_name": plan_name,
+            "decision": decision.to_dict(),
+            "actions": [],
+            "message": "Executor does not implement execute_management.",
+        }
+
     def execute_management_decision(
         self,
         decision: ManagementDecision,
@@ -254,12 +315,27 @@ class PlaybookActionsMixin:
         management_plan: Optional[PositionManagementPlan] = None,
         trigger_confidence_raw: Optional[float] = None,
         execution_context: Optional[Dict[str, Any]] = None,
+        approved_exception: Optional[Dict[str, Any]] = None,
     ) -> dict:
+        """Execute one management decision through the Execution Gateway.
+
+        Blueprint 3.4: the decision is recorded as a legacy TradeIntent first
+        (journal kind ``trade_intent``); its ``intent_id`` is on the executor
+        for the order call, and a risk-increasing order whose intent expired is
+        not sent. Blueprint 6.5 / AGT-04: an exceptional risk-increasing
+        decision waits for a person (``exceptional_actions``);
+        ``approved_exception`` marks the execution of an approved, consumed
+        intent (the approval gate is not asked again, every other guard is).
+        """
         context = dict(execution_context or {}) if isinstance(execution_context, dict) else {}
         position_before = context.get("position_before") if isinstance(context.get("position_before"), dict) else None
         execution_mid_price = safe_float(context.get("execution_mid_price"), None)
         if not isinstance(position_before, dict):
             position_before, execution_mid_price = self._fetch_execution_position_context()
+        intent, intent_journaled = self._record_legacy_trade_intent(
+            decision, plan_name=plan_name, position_before=position_before,
+            execution_mid_price=execution_mid_price, approved_exception=approved_exception,
+        )
         original_decision = decision
         management_playbook_reason = str(getattr(self, "current_playbook_reason", "") or "")
         current_pm_session = getattr(self, "position_management_session", None)
@@ -290,6 +366,11 @@ class PlaybookActionsMixin:
             decision = ManagementDecision(**{**decision.to_dict(), "action": "close", "close_fraction": 1.0, "new_notional_usd": 0.0})
             guardian_blocked = None
             print_line(f"[security_guardian] reverse vetoed for {plan_name}: closing the current position, skipping the new entry")
+            # The order is now a close: record it as its own intent.
+            intent, intent_journaled = self._record_legacy_trade_intent(
+                decision, plan_name=plan_name, position_before=position_before,
+                execution_mid_price=execution_mid_price, approved_exception=approved_exception,
+            )
         guard_result = None
         if guardian_blocked is None and management_playbook_reason == "passive_event_trigger":
             guard_result = self._passive_entry_deviation_guard(
@@ -315,42 +396,31 @@ class PlaybookActionsMixin:
                 result = None
         else:
             result = None
+        risk_increasing = action_guardian.entry_direction(str(getattr(decision, "action", "") or "")) is not None
+        if result is None and risk_increasing:
+            refusal = self._legacy_intent_refusal(intent, intent_journaled)
+            if refusal:
+                print_line(f"[trade_intent] {plan_name} not executed: {refusal}")
+                result = self._blocked_execution_result(
+                    decision, plan_name, position_before, "trade_intent",
+                    {"blocked": True, "reason": refusal, "intent_id": getattr(intent, "intent_id", None)},
+                    f"Order not sent: trade intent {refusal}.",
+                )
+        if result is None and risk_increasing and approved_exception is None:
+            result = self._exceptional_action_gate(
+                decision, intent=intent, plan_name=plan_name, position_before=position_before,
+                execution_mid_price=execution_mid_price, management_plan=management_plan,
+                trigger_confidence_raw=trigger_confidence_raw, playbook_reason=management_playbook_reason,
+            )
         if result is None:
-            if (
-                management_playbook_reason == "passive_event_trigger"
-                and str(getattr(decision, "action", "") or "") in {"long", "short"}
-                and not snapshot_has_open_position(position_before)
-                and hasattr(self.executor, "execute_position_target")
-            ):
-                result = self._call_with_optional_position_before(
-                    self.executor.execute_position_target,
-                    target_side=str(decision.action or ""),
-                    target_notional_usd=float(decision.new_notional_usd or 0.0),
-                    requested_leverage=int(decision.leverage or 0),
-                    reason="management_market_open_from_flat_passive",
-                    plan_name=plan_name,
-                    position_before=position_before,
+            with self._order_intent_context(intent):
+                result = self._send_management_decision(
+                    decision, plan_name=plan_name, playbook_reason=management_playbook_reason,
+                    trigger_confidence_raw=trigger_confidence_raw, position_before=position_before,
                     execution_mid_price=execution_mid_price,
                 )
-                result["decision"] = decision.to_dict()
-            elif hasattr(self.executor, "execute_management"):
-                result = self._call_with_optional_position_before(
-                    self.executor.execute_management,
-                    decision,
-                    plan_name=plan_name,
-                    trigger_confidence_raw=trigger_confidence_raw,
-                    position_before=position_before,
-                    execution_mid_price=execution_mid_price,
-                )
-            else:
-                result = {
-                    "mode": "dry_run",
-                    "symbol": self.symbol,
-                    "plan_name": plan_name,
-                    "decision": decision.to_dict(),
-                    "actions": [],
-                    "message": "Executor does not implement execute_management.",
-                }
+        if intent is not None:
+            result["trade_intent_id"] = intent.intent_id
         requested_decision_dict = original_decision.to_dict()
         decision_dict = decision.to_dict()
         if decision_dict != requested_decision_dict:

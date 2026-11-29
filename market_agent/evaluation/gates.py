@@ -492,6 +492,110 @@ def find_passing_report(report_dir: str | Path, prompt_release_hash: str, *, env
     return max(candidates)[1] if candidates else None
 
 
+# ------------------------------------------------------------ live engine track (EVAL-08)
+
+# The live engine's decisions are evaluated on these suites only
+# (:mod:`market_agent.evaluation.live_harness`); the other release suites
+# exercise governed-workflow components the live engine does not have.
+LIVE_RELEASE_SUITES = ("decision-e2e", "event-relevance")
+
+
+def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, environment: str = "production",
+                         key: str | bytes | None = None) -> list[str]:
+    """Every reason ``report`` cannot unlock a live prompt promotion for ``bundle_digest``; empty means it can.
+
+    Like :func:`report_refusals`, nothing the report says about itself is
+    trusted: the signature (HMAC required outside explicit development/test),
+    the executed mode and verified binding, the live bundle digest, the
+    production *live* executor factory, the models that served the run, the
+    claim checker, runs per case, approved thresholds and the holdout sizes
+    of :data:`LIVE_RELEASE_SUITES` are re-checked here. The gate must have
+    passed with no hard or quality reason; its only allowed eligibility
+    shortfalls are the governed-only suites the live harness does not run.
+    """
+
+    from market_agent.evaluation.factories import LIVE_PRODUCTION_FACTORY, executor_kind_for_factory
+    from market_agent.evaluation.report import REPORT_KEY_ENV, report_key, verify_report
+
+    reasons: list[str] = []
+    environment = (environment or "").strip().lower()
+    secret = report_key(key)
+    strict = not gate_bypass_allowed(environment)
+    if strict and secret is None:
+        reasons.append(f"{REPORT_KEY_ENV}_required")
+    if not verify_report(report, key=secret, require_hmac=strict or secret is not None):
+        reasons.append("report_signature_invalid")
+    if report.get("schema_version") != "evaluation-report-v2":
+        reasons.append("report_schema_unsupported")
+    if report.get("execution_mode") != "executed":
+        reasons.append("executed_mode_required")
+    if report.get("binding_verified") is not True:
+        reasons.append("execution_binding_unverified")
+    if report.get("binding", {}).get("prompt_release_hash") != bundle_digest:
+        reasons.append("live_bundle_digest_mismatch")
+    factory = report.get("executor_factory")
+    if factory != LIVE_PRODUCTION_FACTORY or executor_kind_for_factory(factory) != "production":
+        reasons.append("production_live_executor_factory_required")
+    if report.get("executor_kind") != "production":
+        reasons.append("production_executor_required")
+    models = report.get("evaluated_model_ids")
+    if not isinstance(models, list) or not models or not all(isinstance(item, str) and item for item in models):
+        reasons.append("evaluated_model_ids_missing")
+    if report.get("claim_checker_ref") not in ALLOWED_CLAIM_CHECKERS:
+        reasons.append("claim_checker_not_allowlisted")
+    runs = report.get("runs_per_case")
+    if not isinstance(runs, int) or runs < MINIMUM_RELEASE_RUNS:
+        reasons.append(f"runs_per_case_below_{MINIMUM_RELEASE_RUNS}")
+    gate = report.get("gate", {})
+    try:
+        digest = thresholds_digest(gate.get("thresholds", {}))
+    except ValueError:
+        digest = ""
+    if digest not in approved_threshold_digests():
+        reasons.append("thresholds_not_approved")
+    pinned = QualityThresholds()
+    suites = report.get("suites", {})
+    for suite in LIVE_RELEASE_SUITES:
+        entry = suites.get(suite)
+        if not isinstance(entry, Mapping):
+            reasons.append(f"release_suite_missing:{suite}")
+            continue
+        counted = entry.get("release_countable_holdout_cases", 0)
+        minimum = pinned.minimum_for(suite, holdout=True)
+        if not isinstance(counted, int) or counted < minimum:
+            reasons.append(f"{suite}:holdout_shortfall({counted}<{minimum})")
+        if set(entry.get("split_counts", {"unknown": 1})) != {"holdout"}:
+            reasons.append(f"{suite}:holdout_required")
+        if entry.get("release_countable_not_run_cases", 1):
+            reasons.append(f"{suite}:not_run_cases")
+    if gate.get("allowed") is not True or gate.get("hard_reasons") or gate.get("quality_reasons"):
+        reasons.append("gate_not_passed")
+    governed_only = {f"release_suite_missing:{suite}" for suite in RELEASE_SUITES if suite not in LIVE_RELEASE_SUITES}
+    eligibility = gate.get("eligibility_reasons")
+    if not isinstance(eligibility, list) or not {str(item) for item in eligibility} <= governed_only:
+        reasons.append("not_live_release_eligible")
+    return reasons
+
+
+def find_passing_live_report(report_dir: str | Path, bundle_digest: str, *, environment: str = "production",
+                             key: str | bytes | None = None) -> Path | None:
+    """Newest report in ``report_dir`` that :func:`live_report_refusals` accepts for the live bundle digest."""
+
+    root = Path(report_dir)
+    if not root.is_dir():
+        return None
+    candidates = []
+    for path in root.glob("*/report.json"):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(report, dict) and not live_report_refusals(report, bundle_digest, environment=environment,
+                                                                 key=key):
+            candidates.append((str(report.get("generated_at", "")), path))
+    return max(candidates)[1] if candidates else None
+
+
 class PromptReleaseGate:
     """``release_gate`` hook for :class:`PromptReleaseManager`.
 

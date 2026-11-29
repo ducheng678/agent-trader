@@ -39,6 +39,15 @@ its output contract (approve / revise / reject) would let a model pre-decide
 an exceptional action, and the approver needs facts, not a persuasive model
 narrative. :func:`summarize_for_approver` builds the summary from typed
 reports, risk reason codes and the detected exceptions.
+
+The live single-prompt engine's default path uses the same store, notifier,
+:func:`detect_exceptional_actions`, :meth:`ApprovalGateway.approve` and
+:meth:`ApprovalGateway.consume_approved_intent`
+(``market_agent.execution_loop.exceptional_actions``). Its requests carry
+:data:`LIVE_ENGINE_REASON` and a ``live-engine:`` workflow ID; having no
+specialist reports, they are re-checked on the hard risk constraints with the
+fresh price (:meth:`ApprovalGateway._recheck_live_engine_intent`). Governed
+requests are re-checked exactly as before.
 """
 
 from __future__ import annotations
@@ -403,6 +412,81 @@ def detect_exceptional_actions(
     elif size.source == "risk_limits_unavailable" and _trading_process():
         codes.append("envelope_limits_unavailable")
     return tuple(codes)
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers for the live single-prompt engine (AGT-04 on the default path).
+# The governed path above is unchanged; the live execution loop
+# (``market_agent.execution_loop.exceptional_actions``) builds a request and a
+# decision draft from its own decision and reuses detect_exceptional_actions,
+# the store, the notifier, approve() and consume_approved_intent().
+# ---------------------------------------------------------------------------
+
+# Workflow-ID prefix of approval requests written for live-engine decisions
+# (``market_agent.convergence.intent.legacy_trade_intent``).
+LIVE_ENGINE_WORKFLOW_PREFIX = "live-engine:"
+LOW_TRUST_TRIGGER_CODE = "single_low_trust_source_trigger"
+# Reason every live-engine approval request carries (never produced by the governed path).
+LIVE_ENGINE_REASON = "live_engine_intent"
+
+
+def is_live_engine_request(request: WorkflowRequest) -> bool:
+    return str(request.workflow_id).startswith(LIVE_ENGINE_WORKFLOW_PREFIX)
+
+
+def single_low_trust_source_trigger(trigger: Mapping[str, Any] | None,
+                                    corroborating: Iterable[Mapping[str, Any]] = ()) -> bool:
+    """True when ``trigger`` comes from a low-trust source with no independent corroboration.
+
+    Uses the source trust policy (``security.source_trust``) the Ingest
+    Sentinel enforces. Where that policy enforces corroboration such a trigger
+    is already context-only; where it does not (``corroboration.enforce:
+    false``) the trade would rest on one low-trust source, which blueprint 6.5
+    makes an exceptional write. An unreadable policy counts as low trust (fail
+    closed); no trigger is not a trigger trade.
+    """
+
+    if not isinstance(trigger, Mapping):
+        return False
+    try:
+        from market_agent.security.source_trust import load_policy
+
+        result = load_policy().evaluate_trigger(
+            trigger, [item for item in corroborating if isinstance(item, Mapping) and item is not trigger])
+    except Exception:
+        _logger.error("source trust policy unavailable for the low-trust trigger check", exc_info=True)
+        return True
+    return result.tier == "low" and not result.corroborated
+
+
+def symbol_traded_before(journal: Any, symbol: str) -> bool | None:
+    """Whether the order journal shows a completed order on ``symbol``; ``None`` without a journal.
+
+    An order counts when its ``completed`` entry carries an exchange response
+    or an accepted outcome (dry-run orders included, so a rehearsal counts).
+    """
+
+    if journal is None:
+        return None
+    keys = _symbol_keys(symbol)
+    if not keys:
+        return False
+    try:
+        for entry in journal.iter_entries():
+            if entry.get("kind") not in ("order", "close"):
+                continue
+            raw_payload = entry.get("payload")
+            payload: Mapping[str, Any] = raw_payload if isinstance(raw_payload, Mapping) else {}
+            if payload.get("phase") != "completed" or not (_symbol_keys(payload.get("symbol", "")) & keys):
+                continue
+            raw_outcome = payload.get("outcome")
+            outcome: Mapping[str, Any] = raw_outcome if isinstance(raw_outcome, Mapping) else {}
+            if entry.get("exchange_response") or outcome.get("accepted") is True:
+                return True
+    except Exception:
+        _logger.error("order journal could not be read for the new-symbol check", exc_info=True)
+        return None
+    return False
 
 
 def summarize_for_approver(
@@ -1177,6 +1261,46 @@ class ApprovalGateway:
             return "market_crossed_stop"
         return None
 
+    def market_recheck(self, record: ApprovalRecord, quote: MarketQuote | None) -> str | None:
+        """The approval's price re-check (freshness, tolerance, stop) of ``record`` against ``quote``.
+
+        The live execution loop runs it again with its own fresh mid price
+        just before it consumes an approved intent.
+        """
+
+        return self._recheck_market(record, record.intent, quote)
+
+    def _recheck_live_engine_intent(self, record: ApprovalRecord, request: WorkflowRequest,
+                                    decision: DecisionDraft, quote: MarketQuote) -> tuple[str, ...]:
+        """Re-check a live-engine intent with the fresh price (no specialist reports exist for it).
+
+        Hard constraints of the risk gate on the fresh quote: price-context
+        freshness, snapshot status, missing levels, stop side and distance,
+        entry within the mark band. The trigger screen must not block or
+        quarantine; a context-only (low-trust) trigger passes only when that is
+        the exception the person is approving. Confidence and technical
+        confirmation are not re-scored (the live engine has no technical
+        report); the live loop re-runs its Action Guardian and pre-trade guard
+        when it executes the consumed intent.
+        """
+
+        from market_agent.workflow_graph import _trigger_refusal
+        from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
+
+        current = fresh_request(request, quote)
+        freshness = measure_market_data_freshness(current.trade_symbol_context, request_epoch=self.clock(),
+                                                  max_age_seconds=self.policy.price_max_age_seconds)
+        policy = RiskPolicy(min_confidence=0.0, require_technical_confirmation=False, market_data=freshness,
+                            market_snapshot_status=quote.snapshot_status, mark_price=quote.price,
+                            require_mark_price=True)
+        risk = evaluate_risk(decision, technical=None, policy=policy)
+        if not risk.accepted:
+            return ("risk_gate_rejected", *risk.reason_codes)[:10]
+        trigger = _trigger_refusal(request)
+        if trigger is not None and not (trigger == "trigger_context_only" and LOW_TRUST_TRIGGER_CODE in record.reasons):
+            return ("security_trigger_not_eligible", trigger[:120])
+        return ()
+
     def _recheck_intent(self, record: ApprovalRecord, decision: DecisionDraft, quote: MarketQuote,
                         strict: bool) -> tuple[str, ...]:
         """Re-run the deterministic checks on the stored intent with the fresh price.
@@ -1200,6 +1324,8 @@ class ApprovalGateway:
             return ("recheck_context_invalid",)
         if request.workflow_id != record.workflow_id or request.trace_id != record.trace_id:
             return ("recheck_context_mismatch",)
+        if is_live_engine_request(request) and LIVE_ENGINE_REASON in record.reasons:
+            return self._recheck_live_engine_intent(record, request, decision, quote)
         current = fresh_request(request, quote)
         freshness = measure_market_data_freshness(current.trade_symbol_context, request_epoch=self.clock(),
                                                   max_age_seconds=self.policy.price_max_age_seconds)

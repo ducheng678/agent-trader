@@ -91,6 +91,9 @@ _HASHED_FIELDS = ("seq", "prev_hash", "ts", "trace_id", "kind", "payload", "clie
 
 KINDS = frozenset({
     "intent",
+    # Blueprint 3.4: the TradeIntent of a live-engine (legacy) decision that
+    # leads to an order (intent_id, expires_at, data_snapshot_ids).
+    "trade_intent",
     "risk_decision",
     "drill_blocked",
     "untraced_order_refused",

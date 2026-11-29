@@ -1,5 +1,6 @@
 """Per-tick steps of the risk session and the position-management session."""
 
+import threading
 from typing import Any, Dict, List, Optional
 
 from market_agent.agent_risk_session import bound_origin_trace
@@ -36,6 +37,10 @@ class SessionStepsMixin:
         note_step = getattr(self, "_note_risk_step", None)
         if callable(note_step):
             note_step(now)
+        # AGT-04: approved exceptional actions run on the main loop only, never on the risk thread.
+        if getattr(self, "_live_approval_requests", None) and (
+                threading.current_thread() is not getattr(self, "_risk_loop_thread", None)):
+            self._step_live_approvals(now)  # type: ignore[attr-defined]
         session = getattr(self, "risk_session", None)
         self._risk_tick_fill_events = None
         with bound_origin_trace(session):

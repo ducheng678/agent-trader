@@ -7,6 +7,8 @@ entry_guards      passive-entry deviation / basis-chase guards and the
 passive_prefetch  passive event judge and chart-context prefetch, tape events
 decision_pipeline decision source, shadow capture and governed inputs
 playbook_actions  immediate playbook actions and decision execution
+                  (exceptional_actions: legacy TradeIntent records and
+                  the approval gate, blueprint 3.4, 6.5, AGT-04)
 session_steps     risk-session and position-management steps per loop tick
 risk_loop         the risk thread and the risk-state lock (SAFE-04)
 ================  ============================================================
@@ -18,6 +20,7 @@ from market_agent.execution_loop.position_context import PositionContextMixin
 from market_agent.execution_loop.entry_guards import EntryGuardsMixin
 from market_agent.execution_loop.passive_prefetch import PassivePrefetchMixin
 from market_agent.execution_loop.decision_pipeline import DecisionPipelineMixin
+from market_agent.execution_loop.exceptional_actions import ExceptionalActionsMixin
 from market_agent.execution_loop.playbook_actions import PlaybookActionsMixin
 from market_agent.execution_loop.session_steps import SessionStepsMixin
 from market_agent.execution_loop.risk_loop import RiskLoopMixin
@@ -38,6 +41,7 @@ class ExecutionLoopPartsMixin(
 __all__ = [
     "DecisionPipelineMixin",
     "EntryGuardsMixin",
+    "ExceptionalActionsMixin",
     "ExecutionLoopPartsMixin",
     "PassivePrefetchMixin",
     "PlaybookActionsMixin",
