@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from market_agent.execution import lease as trader_lease
 from market_agent.execution import order_journal
 from market_agent.execution.gateway.base import ExecutorBase
 from market_agent.execution.gateway.journal import (
@@ -69,6 +70,31 @@ class PreTradeGuardMixin(ExecutorBase):
         result["message"] = "Order refused: a risk-increasing order needs the trace id of the event that caused it."
         return True
 
+    def _refuse_without_lease(self, result: Dict[str, Any], *, side: str, order_notional_usd: float) -> bool:
+        """SAFE-07: no risk increase unless this process holds the trader lease.
+
+        After a takeover the first risk increase reconciles first: the previous
+        leader's in-flight orders are resolved before this trader adds exposure.
+        """
+        refusal = trader_lease.fencing_decision(True)
+        if refusal is None:
+            held = trader_lease.active_lease()
+            if held is not None and held.needs_reconcile():
+                if getattr(self, "enabled", False):
+                    self.reconcile_on_startup(force=True, before_epoch=held.acquired_at)
+                held.mark_reconciled()
+            return False
+        trader_metrics.record_risk_rejection(refusal.code)
+        self._journal_write(
+            "fencing_refused",
+            {"symbol": self.symbol, "side": side, "order_notional_usd": order_notional_usd,
+             "code": refusal.code, "message": str(refusal), "reason": result.get("reason")},
+        )
+        result["accepted"] = False
+        result["fencing_refused"] = refusal.code
+        result["message"] = f"Order refused: {refusal}."
+        return True
+
     def _block_drill_order(self, result: Dict[str, Any], *, side: str, order_notional_usd: float) -> bool:
         """SEC-18: refuse an exposure-increasing order bound to a registered drill trace."""
         trace_id = structured_logging.get_trace_id()
@@ -113,6 +139,8 @@ class PreTradeGuardMixin(ExecutorBase):
         if self._block_drill_order(result, side=side, order_notional_usd=order_notional_usd):
             return False
         if self._refuse_untraced_order(result, side=side, order_notional_usd=order_notional_usd):
+            return False
+        if self._refuse_without_lease(result, side=side, order_notional_usd=order_notional_usd):
             return False
         if getattr(self, "enabled", False):
             # No risk increase before the previous run's in-flight orders are

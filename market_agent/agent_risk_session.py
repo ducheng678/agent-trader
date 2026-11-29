@@ -47,6 +47,7 @@ from market_agent.risk_engine.origin_trace import (  # re-exported: callers impo
     stamp_origin_trace,
 )
 from market_agent.risk_session import RiskSessionPartsMixin
+from market_agent.risk_session.locking import holds_risk_state_lock
 
 
 
@@ -899,6 +900,7 @@ class RiskSessionMixin(RiskSessionPartsMixin, RiskEngineMixin):
                 "position_after": position_after,
             },
         )
+    @holds_risk_state_lock
     def step_pending_entry_order_session(self, now: float) -> Optional[str]:
         with bound_origin_trace(getattr(self, "pending_entry_order_session", None)):
             return self._step_pending_entry_order_session(now)

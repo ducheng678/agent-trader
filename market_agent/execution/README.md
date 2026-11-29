@@ -10,8 +10,10 @@ the strict ruff/mypy scope (`pyproject.toml`).
 | `order_journal.py` | Hash-chained order journal (SEC-06) |
 | `reconcile.py` | Startup reconciliation of the journal against the exchange (REL-09) |
 | `emergency.py` | Flatten / cancel-all |
-| `key_custody.py` | Signing-key loading |
+| `key_custody.py` | Signing-key loading; strict-live signer checks (`HL_SIGNER=remote`) |
+| `signer/` | Signer daemon that alone holds the key (SAFE-03): socket protocol, signing policy, `RemoteSigner` client |
 | `process_guard.py` | Single-instance lock, graceful shutdown |
+| `lease.py` | Cross-host leader lease with fencing token and standby (SAFE-07) |
 
 ## Gateway boundaries
 
@@ -34,6 +36,17 @@ owns one boundary and nothing else:
 so existing imports keep working. Assigning
 `market_agent.exchange._PROCESS_STARTED_EPOCH` still sets the epoch startup
 reconciliation uses.
+
+## Signer and lease
+
+With `HL_SIGNER=remote` the trading process never loads the key: the gateway's
+exchange client (`signer/client.py`) asks the signer daemon
+(`python -m market_agent.execution.signer`, unit
+`deploy/systemd/agent-trader-signer.service`) to sign each action at the SDK's
+`Exchange._post_action` boundary. The same hook runs the lease fencing check
+(`lease.check_action`) before every signed action, in both signer modes.
+Live trading in a production-like environment requires the remote signer and a
+trader that cannot read the key file.
 
 ## Related splits
 

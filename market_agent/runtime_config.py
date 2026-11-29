@@ -555,6 +555,11 @@ def _check_signing_key(
         problems.append("HL_SECRET_KEY / HL_SECRET_KEY_FILE: set only one; remove HL_SECRET_KEY from the environment")
     if not live:
         return
+    if str((env or {}).get("HL_SIGNER", "") or "").strip().lower() == "remote":
+        # SAFE-03: the signer daemon holds the key; this process must not.
+        if cfg.env_key_present:
+            problems.append("HL_SECRET_KEY: must not be set when HL_SIGNER=remote (the signer daemon holds the key)")
+        return
     if not cfg.key_file and not cfg.env_key_present:
         problems.append("HL_SECRET_KEY_FILE: a signing key file is required when ENABLE_LIVE_TRADING=true")
     elif not cfg.key_file and cfg.require_key_file:

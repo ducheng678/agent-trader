@@ -8,6 +8,7 @@ passive_prefetch  passive event judge and chart-context prefetch, tape events
 decision_pipeline decision source, shadow capture and governed inputs
 playbook_actions  immediate playbook actions and decision execution
 session_steps     risk-session and position-management steps per loop tick
+risk_loop         the risk thread and the risk-state lock (SAFE-04)
 ================  ============================================================
 
 ``ExecutionLoopMixin`` (``query_new_playbook``, ``run_forever``, ``run_once``
@@ -19,6 +20,7 @@ from market_agent.execution_loop.passive_prefetch import PassivePrefetchMixin
 from market_agent.execution_loop.decision_pipeline import DecisionPipelineMixin
 from market_agent.execution_loop.playbook_actions import PlaybookActionsMixin
 from market_agent.execution_loop.session_steps import SessionStepsMixin
+from market_agent.execution_loop.risk_loop import RiskLoopMixin
 
 
 class ExecutionLoopPartsMixin(
@@ -28,6 +30,7 @@ class ExecutionLoopPartsMixin(
     DecisionPipelineMixin,
     PlaybookActionsMixin,
     SessionStepsMixin,
+    RiskLoopMixin,
 ):
     """All market_agent.execution_loop layers, for the orchestration mixin to inherit."""
 
@@ -39,5 +42,6 @@ __all__ = [
     "PassivePrefetchMixin",
     "PlaybookActionsMixin",
     "PositionContextMixin",
+    "RiskLoopMixin",
     "SessionStepsMixin",
 ]

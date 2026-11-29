@@ -1,0 +1,108 @@
+# agent-trader signer daemon (python -m market_agent.execution.signer), blueprint SAFE-03.
+#
+# The ONLY process that holds the Hyperliquid API-wallet signing key. The
+# trader runs with HL_SIGNER=remote and asks this daemon, over a Unix socket,
+# to sign each action; the daemon signs only order / cancel / modify /
+# leverage / isolated-margin / scheduleCancel actions, refuses risk increases
+# while the halt file is set or when they break the hard caps, and journals
+# every request (order journal kind "signature").
+#
+# One-time setup (see deploy/README.md):
+#   useradd --system --no-create-home --shell /usr/sbin/nologin agent-trader-signer
+#   groupadd --system agent-trader-sign
+#   usermod -aG agent-trader-sign agent-trader          # the trader may connect
+#   install -d -o agent-trader-signer -g agent-trader-sign -m 0750 /run/agent-trader-signer  (RuntimeDirectory= does this)
+#   install -o root -g root -m 0400 hl_api_wallet.key /etc/agent-trader/credentials/hl_api_wallet.key
+# The trader unit must then NOT load the key: remove its LoadCredential= and
+# HL_SECRET_KEY_FILE=, set HL_SIGNER=remote and
+# HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock, and add
+# SupplementaryGroups=agent-trader-sign. In strict live mode the trader
+# refuses to start while it can still read the key file, or when this
+# daemon runs as the trader's own user.
+#
+# The daemon reads the trader's halt file: TRADING_HALT_PATH must name the
+# same file, and its directory must be traversable by this user
+# (chgrp agent-trader-sign /opt/agent-trader/runtime; chmod 0710 on it).
+# A halt file it cannot read, or a directory it cannot enter, counts as
+# halted: every risk increase is refused, exits still sign. It writes its own
+# journal (ORDER_JOURNAL_PATH below), never the trader's.
+
+[Unit]
+Description=agent-trader signer (holds the Hyperliquid signing key)
+Documentation=file:///opt/agent-trader/deploy/README.md
+Before=agent-trader-trader.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agent-trader-signer
+Group=agent-trader-sign
+WorkingDirectory=/opt/agent-trader
+
+# Non-secret configuration (network, policy preset, halt path, account address).
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MARKET_AGENT_ENVIRONMENT=production
+Environment=LOG_FORMAT=json
+# The key: copied by systemd into this service's private credentials
+# directory; %d expands to it. Never set HL_SECRET_KEY.
+UnsetEnvironment=HL_SECRET_KEY HL_SIGNER
+Environment=HL_REQUIRE_KEY_FILE=true
+LoadCredential=hl_api_wallet_key:/etc/agent-trader/credentials/hl_api_wallet.key
+Environment=HL_SECRET_KEY_FILE=%d/hl_api_wallet_key
+# The socket: group agent-trader-sign (the trader is a member), mode 0660,
+# and every connection's uid is checked with SO_PEERCRED.
+RuntimeDirectory=agent-trader-signer
+RuntimeDirectoryMode=0750
+Environment=HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock
+Environment=HL_SIGNER_SOCKET_MODE=0660
+Environment=HL_SIGNER_SOCKET_GROUP=agent-trader-sign
+# Set to the trader user's uid (id -u agent-trader) in a drop-in:
+#   systemctl edit agent-trader-signer -> [Service] Environment=HL_SIGNER_ALLOWED_UIDS=<uid>
+Environment=HL_SIGNER_ALLOWED_UIDS=
+# The signer's own journal (and HMAC key) next to the trader's.
+StateDirectory=agent-trader-signer
+StateDirectoryMode=0700
+Environment=ORDER_JOURNAL_PATH=/var/lib/agent-trader-signer/signer-journal.jsonl
+LoadCredential=signer_journal_key:/etc/agent-trader/credentials/signer_journal.key
+Environment=ORDER_JOURNAL_KEY_FILE=%d/signer_journal_key
+
+ExecStartPre=/opt/agent-trader/.venv/bin/python -m market_agent.execution.signer --check
+ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.execution.signer
+
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=30s
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# Hardening: no network except the public info endpoint for asset names
+# (needed only when the policy has a symbol allowlist).
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=agent-trader-trader.service

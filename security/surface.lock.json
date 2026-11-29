@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 509,
+  "env": 525,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -860,6 +860,33 @@
   "env:HL_SECRET_KEY_FILE": [
    "market_agent/execution/key_custody.py"
   ],
+  "env:HL_SIGNER": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:HL_SIGNER_ALLOWED_UIDS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_MAX_NONCE_SKEW_MS": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_PERP_DEXS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_RATE_MULTIPLIER": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_SOCKET": [
+   "market_agent/execution/signer/protocol.py"
+  ],
+  "env:HL_SIGNER_SOCKET_GROUP": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_SOCKET_MODE": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_TIMEOUT_SECONDS": [
+   "market_agent/execution/signer/client.py"
+  ],
   "env:HL_USER_FILLS_ADDRESS": [
    "unified_market_agent.py"
   ],
@@ -1514,6 +1541,12 @@
   "env:RISK_GUARD_STATE_PATH": [
    "market_agent/execution/risk_guard.py"
   ],
+  "env:RISK_LOOP_THREAD_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_LOOP_TICK_SECONDS": [
+   "unified_market_agent.py"
+  ],
   "env:RISK_POLL_SECONDS": [
    "unified_market_agent.py"
   ],
@@ -1775,8 +1808,23 @@
   "env:START_FROM": [
    "unified_market_agent.py"
   ],
+  "env:TRADER_LEASE_BACKEND": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LEASE_REDIS_URL": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LEASE_TTL_MS": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LEASE_WAIT_POLL_SECONDS": [
+   "market_agent/execution/lease.py"
+  ],
   "env:TRADER_LOCK_DIR": [
    "market_agent/execution/process_guard.py"
+  ],
+  "env:TRADER_REQUIRE_LEASE": [
+   "market_agent/execution/lease.py"
   ],
   "env:TRADE_SYMBOL": [
    "market_agent/agent_candidates.py"

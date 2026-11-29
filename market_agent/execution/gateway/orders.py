@@ -54,16 +54,22 @@ class HyperliquidExecutor(
     def _ensure_exchange(self) -> None:
         if self._exchange is not None:
             return
-        secret_key = load_signing_key()
+        # SAFE-03: HL_SIGNER=remote never reads a key in this process; the
+        # signer daemon signs. local (development default) loads it here.
+        from market_agent.execution import lease
+        from market_agent.execution.signer.client import RemoteSigner, gateway_exchange_class, signer_mode
+
+        remote = signer_mode() == "remote"
+        secret_key = None if remote else load_signing_key()
         try:
             import eth_account
-            from hyperliquid.exchange import Exchange
+            gateway_exchange = gateway_exchange_class()
         except ImportError as exc:
             raise RuntimeError(
                 "Missing live-trading dependencies. Install: pip install hyperliquid-python-sdk eth-account"
             ) from exc
         require_explicit_network()
-        self._wallet = eth_account.Account.from_key(secret_key)
+        self._wallet = RemoteSigner.from_env() if remote else eth_account.Account.from_key(secret_key)
         verify_signer_is_not_account(self._wallet.address, self.reader.account_address)
         exchange_kwargs = {"account_address": self.reader.account_address}
         if hasattr(self.reader, "get_meta"):
@@ -75,7 +81,8 @@ class HyperliquidExecutor(
         # The SDK default is no timeout at all, which can hang the trading
         # loop indefinitely on a stalled connection.
         exchange_kwargs["timeout"] = max(1.0, float(os.getenv("HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS", "10") or 10.0))
-        self._exchange = Exchange(self._wallet, self.reader.base, **exchange_kwargs)
+        # SAFE-07: every signed action passes the lease fencing check first.
+        self._exchange = gateway_exchange(self._wallet, self.reader.base, action_check=lease.check_action, **exchange_kwargs)
 
     def _market_open_with_qty_backoff(self, *, is_buy: bool, qty: float) -> Dict[str, Any]:
         requested_qty = self._round_size_to_precision(qty)
