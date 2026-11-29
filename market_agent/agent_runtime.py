@@ -63,6 +63,7 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
+from market_agent.ops.replay import capture as replay_capture
 
 from market_agent.agent_context import AgentContextMixin
 from market_agent.memory_state import MemoryStateMixin
@@ -199,6 +200,8 @@ class DiscretionaryLLMEngine(
         has_live_position: bool = False,
         prefetched_passive_event_judge: Optional[Dict[str, Any]] = None,
         ) -> Tuple[GenericPlaybook, str]:
+        # OBS-06: the decision's prompt inputs, for offline replay (no-op unless capture is on).
+        replay_capture.record_legacy_request(self, dict(locals()))
         search_mode = self._resolve_search_mode(trigger_reason)
         reasoning_effort = self._resolve_reasoning_effort(trigger_reason)
         phase = "fast"

@@ -23,10 +23,15 @@ def _record_decision(tmp_path: Path):
     case = faults.FAULT_FIXTURE[0]
     request = faults.workflow_request(case, salt="obs06")
     start = faults._epoch(case["task_input"]["as_of"]) + 60.0
+    from market_agent.ops.replay.rerun import prompt_manager_for_release
+
     capture_path = tmp_path / "replay" / "captures.jsonl"
     assert replay_capture.record_request(request, as_of_epoch=start, path=capture_path)
     client = replay_capture.RecordingModelClient(faults.default_model_client(), capture_path)
-    run = faults.run_workflow(request, model_client=client, plan=None, start_epoch=start)
+    manager, digest = prompt_manager_for_release("default-v1")
+    run = faults.run_workflow(request, model_client=client, plan=None, start_epoch=start,
+                              prompt_release_manager=manager)
+    assert replay_capture.record_prompt_release(request, digest, path=capture_path)
     governed = decisions.governed_decision_from_result(run.result, symbol=request.active_symbol)
     assert governed["action"] == "long"
     return request, governed, capture_path, start
@@ -202,14 +207,16 @@ def test_rerun_says_what_is_missing(tmp_path, capsys):
     # The request but no responses and no script.
     only_request = tmp_path / "request-only.jsonl"
     only_request.write_text("".join(line + "\n" for line in paths["capture"].read_text().splitlines()
-                                    if '"kind": "request"' in line), encoding="utf-8")
+                                    if '"kind": "request"' in line or '"kind": "prompt_release"' in line),
+                            encoding="utf-8")
     assert main(_args(request.trace_id, {**paths, "capture": only_request}, "--rerun", "--format", "json")) == 2
     rerun = json.loads(capsys.readouterr().out)["rerun"]
     assert rerun["ran"] is False and "recorded model responses" in rerun["missing"][0]
     # Too few recorded responses: the rerun runs, names each missing response, and still diffs.
     partial = tmp_path / "partial.jsonl"
     lines = paths["capture"].read_text().splitlines()
-    partial.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+    pins = [line for line in lines if '"kind": "prompt_release"' in line]
+    partial.write_text("\n".join(lines[:2] + pins) + "\n", encoding="utf-8")
     code = main(_args(request.trace_id, {**paths, "capture": partial}, "--rerun", "--format", "json"))
     rerun = json.loads(capsys.readouterr().out)["rerun"]
     assert rerun["ran"] is True and any(item.startswith("recorded response for") for item in rerun["missing"])

@@ -25,15 +25,33 @@ with an embedding and ``symbol:`` applicability tag. Every record passes the
 Memory Warden first; a failing record is quarantined and nothing derived from
 it is written. Promotion stays with ``PromotionScheduler``, which now requires
 this kind of market-verified outcome.
+
+Market-verified records carry **only deterministic, structured fields**:
+symbol, side, entry/stop/exit, R, PnL, holding time, excursions, a slug exit
+reason and regime tags from the fixed :data:`REGIME_VOCABULARY`. Model-authored
+text never reaches them: the risk session's ``plan_name`` (and the shadow
+row's trigger reason) is kept as ``setup`` only when it is the id of a known
+playbook (``knowledge/playbooks``, :func:`known_playbook_ids`), and is dropped
+otherwise. The Warden screens the outcome and the lesson with independent
+non-model corroboration required (the entry and exit market observations).
+
+``python -m market_agent.outcomes promote --since ...`` (scheduled by
+``deploy/systemd/agent-trader-outcomes.timer``) reads the realised log
+(``OUTCOME_RECORDER_PATH``) and the shadow comparison store and writes every
+outcome closed since then through :class:`MarketOutcomeMemoryWriter` into the
+governed memory store (``OUTCOME_MEMORY_DB_PATH``).
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import math
 import os
+import re
+import sys
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -42,6 +60,53 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 
 OutcomeSource = Literal["realised", "shadow"]
 SHADOW_HORIZONS = (("1h", 3600.0), ("4h", 4 * 3600.0), ("24h", 24 * 3600.0))
+# Fixed vocabulary of regime tags a market-verified lesson may carry; each is
+# derived from the outcome arithmetic (:func:`regime_tags`), never from text.
+REGIME_VOCABULARY = frozenset({
+    "result_win", "result_loss", "result_flat",
+    "exit_stop", "exit_take_profit", "exit_horizon", "exit_trailing", "exit_other",
+    "holding_under_1h", "holding_1h_4h", "holding_4h_24h", "holding_over_24h",
+    "adverse_excursion_deep", "favourable_excursion_1r", "gave_back_gains", "no_stop_defined",
+})
+_SLUG = re.compile(r"[^a-z0-9_.:-]+")
+
+
+def _slug(value: Any, default: str, limit: int = 80) -> str:
+    text = _SLUG.sub("_", str(value or "").strip().casefold()).strip("_")[:limit]
+    return text or default
+
+
+@functools.lru_cache(maxsize=4)
+def _playbook_ids(folder: str) -> frozenset[str]:
+    from market_agent.knowledge.corpus import KnowledgeCorpusError, parse_front_matter
+
+    ids: set[str] = set()
+    for path in sorted(Path(folder).glob("*.md")):
+        try:
+            fields, _ = parse_front_matter(path.read_text(encoding="utf-8"), document=path.name)
+        except (OSError, KnowledgeCorpusError):
+            continue
+        if str(fields.get("kind", "")).strip() == "playbook" and str(fields.get("id", "")).strip():
+            ids.add(str(fields["id"]).strip())
+    return frozenset(ids)
+
+
+def known_playbook_ids(root: Path | str | None = None) -> frozenset[str]:
+    """Ids of the playbooks under ``knowledge/playbooks`` (the only setups a lesson may name)."""
+    if root is None:
+        from market_agent.knowledge.corpus import default_corpus_dir
+
+        root = default_corpus_dir()
+    return _playbook_ids(str(Path(root) / "playbooks"))
+
+
+def structured_setup(value: Any, *, playbooks: Optional[frozenset[str]] = None) -> str:
+    """``value`` when it is a known playbook id, else ``""`` (free text is never kept)."""
+    candidate = str(value or "").strip()
+    if not candidate:
+        return ""
+    allowed = known_playbook_ids() if playbooks is None else playbooks
+    return candidate if candidate in allowed else ""
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -155,8 +220,8 @@ def compute_trade_outcome(
         stop_price=stop, size=quantity, opened_at=opened, closed_at=closed,
         holding_seconds=round(closed - opened, 3), r_multiple=r_multiple, pnl_usd=pnl,
         max_adverse_excursion_r=mae, max_favourable_excursion_r=mfe, excursion_basis=basis,
-        exit_reason=str(exit_reason or "closed").strip()[:80] or "closed", fees_usd=round(fees, 6),
-        setup=" ".join(str(setup or "").split())[:400], venue=venue,
+        exit_reason=_slug(exit_reason, "closed"), fees_usd=round(fees, 6),
+        setup=structured_setup(setup), venue=_slug(venue, "unknown", 64),
     )
 
 
@@ -351,8 +416,41 @@ def shadow_outcomes(rows: Iterable[Mapping[str, Any]], *, horizon: str = "24h") 
 # --------------------------------------------------------------------------- governed memory
 
 
+def regime_tags(outcome: TradeOutcome) -> tuple[str, ...]:
+    """Regime tags from :data:`REGIME_VOCABULARY`, derived only from the outcome's numbers and exit slug."""
+    tags: list[str] = []
+    r = outcome.r_multiple
+    measure = r if r is not None else outcome.pnl_usd
+    tags.append("result_flat" if not measure else "result_win" if measure > 0 else "result_loss")
+    reason = _slug(outcome.exit_reason, "closed")
+    if "trail" in reason:
+        tags.append("exit_trailing")
+    elif "stop" in reason or reason.startswith("sl"):
+        tags.append("exit_stop")
+    elif "take_profit" in reason or reason.startswith("tp") or "target" in reason:
+        tags.append("exit_take_profit")
+    elif reason.startswith("horizon_"):
+        tags.append("exit_horizon")
+    else:
+        tags.append("exit_other")
+    hours = outcome.holding_seconds / 3600.0
+    tags.append("holding_under_1h" if hours < 1 else "holding_1h_4h" if hours < 4
+                else "holding_4h_24h" if hours < 24 else "holding_over_24h")
+    mae, mfe = outcome.max_adverse_excursion_r, outcome.max_favourable_excursion_r
+    if mae is not None and mae <= -0.8:
+        tags.append("adverse_excursion_deep")
+    if mfe is not None and mfe >= 1.0:
+        tags.append("favourable_excursion_1r")
+        if r is not None and r < 0.5:
+            tags.append("gave_back_gains")
+    if outcome.stop_price is None or r is None:
+        tags.append("no_stop_defined")
+    assert set(tags) <= REGIME_VOCABULARY
+    return tuple(tags)
+
+
 def lesson_text(outcome: TradeOutcome) -> str:
-    """Deterministic lesson rule for a closed trade (whitespace-normalized)."""
+    """Deterministic lesson rule for a closed trade, built only from structured fields."""
     result = "won" if outcome.won else "lost"
     r = f"{outcome.r_multiple:+.2f}R" if outcome.r_multiple is not None else "R unknown"
     hours = outcome.holding_seconds / 3600.0
@@ -361,10 +459,13 @@ def lesson_text(outcome: TradeOutcome) -> str:
         excursion = (f" Max adverse excursion {outcome.max_adverse_excursion_r:+.2f}R, max favourable "
                      f"{outcome.max_favourable_excursion_r:+.2f}R.")
     kind = "Shadow intent" if outcome.source == "shadow" else "Closed trade"
-    setup = f" Setup: {outcome.setup}." if outcome.setup else ""
-    text = (f"{kind} lesson: {outcome.symbol} {outcome.side} {result} {r} exit {outcome.exit_reason} "
+    playbook = structured_setup(outcome.setup)
+    setup = f" Playbook: {playbook}." if playbook else ""
+    symbol = _slug(outcome.symbol, "unknown", 32).upper()
+    side = outcome.side if outcome.side in {"long", "short"} else "unknown"
+    text = (f"{kind} lesson: {symbol} {side} {result} {r} exit {_slug(outcome.exit_reason, 'closed')} "
             f"after {hours:.1f}h, entry {outcome.entry_price:g} stop {outcome.stop_price or 0:g} "
-            f"exit {outcome.exit_price:g}.{excursion}{setup}")
+            f"exit {outcome.exit_price:g}.{excursion}{setup} Regime: {', '.join(regime_tags(outcome))}.")
     return " ".join(text.split())
 
 
@@ -477,10 +578,12 @@ class MarketOutcomeMemoryWriter:
             record_id=ids["outcome"], tenant_id=self.tenant_id, observed_at=closed,
             decision_id=decision.record_id,
             result=(f"market-verified {outcome.source} outcome: r={outcome.r_multiple} pnl={outcome.pnl_usd} "
-                    f"exit={outcome.exit_reason}"),
+                    f"exit={_slug(outcome.exit_reason, 'closed')}"),
             verified=True, evidence_ids=(entry.record_id, exit_.record_id),
         )
-        verdict = self.warden.screen_and_quarantine(record, now=closed, require_corroboration=False)
+        # Corroboration required: the entry and exit market observations are two
+        # independent external groups; nothing model-authored is in the record.
+        verdict = self.warden.screen_and_quarantine(record, now=closed, require_corroboration=True)
         if not verdict.proceeds:
             return MemoryWriteReport(outcome.outcome_id, "quarantined", tuple(written), reason=verdict.reason)
         self.repository.append_outcome(record, **self._context(record.record_id, outcome.trace_id))
@@ -494,7 +597,7 @@ class MarketOutcomeMemoryWriter:
             evidence_ids=(entry.record_id, exit_.record_id), outcome_id=record.record_id,
             model_version=self.model_version, vector_version=self.vector_version, embedding=vector,
         )
-        verdict = self.warden.screen_and_quarantine(candidate, now=closed, require_corroboration=False)
+        verdict = self.warden.screen_and_quarantine(candidate, now=closed, require_corroboration=True)
         if not verdict.proceeds:
             return MemoryWriteReport(outcome.outcome_id, "quarantined", tuple(written), candidate.record_id,
                                      reason=verdict.reason)
@@ -536,19 +639,131 @@ def _screen_event(warden: Any, record: Any, *, now: datetime) -> str:
     return reason
 
 
+# --------------------------------------------------------------------------- promotion job
+
+
+def parse_since(value: str, *, now: float) -> float:
+    """``--since`` as epoch seconds: an ISO timestamp, epoch seconds, or a duration (``90m``, ``48h``, ``7d``)."""
+    text = str(value or "").strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhdw])", text.casefold())
+    if match:
+        unit = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}[match.group(2)]
+        return now - float(match.group(1)) * unit
+    number = _finite(text) if re.fullmatch(r"\d+(?:\.\d+)?", text) else None
+    if number is not None:
+        return number
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError(f"--since {value!r} is not an ISO time, epoch seconds or a duration") from error
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def collect_outcomes(*, since: float, realised_path: Optional[Path | str] = None,
+                     shadow_store: Optional[Path | str] = None, horizon: str = "24h") -> list[TradeOutcome]:
+    """Recorded realised outcomes and shadow outcomes closed at or after ``since`` (deduplicated)."""
+    outcomes: dict[str, TradeOutcome] = {}
+    if realised_path and Path(realised_path).is_file():
+        for outcome in OutcomeRecorder(realised_path).read():
+            outcomes.setdefault(outcome.outcome_id, outcome)
+    if shadow_store and Path(shadow_store).is_file():
+        from market_agent.convergence.store import ComparisonStore
+
+        store = ComparisonStore(shadow_store)
+        try:
+            rows = store.rows()
+        finally:
+            store.close()
+        for outcome in shadow_outcomes(rows, horizon=horizon):
+            outcomes.setdefault(outcome.outcome_id, outcome)
+    return sorted((item for item in outcomes.values() if item.closed_at >= since),
+                  key=lambda item: (item.closed_at, item.outcome_id))
+
+
+def promote_outcomes(outcomes: Iterable[TradeOutcome], *, memory_db: Path | str, tenant_id: str,
+                     warden: Any = None) -> dict[str, Any]:
+    """Write ``outcomes`` through :class:`MarketOutcomeMemoryWriter` into the SQLite memory store."""
+    from market_agent.workflow_memory_sqlite import SQLiteMemoryRepository
+
+    target = Path(memory_db)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    authority = object()
+    with SQLiteMemoryRepository(target, writer_authority=authority) as repository:
+        if warden is not None and getattr(warden, "repository", repository) is not repository:
+            raise ValueError("the warden must screen against the target memory repository")
+        writer = MarketOutcomeMemoryWriter(repository=repository, authority=authority, tenant_id=tenant_id,
+                                           warden=warden)
+        reports = writer.write_all(outcomes)
+    counts: dict[str, int] = {}
+    for report in reports:
+        counts[report.status] = counts.get(report.status, 0) + 1
+    return {"outcomes": len(reports), "counts": counts, "memory_db": str(target), "tenant_id": tenant_id,
+            "reports": [asdict(report) for report in reports]}
+
+
+def _default_memory_db(env: Mapping[str, str]) -> str:
+    return (str(env.get("OUTCOME_MEMORY_DB_PATH", "") or "").strip()
+            or str(env.get("MARKET_AGENT_MEMORY_DATABASE_PATH", "") or "").strip()
+            or "runtime/workflow_memory.sqlite3")
+
+
 # --------------------------------------------------------------------------- CLI
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m market_agent.outcomes",
-                                     description="Show recorded trade outcomes or score shadow intents.")
+                                     description="Show recorded trade outcomes, score shadow intents, or promote "
+                                                 "them into governed memory.")
     sub = parser.add_subparsers(dest="command", required=True)
     show = sub.add_parser("show", help="print outcomes from the JSONL log")
     show.add_argument("--path", default=os.getenv("OUTCOME_RECORDER_PATH", ""))
     shadow = sub.add_parser("shadow", help="score shadow intents from the convergence store")
     shadow.add_argument("--store", required=True)
     shadow.add_argument("--horizon", default="24h", choices=[name for name, _ in SHADOW_HORIZONS])
+    promote = sub.add_parser("promote", help="write recorded live and shadow outcomes into governed memory")
+    promote.add_argument("--since", required=True, help="ISO time, epoch seconds or a duration (48h, 7d)")
+    promote.add_argument("--outcomes", default=os.getenv("OUTCOME_RECORDER_PATH", ""),
+                         help="realised outcome log (default OUTCOME_RECORDER_PATH)")
+    promote.add_argument("--store", default=None, help="convergence comparison store (default SHADOW_STORE_PATH)")
+    promote.add_argument("--no-shadow", action="store_true", help="skip shadow outcomes")
+    promote.add_argument("--horizon", default="24h", choices=[name for name, _ in SHADOW_HORIZONS])
+    promote.add_argument("--memory-db", default=None,
+                         help="SQLite memory store (default OUTCOME_MEMORY_DB_PATH, then "
+                              "MARKET_AGENT_MEMORY_DATABASE_PATH)")
+    promote.add_argument("--tenant", default=None, help="memory tenant (default MARKET_AGENT_TENANT_ID)")
+    promote.add_argument("--now", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command == "promote":
+        import time as _time
+
+        now = float(args.now if args.now is not None else _time.time())
+        try:
+            since = parse_since(args.since, now=now)
+        except ValueError as error:
+            parser.error(str(error))
+        store = None
+        if not args.no_shadow:
+            if args.store:
+                store = args.store
+            else:
+                from market_agent.convergence.config import ShadowSettings
+
+                store = str(ShadowSettings.from_env().store_path)
+        realised = str(args.outcomes or "").strip()
+        if not (realised and Path(realised).is_file()) and not (store and Path(store).is_file()):
+            print("no outcome source: set OUTCOME_RECORDER_PATH or pass --outcomes, or a shadow --store",
+                  file=sys.stderr)
+            return 2
+        outcomes = collect_outcomes(since=since, realised_path=realised or None, shadow_store=store,
+                                    horizon=args.horizon)
+        summary = promote_outcomes(outcomes, memory_db=args.memory_db or _default_memory_db(os.environ),
+                                   tenant_id=str(args.tenant or os.getenv("MARKET_AGENT_TENANT_ID", "")
+                                                 or "default"))
+        summary["since"] = datetime.fromtimestamp(since, timezone.utc).isoformat()
+        print(json.dumps({key: value for key, value in summary.items() if key != "reports"}, sort_keys=True))
+        return 1 if summary["counts"].get("skipped") else 0
     if args.command == "show":
         if not args.path:
             parser.error("set OUTCOME_RECORDER_PATH or pass --path")

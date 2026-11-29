@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 507,
+  "env": 509,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -1034,6 +1034,9 @@
   "env:MARKET_AGENT_CODE_REVISION": [
    "market_agent/security/incident_pipeline.py"
   ],
+  "env:MARKET_AGENT_CONFIDENCE_MIN_SAMPLES": [
+   "deployment/host/confidence.py"
+  ],
   "env:MARKET_AGENT_DATABASE_PATH": [
    "market_agent/backend/settings.py"
   ],
@@ -1348,6 +1351,9 @@
   ],
   "env:ORDER_JOURNAL_SHIP_URL": [
    "market_agent/execution/order_journal.py"
+  ],
+  "env:OUTCOME_MEMORY_DB_PATH": [
+   "market_agent/outcomes.py"
   ],
   "env:OUTCOME_RECORDER_PATH": [
    "market_agent/outcomes.py"

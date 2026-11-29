@@ -64,6 +64,7 @@ from market_agent.symbols import (
 )
 from market_agent.utils import safe_float
 from market_agent.ops import budget_ledger, trader_metrics
+from market_agent.ops.replay import capture as replay_capture
 
 
 
@@ -529,6 +530,7 @@ class ToolCallingMixin:
                 agent=phase, duration_seconds=time.monotonic() - call_started,
                 fallback_reason=fallback_reason,
             )
+            replay_capture.record_legacy_model_call(phase=phase, request_kwargs=request_kwargs, response=response)
             return response
         raise LLMCallError(
             f"OpenAI {phase} failed before any attempt completed",

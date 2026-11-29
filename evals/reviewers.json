@@ -1,0 +1,11 @@
+{
+  "schema_version": "reviewer-registry-v1",
+  "documentation": [
+    "Registered reviewers for the weekly review queue (EVAL-11); see market_agent/evaluation/online/reviewers.py.",
+    "One entry per real person: {reviewer_id, name, github, os_users, token_sha256}. reviewer_id, name, github, every os_users entry and every token_sha256 are unique across entries; shared accounts (root, the service user) are refused.",
+    "Labels count only from registered reviewers: double-annotated needs two distinct entries; adjudicated (required for holdout export) needs a third entry agreeing, or an adjudication by a registered reviewer who did not annotate the item.",
+    "token_sha256 is the sha256 of a random token (at least 32 characters) the reviewer keeps in a private file and passes with --token-file. Generate one with: python -c \"import secrets,hashlib;t=secrets.token_urlsafe(32);print(t);print(hashlib.sha256(t.encode()).hexdigest())\"",
+    "Changes to this file need code-owner review (.github/CODEOWNERS)."
+  ],
+  "reviewers": []
+}

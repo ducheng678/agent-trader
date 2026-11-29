@@ -299,14 +299,25 @@ def _read_journal(gathered: Gathered, path: Path) -> int:
     return count
 
 
-def _read_shadow(gathered: Gathered, path: Path) -> int:
-    from market_agent.convergence.store import ComparisonStore
+def _shadow_rows_ro(path: Path, trace_id: str) -> list[dict[str, Any]]:
+    """Comparison rows of ``trace_id``, read through a read-only connection (never migrates or writes)."""
+    with _connect_ro(path) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = [dict(row) for row in connection.execute(
+            "SELECT * FROM shadow_decisions WHERE trace_id=? ORDER BY created_at", (trace_id,)).fetchall()]
+    for row in rows:
+        for column, name in (("legacy_json", "legacy"), ("governed_json", "governed"),
+                             ("calibration_features_json", "calibration_features")):
+            raw = row.pop(column, None)
+            try:
+                row[name] = json.loads(raw or "{}")
+            except ValueError:
+                row[name] = {}
+    return rows
 
-    store = ComparisonStore(path)
-    try:
-        rows = [row for row in store.rows() if row.get("trace_id") == gathered.trace_id]
-    finally:
-        store.close()
+
+def _read_shadow(gathered: Gathered, path: Path) -> int:
+    rows = _shadow_rows_ro(path, gathered.trace_id)
     for row in rows:
         gathered.shadow_rows.append(row)
         gathered.workflow_ids.add(str(row.get("workflow_id", "")))

@@ -13,7 +13,9 @@ from market_agent.convergence import decisions
 from market_agent.convergence.store import ComparisonStore
 from market_agent.evaluation.online import drift as drift_module
 from market_agent.evaluation.online.__main__ import main as online_main
+from market_agent.evaluation.online import reviewers as reviewers_module
 from market_agent.evaluation.online.review import ReviewConfig, ReviewQueue, case_from_item, export_cases, select_items
+from market_agent.evaluation.online.reviewers import ReviewerRegistry
 from market_agent.evaluation.online.shadow import build_weekly_report, iso_week, week_bounds
 from market_agent.ops import trader_metrics
 from market_agent.ops.metrics import MetricsRegistry
@@ -23,6 +25,21 @@ ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc).timestamp()  # Thursday, ISO week 2026-W48
 WEEK = "2026-W48"
 SECRET = "Bearer abcdefghijklmnopqrstuvwxyz0123456789"
+CAROL_TOKEN = "carol-reviewer-token-0123456789abcdef"
+
+
+def _registry_document() -> dict:
+    from hashlib import sha256
+
+    return {"schema_version": "reviewer-registry-v1", "reviewers": [
+        {"reviewer_id": "alice", "name": "Alice A", "github": "alice-a", "os_users": ["alice"]},
+        {"reviewer_id": "bob", "name": "Bob B", "github": "bob-b", "os_users": ["bob"]},
+        {"reviewer_id": "carol", "name": "Carol C", "github": "carol-c",
+         "token_sha256": [sha256(CAROL_TOKEN.encode()).hexdigest()]},
+    ]}
+
+
+REGISTRY = ReviewerRegistry.from_document(_registry_document())
 
 
 def _decision(action: str, confidence: float | None = 0.8, *, entry: float = 100.0, stop: float = 98.0,
@@ -162,7 +179,7 @@ def test_review_sample_rate_selects_a_share_of_quiet_decisions(store_path: Path)
 
 @pytest.fixture()
 def queue(store_path: Path, tmp_path: Path):
-    queue = ReviewQueue(tmp_path / "queue.sqlite3")
+    queue = ReviewQueue(tmp_path / "queue.sqlite3", registry=REGISTRY)
     rows = _rows(store_path)
     queue.add(select_items(rows, [json.loads(line) for line in _verdicts(tmp_path).read_text().splitlines()
                                   if json.loads(line)["action"] != "allow"], week=WEEK), now=NOW)
@@ -239,11 +256,16 @@ def test_export_is_sanitized_and_uses_the_recorded_trigger(queue: ReviewQueue, t
 def test_verdict_only_item_is_not_exported(queue: ReviewQueue) -> None:
     item = next(item for item in queue.items() if item["trace_id"] == "trace-unseen")
     queue.label(item["item_id"], reviewer="alice", label="correct")
-    case, reason = case_from_item(queue.get(item["item_id"]))
+    case, reason = case_from_item(queue.get(item["item_id"]), registry=REGISTRY)
     assert case is None and reason == "no_decision_record"
 
 
-def test_review_cli_list_label_export(store_path: Path, tmp_path: Path, capsys) -> None:
+def test_review_cli_list_label_export(store_path: Path, tmp_path: Path, capsys, monkeypatch) -> None:
+    registry_file = tmp_path / "reviewers.json"
+    registry_file.write_text(json.dumps(_registry_document()))
+    monkeypatch.setattr(reviewers_module, "DEFAULT_REGISTRY", registry_file)
+    token = tmp_path / "carol.token"
+    token.write_text(CAROL_TOKEN)
     out = tmp_path / "online"
     assert online_main(["--out-dir", str(out), "run", "--store", str(store_path), "--now", str(NOW),
                         "--verdicts", "off"]) == 0
@@ -252,9 +274,9 @@ def test_review_cli_list_label_export(store_path: Path, tmp_path: Path, capsys) 
     items = json.loads(capsys.readouterr().out)
     target = next(item for item in items if item["workflow_id"] == "disagree")
     assert online_main(["--out-dir", str(out), "review", "label", target["item_id"], "--label", "incorrect",
-                        "--reviewer", "carol", "--expected-action", "long"]) == 0
+                        "--token-file", str(token), "--expected-action", "long"]) == 0
     assert online_main(["--out-dir", str(out), "review", "label", "missing", "--label", "correct",
-                        "--reviewer", "carol"]) == 2
+                        "--token-file", str(token)]) == 2
     capsys.readouterr()
     assert online_main(["--out-dir", str(out), "review", "export"]) == 0
     assert json.loads(capsys.readouterr().out)["exported"] == 1

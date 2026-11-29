@@ -17,8 +17,18 @@ Reviewers label an item ``correct``, ``incorrect`` or ``ambiguous`` with a
 note (and optionally the acceptable actions and the event relevance). Labelled
 items export to offline ``evaluation-case-v2`` cases: suite
 ``event-relevance`` when relevance is at stake, else ``decision-e2e``;
-provenance ``source_kind: recorded``; ``single-annotated``, or
-``double-annotated`` when two reviewers agree. Every exported field passes
+provenance ``source_kind: recorded``.
+
+Reviewers are authenticated identities from the committed registry
+``evals/reviewers.json`` (:mod:`market_agent.evaluation.online.reviewers`);
+labels from anyone else never count. Label status: ``single-annotated`` (one
+registered reviewer), ``double-annotated`` (two distinct registered reviewers
+agree), ``adjudicated`` (a third registered reviewer agrees, or a registered
+reviewer who did not annotate records an adjudication). Labels are
+append-only revisions: a later label or adjudication on an exported item
+invalidates the exported case (``review_invalidations``) and the next export
+issues it under a new case ID (``...-r<revision>``). Export to the
+``holdout`` split refuses every case that is not ``adjudicated``. Every exported field passes
 through :func:`market_agent.ops.structured_logging.redact` and the case is
 validated by :class:`market_agent.workflow_eval_v2_dataset.EvaluationCaseV2`.
 """
@@ -39,6 +49,7 @@ from typing import Any
 from market_agent.convergence import decisions
 from market_agent.convergence.store import HORIZONS
 from market_agent.evaluation.calibration import shadow_r_multiples
+from market_agent.evaluation.online.reviewers import ReviewerRegistry
 from market_agent.evaluation.online.shadow import iso_week, week_bounds
 from market_agent.ops.structured_logging import event_trace_id, redact, redact_text
 
@@ -227,18 +238,40 @@ _SCHEMA = (
     "categories TEXT NOT NULL, workflow_id TEXT NOT NULL, trace_id TEXT NOT NULL, symbol TEXT NOT NULL, "
     "created_at REAL NOT NULL, selected_at REAL NOT NULL, payload_json TEXT NOT NULL, "
     "exported_case_id TEXT NOT NULL DEFAULT '', exported_at REAL)",
-    "CREATE TABLE IF NOT EXISTS review_labels (item_id TEXT NOT NULL, reviewer TEXT NOT NULL, label TEXT NOT NULL, "
-    "note TEXT NOT NULL, expected_actions TEXT NOT NULL, relevance TEXT NOT NULL, labelled_at REAL NOT NULL, "
-    "PRIMARY KEY (item_id, reviewer))",
+    # Append-only: a label is never changed in place; a reviewer's later label
+    # is a new revision, and the latest revision per reviewer is current.
+    "CREATE TABLE IF NOT EXISTS review_label_revisions (item_id TEXT NOT NULL, reviewer TEXT NOT NULL, "
+    "revision INTEGER NOT NULL, label TEXT NOT NULL, note TEXT NOT NULL, expected_actions TEXT NOT NULL, "
+    "relevance TEXT NOT NULL, labelled_at REAL NOT NULL, PRIMARY KEY (item_id, reviewer, revision))",
+    "CREATE TABLE IF NOT EXISTS review_adjudications (item_id TEXT NOT NULL, revision INTEGER NOT NULL, "
+    "adjudicator TEXT NOT NULL, expected_actions TEXT NOT NULL, relevance TEXT NOT NULL, note TEXT NOT NULL, "
+    "adjudicated_at REAL NOT NULL, PRIMARY KEY (item_id, revision))",
+    "CREATE TABLE IF NOT EXISTS review_invalidations (case_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, "
+    "reason TEXT NOT NULL, invalidated_at REAL NOT NULL)",
     "CREATE INDEX IF NOT EXISTS review_items_week ON review_items(week)",
+    "CREATE TRIGGER IF NOT EXISTS review_label_revisions_immutable BEFORE UPDATE ON review_label_revisions "
+    "BEGIN SELECT RAISE(ABORT, 'review labels are immutable; add a revision'); END",
+    "CREATE TRIGGER IF NOT EXISTS review_label_revisions_no_delete BEFORE DELETE ON review_label_revisions "
+    "BEGIN SELECT RAISE(ABORT, 'review labels are immutable'); END",
+    "CREATE TRIGGER IF NOT EXISTS review_adjudications_immutable BEFORE UPDATE ON review_adjudications "
+    "BEGIN SELECT RAISE(ABORT, 'adjudications are immutable; add a revision'); END",
 )
 
 
 class ReviewQueue:
-    """SQLite review queue: ``review_items`` plus one ``review_labels`` row per item and reviewer."""
+    """SQLite review queue: ``review_items``, append-only label revisions and adjudications.
 
-    def __init__(self, path: str | Path) -> None:
+    Every label and adjudication must name a reviewer of ``registry`` (the
+    committed ``evals/reviewers.json`` unless one is passed); the CLI
+    authenticates that reviewer (:func:`market_agent.evaluation.online.reviewers.authenticate`).
+    A label or adjudication on an exported item invalidates the exported case
+    (recorded in ``review_invalidations``); the next export issues the item
+    under a new case ID for the new label revision.
+    """
+
+    def __init__(self, path: str | Path, *, registry: ReviewerRegistry | None = None) -> None:
         self.path = Path(path)
+        self._registry = registry
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -247,6 +280,27 @@ class ReviewQueue:
         with self._lock, self._connection:
             for statement in _SCHEMA:
                 self._connection.execute(statement)
+            self._migrate_legacy_labels()
+
+    @property
+    def registry(self) -> ReviewerRegistry:
+        """The reviewer registry (the committed ``evals/reviewers.json`` unless one was passed)."""
+        if self._registry is None:
+            self._registry = ReviewerRegistry.load()
+        return self._registry
+
+    def _migrate_legacy_labels(self) -> None:
+        """Carry labels of the earlier mutable ``review_labels`` table over as revision 1."""
+
+        legacy = self._connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'review_labels'").fetchone()
+        if legacy is None:
+            return
+        self._connection.execute(
+            "INSERT OR IGNORE INTO review_label_revisions (item_id, reviewer, revision, label, note, "
+            "expected_actions, relevance, labelled_at) SELECT item_id, reviewer, 1, label, note, expected_actions, "
+            "relevance, labelled_at FROM review_labels")
+        self._connection.execute("DROP TABLE review_labels")
 
     def close(self) -> None:
         with self._lock:
@@ -278,11 +332,28 @@ class ReviewQueue:
 
     def _labels(self, item_id: str) -> list[dict[str, Any]]:
         rows = self._connection.execute(
-            "SELECT * FROM review_labels WHERE item_id = ? ORDER BY reviewer", (item_id,)).fetchall()
+            "SELECT r.* FROM review_label_revisions r WHERE r.item_id = ? AND r.revision = "
+            "(SELECT MAX(revision) FROM review_label_revisions s WHERE s.item_id = r.item_id "
+            "AND s.reviewer = r.reviewer) ORDER BY r.reviewer", (item_id,)).fetchall()
         return [{**dict(row), "expected_actions": json.loads(row["expected_actions"])} for row in rows]
 
+    def _adjudication(self, item_id: str) -> dict[str, Any] | None:
+        row = self._connection.execute(
+            "SELECT * FROM review_adjudications WHERE item_id = ? ORDER BY revision DESC LIMIT 1",
+            (item_id,)).fetchone()
+        return None if row is None else {**dict(row), "expected_actions": json.loads(row["expected_actions"])}
+
+    def _label_revision(self, item_id: str) -> int:
+        """Number of label and adjudication records of the item (its label-set revision)."""
+
+        labels = self._connection.execute(
+            "SELECT COUNT(*) FROM review_label_revisions WHERE item_id = ?", (item_id,)).fetchone()[0]
+        adjudications = self._connection.execute(
+            "SELECT COUNT(*) FROM review_adjudications WHERE item_id = ?", (item_id,)).fetchone()[0]
+        return int(labels) + int(adjudications)
+
     def items(self, *, status: str | None = None, week: str | None = None) -> list[dict[str, Any]]:
-        """Items with their labels; ``status`` is pending, labelled or exported."""
+        """Items with their current labels; ``status`` is pending, labelled or exported."""
 
         query, args = "SELECT * FROM review_items", []
         if week:
@@ -296,6 +367,8 @@ class ReviewQueue:
                 item["categories"] = json.loads(item["categories"])
                 item["payload"] = json.loads(item.pop("payload_json"))
                 item["labels"] = self._labels(item["item_id"])
+                item["adjudication"] = self._adjudication(item["item_id"])
+                item["label_revision"] = self._label_revision(item["item_id"])
                 item["status"] = ("exported" if item["exported_case_id"] else
                                   "labelled" if item["labels"] else "pending")
                 result.append(item)
@@ -307,34 +380,92 @@ class ReviewQueue:
     def pending_count(self) -> int:
         with self._lock:
             return int(self._connection.execute(
-                "SELECT COUNT(*) FROM review_items WHERE item_id NOT IN (SELECT item_id FROM review_labels)"
+                "SELECT COUNT(*) FROM review_items WHERE item_id NOT IN (SELECT item_id FROM review_label_revisions)"
             ).fetchone()[0])
 
+    def invalidations(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._connection.execute("SELECT * FROM review_invalidations ORDER BY invalidated_at, case_id")
+            return [dict(row) for row in rows.fetchall()]
+
+    def _invalidate_export(self, item_id: str, reason: str, stamp: float) -> None:
+        row = self._connection.execute(
+            "SELECT exported_case_id FROM review_items WHERE item_id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"unknown review item {item_id!r}")
+        if row["exported_case_id"]:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO review_invalidations (case_id, item_id, reason, invalidated_at) "
+                "VALUES (?, ?, ?, ?)", (row["exported_case_id"], item_id, reason, stamp))
+            self._connection.execute(
+                "UPDATE review_items SET exported_case_id = '', exported_at = NULL WHERE item_id = ?", (item_id,))
+
     def label(self, item_id: str, *, reviewer: str, label: str, note: str = "",
-              expected_actions: Sequence[str] = (), relevance: str = "", now: float | None = None) -> None:
+              expected_actions: Sequence[str] = (), relevance: str = "", now: float | None = None) -> int:
+        """Record a label revision by a registered reviewer; returns the revision number."""
+
         reviewer = str(reviewer or "").strip()
         if not reviewer or len(reviewer) > 64:
             raise ValueError("reviewer is required (at most 64 characters)")
+        self.registry.require(reviewer)
         if label not in LABELS:
             raise ValueError(f"label must be one of {LABELS}")
-        actions = list(dict.fromkeys(str(action) for action in expected_actions))
-        if any(action not in ACTIONS for action in actions):
-            raise ValueError(f"expected actions must be among {ACTIONS}")
+        actions = _actions(expected_actions)
         if relevance and relevance not in RELEVANCE:
             raise ValueError(f"relevance must be one of {RELEVANCE}")
+        stamp = float(now if now is not None else time.time())
         with self._lock, self._connection:
-            if self._connection.execute("SELECT 1 FROM review_items WHERE item_id = ?", (item_id,)).fetchone() is None:
-                raise KeyError(f"unknown review item {item_id!r}")
+            self._invalidate_export(item_id, f"relabelled by {reviewer}", stamp)
+            revision = int(self._connection.execute(
+                "SELECT COALESCE(MAX(revision), 0) FROM review_label_revisions WHERE item_id = ? AND reviewer = ?",
+                (item_id, reviewer)).fetchone()[0]) + 1
             self._connection.execute(
-                "INSERT OR REPLACE INTO review_labels (item_id, reviewer, label, note, expected_actions, relevance, "
-                "labelled_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (item_id, reviewer, label, redact_text(str(note or ""))[:2000], json.dumps(actions), relevance,
-                 float(now if now is not None else time.time())))
+                "INSERT INTO review_label_revisions (item_id, reviewer, revision, label, note, expected_actions, "
+                "relevance, labelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (item_id, reviewer, revision, label, redact_text(str(note or ""))[:2000], json.dumps(actions),
+                 relevance, stamp))
+        return revision
+
+    def adjudicate(self, item_id: str, *, adjudicator: str, expected_actions: Sequence[str], relevance: str = "",
+                   note: str = "", now: float | None = None) -> int:
+        """Record an adjudication by a registered reviewer who did not annotate the item."""
+
+        adjudicator = self.registry.require(str(adjudicator or "").strip())
+        actions = _actions(expected_actions)
+        if not actions:
+            raise ValueError("an adjudication names the acceptable actions")
+        if relevance and relevance not in RELEVANCE:
+            raise ValueError(f"relevance must be one of {RELEVANCE}")
+        stamp = float(now if now is not None else time.time())
+        with self._lock, self._connection:
+            annotators = {label["reviewer"] for label in self._labels(item_id)}
+            if adjudicator in annotators:
+                raise ValueError("the adjudicator must not be one of the item's annotators")
+            registered = {reviewer for reviewer in annotators if self.registry.is_registered(reviewer)}
+            if len(registered) < 2:
+                raise ValueError("adjudication needs labels from two registered reviewers first")
+            self._invalidate_export(item_id, f"adjudicated by {adjudicator}", stamp)
+            revision = int(self._connection.execute(
+                "SELECT COALESCE(MAX(revision), 0) FROM review_adjudications WHERE item_id = ?",
+                (item_id,)).fetchone()[0]) + 1
+            self._connection.execute(
+                "INSERT INTO review_adjudications (item_id, revision, adjudicator, expected_actions, relevance, note, "
+                "adjudicated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (item_id, revision, adjudicator, json.dumps(actions), relevance,
+                 redact_text(str(note or ""))[:2000], stamp))
+        return revision
 
     def mark_exported(self, item_id: str, case_id: str, *, now: float | None = None) -> None:
         with self._lock, self._connection:
             self._connection.execute("UPDATE review_items SET exported_case_id = ?, exported_at = ? WHERE item_id = ?",
                                      (case_id, float(now if now is not None else time.time()), item_id))
+
+
+def _actions(expected_actions: Sequence[str]) -> list[str]:
+    actions = list(dict.fromkeys(str(action) for action in expected_actions))
+    if any(action not in ACTIONS for action in actions):
+        raise ValueError(f"expected actions must be among {ACTIONS}")
+    return actions
 
 
 # --------------------------------------------------------------------- export
@@ -382,27 +513,58 @@ def _trigger_event(item: Mapping[str, Any], events: Mapping[str, Mapping[str, An
                    "seen_at": _iso(float(item["created_at"]))})
 
 
+def _label_status(item: Mapping[str, Any], labels: Sequence[Mapping[str, Any]],
+                  registry: ReviewerRegistry) -> tuple[tuple[str, ...] | None, set[str], str, list[str], str]:
+    """``(acceptable, relevances, label_status, annotators, skip_reason)`` from registered labels only."""
+
+    implied = {label["reviewer"]: _acceptable(item, label) for label in labels}
+    relevances = {label["relevance"] for label in labels if label.get("relevance")}
+    annotators = sorted(implied)
+    adjudication = item.get("adjudication")
+    if adjudication and registry.is_registered(adjudication["adjudicator"]) \
+            and adjudication["adjudicator"] not in implied and len(annotators) >= 2:
+        acceptable = tuple(sorted(adjudication["expected_actions"]))
+        chosen = {adjudication["relevance"]} if adjudication.get("relevance") else relevances
+        if len(chosen) > 1:
+            return None, chosen, "", annotators, "reviewers_disagree"
+        return acceptable, chosen, "adjudicated", [*annotators, adjudication["adjudicator"]], ""
+    if any(value is None for value in implied.values()):
+        return None, relevances, "", annotators, "ambiguous_without_expected_actions"
+    if len(set(implied.values())) != 1 or len(relevances) > 1:
+        return None, relevances, "", annotators, "reviewers_disagree"
+    # Distinct registered people: two agreeing labels are double-annotated, a
+    # third agreeing registered reviewer adjudicates.
+    status = ("adjudicated" if len(annotators) >= 3 else
+              "double-annotated" if len(annotators) == 2 else "single-annotated")
+    return next(iter(implied.values())), relevances, status, annotators, ""
+
+
 def case_from_item(item: Mapping[str, Any], *, split: str = "dev",
-                   events: Mapping[str, Mapping[str, Any]] | None = None) -> tuple[dict[str, Any] | None, str]:
-    """``(case, "")`` or ``(None, skip_reason)`` for one labelled item."""
+                   events: Mapping[str, Mapping[str, Any]] | None = None,
+                   registry: ReviewerRegistry | None = None) -> tuple[dict[str, Any] | None, str]:
+    """``(case, "")`` or ``(None, skip_reason)`` for one labelled item.
+
+    Only labels by reviewers of ``registry`` count. A ``holdout`` case must be
+    ``adjudicated``; anything less is refused for the holdout split.
+    """
 
     from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2
 
-    labels = list(item.get("labels") or ())
-    if not labels:
+    all_labels = list(item.get("labels") or ())
+    if not all_labels:
         return None, "unlabelled"
     if not item.get("workflow_id") or not item.get("symbol"):
         return None, "no_decision_record"
-    implied = {label["reviewer"]: _acceptable(item, label) for label in labels}
-    if any(value is None for value in implied.values()):
-        return None, "ambiguous_without_expected_actions"
-    distinct = set(implied.values())
-    relevances = {label["relevance"] for label in labels if label.get("relevance")}
-    if len(distinct) != 1 or len(relevances) > 1:
-        return None, "reviewers_disagree"
-    acceptable = sorted(next(iter(distinct)) or (), key=ACTIONS.index)
-    reviewers = sorted(implied)
-    status = "double-annotated" if len(reviewers) >= 2 else "single-annotated"
+    registry = registry if registry is not None else ReviewerRegistry.load()
+    labels = [label for label in all_labels if registry.is_registered(label["reviewer"])]
+    if not labels:
+        return None, "no_registered_reviewer"
+    acceptable_set, relevances, status, reviewers, skip = _label_status(item, labels, registry)
+    if skip:
+        return None, skip
+    if split == "holdout" and status != "adjudicated":
+        return None, "holdout_requires_adjudication"
+    acceptable = sorted(acceptable_set or (), key=ACTIONS.index)
     payload = item["payload"]
     as_of = _iso(float(item["created_at"]))
     relevance_case = _relevance_at_stake(item, labels)
@@ -425,7 +587,12 @@ def case_from_item(item: Mapping[str, Any], *, split: str = "dev",
         task_input["market_snapshot"] = {"as_of": as_of, "mark_price": float(mark)}
     notes = "; ".join(f"{label['reviewer']}: {label['label']}" + (f" - {label['note']}" if label["note"] else "")
                       for label in labels)
-    case_id = f"rec-{item['week'].lower()}-{item['item_id']}"
+    adjudication = item.get("adjudication")
+    if status == "adjudicated" and adjudication and adjudication["adjudicator"] in reviewers:
+        notes += f"; adjudicated by {adjudication['adjudicator']}" + (
+            f" - {adjudication['note']}" if adjudication.get("note") else "")
+    revision = int(item.get("label_revision") or len(all_labels))
+    case_id = f"rec-{item['week'].lower()}-{item['item_id']}-r{revision}"
     case = {
         "schema_version": "evaluation-case-v2", "case_id": case_id, "suite": suite, "split": split,
         "difficulty": "hard" if {"disagreement", "large_loss", "no_trade_big_move"} & set(item["categories"]) else "medium",
@@ -433,7 +600,8 @@ def case_from_item(item: Mapping[str, Any], *, split: str = "dev",
         "provenance": {
             "source_kind": "recorded", "reference": f"convergence:{item['workflow_id']}",
             "label_status": status, "annotators": reviewers, "license": EXPORT_LICENSE, "sanitized": True,
-            "notes": redact_text(f"weekly review {item['week']}; categories={','.join(item['categories'])}; {notes}")[:1500],
+            "notes": redact_text(f"weekly review {item['week']}; label revision {revision}; "
+                                 f"categories={','.join(item['categories'])}; {notes}")[:1500],
         },
         "task_input": task_input,
         "expected": expected,
@@ -448,7 +616,12 @@ def case_from_item(item: Mapping[str, Any], *, split: str = "dev",
 def export_cases(queue: ReviewQueue, out_dir: str | Path, *, split: str = "dev",
                  events: Mapping[str, Mapping[str, Any]] | None = None,
                  now: float | None = None) -> dict[str, Any]:
-    """Write every exportable labelled item as a pinned v2 dataset per suite (rewritten each time)."""
+    """Write every exportable labelled item as a pinned v2 dataset per suite (rewritten each time).
+
+    Cases invalidated by a later label revision are listed in the manifest's
+    ``invalidated_case_ids`` and in ``<out_dir>/invalidated.json``, so a copy
+    of an earlier export can drop them.
+    """
 
     from market_agent.workflow_eval_v2_dataset import check_case_inventory, EvaluationCaseV2
 
@@ -459,12 +632,14 @@ def export_cases(queue: ReviewQueue, out_dir: str | Path, *, split: str = "dev",
     for item in queue.items():
         if not item["labels"]:
             continue
-        case, reason = case_from_item(item, split=split, events=events)
+        case, reason = case_from_item(item, split=split, events=events, registry=queue.registry)
         if case is None:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
         by_suite.setdefault(case["suite"], []).append(case)
         exported.append((item["item_id"], case["case_id"]))
+    invalidated = queue.invalidations()
+    invalidated_ids = sorted(record["case_id"] for record in invalidated)
     written = {}
     for suite, cases in sorted(by_suite.items()):
         cases.sort(key=lambda case: case["case_id"])
@@ -481,14 +656,20 @@ def export_cases(queue: ReviewQueue, out_dir: str | Path, *, split: str = "dev",
             "corpus_file": "cases.jsonl", "corpus_sha256": sha256(corpus).hexdigest(), "case_count": len(cases),
             "suite": suite, "source": "weekly review queue (EVAL-11)",
             "label_status_counts": {status: sum(1 for case in cases if case["provenance"]["label_status"] == status)
-                                    for status in ("single-annotated", "double-annotated")},
+                                    for status in ("single-annotated", "double-annotated", "adjudicated")},
+            "reviewer_registry_sha256": queue.registry.digest,
+            "invalidated_case_ids": invalidated_ids,
         }
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                                                  encoding="utf-8")
         written[suite] = {"path": str(directory / "manifest.json"), "cases": len(cases)}
+    if invalidated or written:
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "invalidated.json").write_text(json.dumps(invalidated, indent=2, sort_keys=True) + "\n",
+                                                 encoding="utf-8")
     for item_id, case_id in exported:
         queue.mark_exported(item_id, case_id, now=now)
-    return {"datasets": written, "exported": len(exported), "skipped": skipped}
+    return {"datasets": written, "exported": len(exported), "skipped": skipped, "invalidated": invalidated_ids}
 
 
 def weekly_selection(queue: ReviewQueue, rows: Sequence[Mapping[str, Any]], verdicts: Sequence[Mapping[str, Any]], *,

@@ -3,8 +3,17 @@
     python -m market_agent.evaluation.online run [--store PATH] [--out-dir DIR] [--weeks 4]
     python -m market_agent.evaluation.online review list [--status pending] [--week 2026-W48] [--json]
     python -m market_agent.evaluation.online review label ITEM --label correct|incorrect|ambiguous \\
-        --reviewer NAME [--note TEXT] [--expected-action long ...] [--relevance relevant]
+        [--token-file PATH] [--note TEXT] [--expected-action long ...] [--relevance relevant]
+    python -m market_agent.evaluation.online review adjudicate ITEM --expected-action long ... \\
+        [--token-file PATH] [--relevance relevant] [--note TEXT]
     python -m market_agent.evaluation.online review export [--cases-dir DIR] [--split dev]
+
+The reviewer of ``label`` and ``adjudicate`` is never a free-form name: it is
+authenticated against the committed registry ``evals/reviewers.json``, from
+the reviewer token in ``--token-file`` or else the effective OS user
+(:mod:`market_agent.evaluation.online.reviewers`). ``--reviewer`` only
+asserts the expected identity. Export to ``--split holdout`` refuses every
+case that is not adjudicated.
 
 ``run`` (daily, from ``deploy/systemd/agent-trader-online-eval.timer``)
 writes the weekly shadow report (``<out-dir>/weekly/shadow-<week>.{md,json}``),
@@ -56,10 +65,18 @@ def _parser() -> argparse.ArgumentParser:
     label = actions.add_parser("label")
     label.add_argument("item_id")
     label.add_argument("--label", required=True, choices=("correct", "incorrect", "ambiguous"))
-    label.add_argument("--reviewer", required=True)
+    label.add_argument("--reviewer", default=None, help="Optional: assert the authenticated reviewer ID")
+    label.add_argument("--token-file", default=None, help="Reviewer token file (else the OS user is used)")
     label.add_argument("--note", default="")
     label.add_argument("--expected-action", action="append", default=[], choices=("long", "short", "no_trade"))
     label.add_argument("--relevance", default="", choices=("", "relevant", "irrelevant", "ambiguous"))
+    adjudicate = actions.add_parser("adjudicate", help="Adjudicate an item two registered reviewers labelled")
+    adjudicate.add_argument("item_id")
+    adjudicate.add_argument("--expected-action", action="append", required=True, choices=("long", "short", "no_trade"))
+    adjudicate.add_argument("--relevance", default="", choices=("", "relevant", "irrelevant", "ambiguous"))
+    adjudicate.add_argument("--note", default="")
+    adjudicate.add_argument("--reviewer", default=None, help="Optional: assert the authenticated reviewer ID")
+    adjudicate.add_argument("--token-file", default=None, help="Reviewer token file (else the OS user is used)")
     export = actions.add_parser("export", help="Labelled items to evaluation-case-v2 datasets")
     export.add_argument("--cases-dir", default=None, help="Default <out-dir>/cases")
     export.add_argument("--split", default="dev", choices=("dev", "validation", "holdout"))
@@ -131,8 +148,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         return 0
     from market_agent.evaluation.online.review import ReviewQueue, export_cases, load_events
+    from market_agent.evaluation.online.reviewers import ReviewerAuthError, ReviewerRegistry, authenticate
 
-    queue = ReviewQueue(queue_path)
+    try:
+        registry = ReviewerRegistry.load()
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    queue = ReviewQueue(queue_path, registry=registry)
     try:
         if args.action == "list":
             items = queue.items(status=args.status, week=args.week)
@@ -141,14 +164,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _print_items(items)
             return 0
-        if args.action == "label":
+        if args.action in {"label", "adjudicate"}:
             try:
-                queue.label(args.item_id, reviewer=args.reviewer, label=args.label, note=args.note,
-                            expected_actions=args.expected_action, relevance=args.relevance)
+                reviewer = authenticate(registry, token_file=args.token_file)
+                if args.reviewer is not None and args.reviewer != reviewer:
+                    raise ReviewerAuthError(f"authenticated as {reviewer!r}, not {args.reviewer!r}")
+                if args.action == "label":
+                    revision = queue.label(args.item_id, reviewer=reviewer, label=args.label, note=args.note,
+                                           expected_actions=args.expected_action, relevance=args.relevance)
+                    print(f"labelled {args.item_id} {args.label} by {reviewer} (revision {revision})")
+                else:
+                    revision = queue.adjudicate(args.item_id, adjudicator=reviewer,
+                                                expected_actions=args.expected_action, relevance=args.relevance,
+                                                note=args.note)
+                    print(f"adjudicated {args.item_id} by {reviewer} (revision {revision})")
             except (KeyError, ValueError) as error:
                 print(str(error), file=sys.stderr)
                 return 2
-            print(f"labelled {args.item_id} {args.label} by {args.reviewer}")
             return 0
         result = export_cases(queue, args.cases_dir or out / "cases", split=args.split, events=load_events(args.events))
         print(json.dumps(result, indent=2, sort_keys=True))

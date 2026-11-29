@@ -37,10 +37,20 @@ built by :mod:`market_agent.evaluation.calibration`) carry the same kernel
 coefficients plus a ``calibration`` section in the signed parameters: the
 fitted calibrator (raw confidence and decision-time features to
 P(outcome positive)), the data window, sample count, holdout Brier and ECE.
-:func:`validate_outcome_calibration` refuses one with fewer samples than its
-declared minimum (at least 200 unless set lower when fitting) or whose
-holdout Brier is worse than the uncalibrated reference, both when the
-artifact is made and when the host loads it.
+:func:`validate_outcome_calibration` applies **host-side floors** and never
+trusts the artifact's self-declared minimum or thresholds: at least
+:data:`HOST_MIN_SAMPLES` (200) samples, and a declared ``min_samples`` no
+lower than that (a lower floor only through ``MARKET_AGENT_CONFIDENCE_MIN_SAMPLES``
+in a non-strict environment, never below :data:`HOST_MIN_SAMPLES_ABSOLUTE`); a
+success threshold of at least :data:`HOST_MIN_SUCCESS_THRESHOLD` (0.5) with
+``recovery <= success``; and a holdout Brier strictly better than the
+uncalibrated reference Brier recorded in the artifact. It runs when the
+artifact is made and when the host loads it. A signed ``outcomes`` artifact
+that fails a floor raises :class:`ConfidenceCalibrationRefused`, and
+:func:`load_confidence_artifact_or_reference` then falls back to the
+reference artifact built from the committed ``confidence_parameters.json``
+(signed by the host's own trusted signer), so the gate keeps the fixed
+reference thresholds rather than the artifact's.
 """
 
 from __future__ import annotations
@@ -50,6 +60,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
 import json
+import logging
+import os
 from pathlib import Path
 from threading import Lock
 import time
@@ -77,10 +89,40 @@ OUTCOME_CALIBRATION_SCHEMA = "confidence-calibration-v1"
 OUTCOME_CALIBRATION_METHODS = frozenset({"logistic", "isotonic"})
 ARTIFACT_ENV = "MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT"
 DOMAIN_BY_MODE = {"passive": "passive-event", "active": "active-refresh"}
+# Host-side floors for an ``outcomes`` artifact (never the artifact's own claims).
+HOST_MIN_SAMPLES = 200
+HOST_MIN_SAMPLES_ABSOLUTE = 20
+HOST_MIN_SUCCESS_THRESHOLD = Decimal("0.5")
+MIN_SAMPLES_OVERRIDE_ENV = "MARKET_AGENT_CONFIDENCE_MIN_SAMPLES"
+LOGGER = logging.getLogger(__name__)
 
 
 class ConfidenceArtifactError(ValueError):
     """The calibrator artifact is missing, malformed, untrusted or expired."""
+
+
+class ConfidenceCalibrationRefused(ConfidenceArtifactError):
+    """A signed ``outcomes`` artifact fails a host-side calibration floor."""
+
+
+def host_min_samples(env: Mapping[str, str] | None = None) -> int:
+    """The host's sample floor: 200, or a lower explicit override in a non-strict environment."""
+
+    from market_agent.security.environment import is_strict
+
+    source = os.environ if env is None else env
+    raw = str(source.get("MARKET_AGENT_CONFIDENCE_MIN_SAMPLES", "") or "").strip()
+    if not raw:
+        return HOST_MIN_SAMPLES
+    if is_strict(source):
+        raise ValueError(f"{MIN_SAMPLES_OVERRIDE_ENV} is not allowed in a strict environment")
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ValueError(f"{MIN_SAMPLES_OVERRIDE_ENV} must be an integer") from error
+    if value < HOST_MIN_SAMPLES_ABSOLUTE:
+        raise ValueError(f"{MIN_SAMPLES_OVERRIDE_ENV} must be at least {HOST_MIN_SAMPLES_ABSOLUTE}")
+    return value
 
 
 def canonical(value: object) -> bytes:
@@ -105,8 +147,12 @@ def artifact_content_hash(values: Mapping[str, Any]) -> str:
     return sha256(canonical(body)).hexdigest()
 
 
-def validate_outcome_calibration(parameters: Mapping[str, Any]) -> None:
-    """Raise ``ValueError`` unless an ``outcomes`` parameter file carries a sound calibration section."""
+def validate_outcome_calibration(parameters: Mapping[str, Any], *, env: Mapping[str, str] | None = None) -> None:
+    """Raise ``ValueError`` unless an ``outcomes`` parameter file carries a sound calibration section.
+
+    The floors are the host's (:func:`host_min_samples`,
+    :data:`HOST_MIN_SUCCESS_THRESHOLD`), not the artifact's declared ones.
+    """
 
     block = parameters.get("calibration")
     if not isinstance(block, dict) or block.get("schema_version") != OUTCOME_CALIBRATION_SCHEMA:
@@ -118,6 +164,10 @@ def validate_outcome_calibration(parameters: Mapping[str, Any]) -> None:
     count, minimum = block.get("sample_count"), block.get("min_samples")
     if type(count) is not int or type(minimum) is not int or minimum < 1 or count < minimum:
         raise ValueError("calibration sample count is below its minimum")
+    floor = host_min_samples(env)
+    if minimum < floor or count < floor:
+        raise ValueError(f"calibration sample count {count} (declared minimum {minimum}) is below the host "
+                         f"floor of {floor}")
     window = block.get("data_window")
     if not isinstance(window, dict) or not window.get("start") or not window.get("end"):
         raise ValueError("calibration data window is missing")
@@ -126,9 +176,14 @@ def validate_outcome_calibration(parameters: Mapping[str, Any]) -> None:
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in
                (brier, reference, holdout.get("ece"))):
         raise ValueError("calibration holdout metrics are missing")
-    if brier > reference:
-        raise ValueError("calibration holdout Brier is worse than the uncalibrated reference")
-    outcome_thresholds(parameters)
+    if not brier < reference:
+        raise ValueError("calibration holdout Brier does not beat the uncalibrated reference")
+    success, recovery = outcome_thresholds(parameters)
+    if success < HOST_MIN_SUCCESS_THRESHOLD:
+        raise ValueError(f"calibration success threshold {success} is below the host floor "
+                         f"{HOST_MIN_SUCCESS_THRESHOLD}")
+    if recovery > success:  # also enforced by outcome_thresholds
+        raise ValueError("calibration recovery threshold is above the success threshold")
 
 
 def outcome_thresholds(parameters: Mapping[str, Any]) -> tuple[Decimal, Decimal]:
@@ -178,12 +233,20 @@ class LoadedConfidenceArtifact:
 
 
 def load_confidence_artifact(
-    path: str | Path, *, policy_version: str, now: float | None = None
+    path: str | Path, *, policy_version: str, now: float | None = None, env: Mapping[str, str] | None = None
 ) -> LoadedConfidenceArtifact:
     try:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ConfidenceArtifactError(f"confidence artifact is unreadable: {path}") from error
+    return load_confidence_document(document, policy_version=policy_version, now=now, env=env)
+
+
+def load_confidence_document(
+    document: object, *, policy_version: str, now: float | None = None, env: Mapping[str, str] | None = None
+) -> LoadedConfidenceArtifact:
+    """Verify an already-parsed artifact document (see :func:`load_confidence_artifact`)."""
+
     if not isinstance(document, dict) or document.get("schema_version") != ARTIFACT_SCHEMA_VERSION:
         raise ConfidenceArtifactError(f"confidence artifact must declare {ARTIFACT_SCHEMA_VERSION!r}")
     basis = document.get("calibration_basis")
@@ -192,11 +255,6 @@ def load_confidence_artifact(
         raise ConfidenceArtifactError("confidence artifact must declare a known calibration_basis and parameters")
     if parameters.get("calibration_basis") != basis:
         raise ConfidenceArtifactError("confidence artifact basis does not match its parameter file")
-    if basis == OUTCOMES_BASIS:
-        try:
-            validate_outcome_calibration(parameters)
-        except ValueError as error:
-            raise ConfidenceArtifactError(f"confidence artifact calibration is not acceptable: {error}") from error
     try:
         artifact = artifact_from_json(document.get("artifact"))
         verifier = TrustedKeyArtifactVerifier(str(document.get("detached_signature", "")))
@@ -216,7 +274,41 @@ def load_confidence_artifact(
     current = time.time() if now is None else now
     if not artifact.issued_epoch <= current <= artifact.expires_epoch:
         raise ConfidenceArtifactError("confidence artifact is not yet valid or has expired")
+    if basis == OUTCOMES_BASIS:
+        # Host-side floors, checked once the artifact is proven authentic (a
+        # tampered artifact is an integrity failure, never a fallback).
+        try:
+            validate_outcome_calibration(parameters, env=env)
+        except ValueError as error:
+            raise ConfidenceCalibrationRefused(
+                f"confidence artifact calibration is not acceptable: {error}") from error
     return LoadedConfidenceArtifact(artifact, verifier, str(basis), parameters)
+
+
+def load_confidence_artifact_or_reference(
+    path: str | Path, *, policy_version: str, signer: Any, now: float | None = None,
+    env: Mapping[str, str] | None = None, reference_parameters: str | Path | None = None,
+) -> LoadedConfidenceArtifact:
+    """Load ``path``; an ``outcomes`` artifact refused by a host floor falls back to the reference artifact.
+
+    The reference is built from the committed reference parameter file
+    (``uncalibrated-reference``: fixed thresholds, fails closed unless every
+    hard gate and target is met) and signed by the host's own signer, which
+    :func:`deployment.host.signers.check_signer_trusted` already accepted.
+    Any other refusal (signature, tamper, expiry, policy) still raises.
+    """
+
+    try:
+        return load_confidence_artifact(path, policy_version=policy_version, now=now, env=env)
+    except ConfidenceCalibrationRefused as error:
+        from deployment.host.make_confidence_artifact import DEFAULT_PARAMETERS, build_artifact, load_parameters
+
+        parameters = load_parameters(reference_parameters or DEFAULT_PARAMETERS)
+        if parameters.get("calibration_basis") != UNCALIBRATED_BASIS:
+            raise ConfidenceArtifactError("the reference parameter file is not uncalibrated-reference") from error
+        LOGGER.error("refusing confidence artifact %s (%s); falling back to the reference artifact", path, error)
+        document = json.loads(json.dumps(build_artifact(parameters, signer, now=now)))
+        return load_confidence_document(document, policy_version=policy_version, now=now, env=env)
 
 
 class ConfidenceGateBinder:

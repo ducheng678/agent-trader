@@ -1,0 +1,154 @@
+{
+  "corpus_sha256": "09d3b9ded6be6f36f57cade7e527698b55b204e855efc32f6488dc95f6ba4509",
+  "documents": {
+    "calendar-example-cpi-1": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:33:14Z",
+      "first_commit_at": "2026-11-29T02:33:14Z",
+      "historical": false,
+      "source": "knowledge/calendar/example.jsonl"
+    },
+    "calendar-example-fomc-1": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:33:14Z",
+      "first_commit_at": "2026-11-29T02:33:14Z",
+      "historical": false,
+      "source": "knowledge/calendar/example.jsonl"
+    },
+    "calendar-example-payrolls-1": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:33:14Z",
+      "first_commit_at": "2026-11-29T02:33:14Z",
+      "historical": false,
+      "source": "knowledge/calendar/example.jsonl"
+    },
+    "calendar-example-pce-1": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:33:14Z",
+      "first_commit_at": "2026-11-29T02:33:14Z",
+      "historical": false,
+      "source": "knowledge/calendar/example.jsonl"
+    },
+    "instrument-btc-perp": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/instruments/btc-perp.md"
+    },
+    "instrument-eth-perp": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/instruments/eth-perp.md"
+    },
+    "instrument-sol-perp": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/instruments/sol-perp.md"
+    },
+    "playbook-fomc-decision": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/fomc.md"
+    },
+    "playbook-funding-squeeze": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/funding-squeeze.md"
+    },
+    "playbook-macro-release": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/macro-release.md"
+    },
+    "playbook-news-source-trust": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/news-and-sources.md"
+    },
+    "playbook-stops-and-sizing": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/stops-and-sizing.md"
+    },
+    "playbook-weekend-liquidity": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/playbooks/weekend-liquidity.md"
+    },
+    "postmortem-example-cpi-stop-run": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/postmortems/example-cpi-stop-run.md"
+    },
+    "postmortem-template": {
+      "as_of": "2026-11-29T00:00:00Z",
+      "available_at": "2026-11-29T02:27:48Z",
+      "first_commit_at": "2026-11-29T02:27:48Z",
+      "historical": false,
+      "source": "knowledge/postmortems/template.md"
+    },
+    "runbook-daily-loss-limit": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T14:57:15Z",
+      "first_commit_at": "2026-11-28T14:57:15Z",
+      "historical": false,
+      "source": "ops/runbooks/daily-loss-limit.md"
+    },
+    "runbook-incident-playbook": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T20:31:48Z",
+      "first_commit_at": "2026-11-28T20:31:48Z",
+      "historical": false,
+      "source": "ops/runbooks/incident-playbook.md"
+    },
+    "runbook-memory-poisoning": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T20:34:48Z",
+      "first_commit_at": "2026-11-28T20:34:48Z",
+      "historical": false,
+      "source": "ops/runbooks/memory-poisoning.md"
+    },
+    "runbook-position-mismatch": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T14:57:15Z",
+      "first_commit_at": "2026-11-28T14:57:15Z",
+      "historical": false,
+      "source": "ops/runbooks/position-mismatch.md"
+    },
+    "runbook-trading-halted": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T14:57:15Z",
+      "first_commit_at": "2026-11-28T14:57:15Z",
+      "historical": false,
+      "source": "ops/runbooks/trading-halted.md"
+    },
+    "runbook-unprotected-position": {
+      "as_of": "2026-11-28T00:00:00Z",
+      "available_at": "2026-11-28T14:57:15Z",
+      "first_commit_at": "2026-11-28T14:57:15Z",
+      "historical": false,
+      "source": "ops/runbooks/unprotected-position.md"
+    }
+  },
+  "rule": "available_at = max(as_of, first git commit of the document)",
+  "schema_version": "knowledge-index-v1"
+}

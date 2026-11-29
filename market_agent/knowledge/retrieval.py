@@ -3,7 +3,8 @@
 Pipeline for one query at request time ``at``:
 
 1. point-in-time filter: only chunks of documents with
-   ``as_of <= at < valid_until`` are searched;
+   ``available_at <= at < valid_until`` are searched (``available_at`` is
+   ``max(as_of, first commit)`` from the build-time index);
 2. keyword retrieval (BM25, k1=1.5, b=0.75) and vector retrieval (cosine on
    the local hashing embedding, or a caller-supplied embedder) each return
    their top 20;
@@ -19,6 +20,7 @@ Pipeline for one query at request time ``at``:
 from __future__ import annotations
 
 import math
+import os
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -62,9 +64,11 @@ class KnowledgeChunk:
     instruments: tuple[str, ...]
     tags: tuple[str, ...]
     path: str
+    available_at: Optional[datetime] = None
 
     def valid_at(self, at: datetime) -> bool:
-        return self.as_of <= at < self.valid_until
+        start = max(self.as_of, self.available_at) if self.available_at is not None else self.as_of
+        return start <= at < self.valid_until
 
 
 @dataclass(frozen=True)
@@ -186,6 +190,7 @@ def _chunk(document: KnowledgeDocument, index: int, text: str) -> KnowledgeChunk
         title=document.title, text=text, token_count=count_tokens(text), as_of=document.as_of,
         valid_until=document.valid_until, source=document.source, owner=document.owner,
         kind=document.kind, instruments=document.instruments, tags=document.tags, path=document.path,
+        available_at=document.available_at,
     )
 
 
@@ -340,14 +345,31 @@ _CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], KnowledgeBase] = {}
 
 
 def _fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """Cheap change key: the build-time index file and every directory's mtime (no per-file walk).
+
+    Adding, removing or renaming a file changes its directory's mtime; an
+    in-place edit is picked up when ``knowledge/index.json`` is rebuilt
+    (``scripts/knowledge/check_as_of.py --write``, which CI requires after any
+    corpus change) or at the next process start.
+    """
     if not root.is_dir():
         return ()
+    from market_agent.knowledge.availability import INDEX_FILE
+
     entries = []
-    for path in sorted(root.rglob("*")):
-        if path.is_file():
-            stat = path.stat()
-            entries.append((path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns))
-    return tuple(entries)
+    index = root / INDEX_FILE
+    if index.is_file():
+        stat = index.stat()
+        entries.append((INDEX_FILE, stat.st_size, stat.st_mtime_ns))
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        stat = folder.stat()
+        entries.append((folder.relative_to(root).as_posix() + "/", 0, stat.st_mtime_ns))
+        with os.scandir(folder) as listing:
+            pending.extend(Path(item.path) for item in listing
+                           if item.is_dir(follow_symlinks=False) and item.name != "__pycache__")
+    return tuple(sorted(entries))
 
 
 def default_knowledge_base(root: Optional[Path] = None) -> KnowledgeBase:

@@ -57,6 +57,7 @@ from market_agent.convergence.request_builder import (
 from market_agent.convergence.runner import Runner, normalise_run
 from market_agent.models import EntryPlan, StrategyDecision
 from market_agent.ops import structured_logging
+from market_agent.ops.replay import capture as replay_capture
 from market_agent.playbook import GenericPlaybook
 from market_agent.runtime_views import build_empty_strategy_decision, build_playbook_execution_view
 from market_agent.workflow_risk_gate import DEFAULT_MAX_MARKET_DATA_AGE_SECONDS, measure_market_data_freshness
@@ -217,8 +218,12 @@ class GovernedDecisionEngine:
         try:
             request = build_workflow_request(context, workflow_id=workflow_id, trade_symbol_context=prepared,
                                              has_live_position=live)
+            # OBS-06: record the exact request (anchored at the market-data fetch)
+            # and, after the run, the prompt pin it ran with, for offline rerun.
+            replay_capture.record_request(request, as_of_epoch=fetched_at or now, source="governed")
             started = time.monotonic()
             run = normalise_run(self.runner(request), (time.monotonic() - started) * 1000.0)
+            replay_capture.record_prompt_release(request, run.prompt_release_digest)
         except Exception as exc:
             _logger.error("governed decision failed (%s); no new entry", type(exc).__name__)
             return self._finish(_no_trade_playbook("governed_run_failed", symbol=label, passive=passive),
