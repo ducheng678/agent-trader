@@ -10,6 +10,10 @@ from market_agent.ops.cost.invoice import InvoiceLine, normalize_model, totals_b
 
 DEFAULT_TOLERANCE_USD = 0.01
 DEFAULT_TOLERANCE_PCT = 2.0
+# A (day, model) pair the export reports without a cost (a tokens-only usage
+# export): nothing to compare in dollars, so the reconciliation is not ok
+# unless the caller accepts that explicitly.
+UNVERIFIABLE = "unverifiable"
 
 
 @dataclass
@@ -18,14 +22,20 @@ class Reconciliation:
     tolerance_usd: float = DEFAULT_TOLERANCE_USD
     tolerance_pct: float = DEFAULT_TOLERANCE_PCT
     days: tuple[str, str] = ("", "")
+    allow_unverifiable: bool = False
 
     @property
     def discrepancies(self) -> list[dict[str, Any]]:
-        return [row for row in self.rows if row["status"] != "ok"]
+        return [row for row in self.rows if row["status"] not in ("ok", UNVERIFIABLE)]
+
+    @property
+    def unverifiable(self) -> list[dict[str, Any]]:
+        return [row for row in self.rows if row["status"] == UNVERIFIABLE]
 
     @property
     def ok(self) -> bool:
-        return not self.discrepancies
+        """No discrepancy, and every row was compared in dollars (unless ``allow_unverifiable``)."""
+        return not self.discrepancies and (self.allow_unverifiable or not self.unverifiable)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -34,19 +44,23 @@ class Reconciliation:
             "tolerance_usd": self.tolerance_usd, "tolerance_pct": self.tolerance_pct,
             "ledger_total_usd": round(sum(row["ledger_usd"] for row in self.rows), 6),
             "invoice_total_usd": round(sum(row["invoice_usd"] or 0.0 for row in self.rows), 6),
-            "ok": self.ok, "discrepancies": len(self.discrepancies), "rows": self.rows,
+            "ok": self.ok, "discrepancies": len(self.discrepancies), "unverifiable": len(self.unverifiable),
+            "allow_unverifiable": self.allow_unverifiable, "rows": self.rows,
         }
 
 
 def reconcile(ledger_rows: Iterable[Mapping[str, Any]], invoice_lines: Iterable[InvoiceLine], *,
               tolerance_usd: float = DEFAULT_TOLERANCE_USD, tolerance_pct: float = DEFAULT_TOLERANCE_PCT,
-              from_day: str | None = None, to_day: str | None = None) -> Reconciliation:
+              from_day: str | None = None, to_day: str | None = None,
+              allow_unverifiable: bool = False) -> Reconciliation:
     """``ledger_rows`` from :meth:`SpendLedger.daily_totals`; invoice lines from :func:`parse_invoice`.
 
     A (day, model) pair is a discrepancy when the cost difference exceeds
     ``max(tolerance_usd, tolerance_pct% of the larger side)``, including a
     pair present on one side only. Token counts are reported, not judged
-    (providers count cached and reasoning tokens differently).
+    (providers count cached and reasoning tokens differently). A pair the
+    export reports without a cost is ``unverifiable``; the result is then
+    not ok unless ``allow_unverifiable``.
     """
     invoice = totals_by_day_model(invoice_lines)
     days = sorted({day for day, _ in invoice})
@@ -67,7 +81,8 @@ def reconcile(ledger_rows: Iterable[Mapping[str, Any]], invoice_lines: Iterable[
         entry["input_tokens"] += int(source_row.get("input_tokens") or 0)
         entry["output_tokens"] += int(source_row.get("output_tokens") or 0)
         entry["calls"] += int(source_row.get("calls") or 0)
-    result = Reconciliation(tolerance_usd=tolerance_usd, tolerance_pct=tolerance_pct, days=(start, end))
+    result = Reconciliation(tolerance_usd=tolerance_usd, tolerance_pct=tolerance_pct, days=(start, end),
+                            allow_unverifiable=allow_unverifiable)
     for key in sorted(set(ledger) | {key for key in invoice if in_window(key[0])}):
         mine, theirs = ledger.get(key), invoice.get(key)
         ledger_usd = round(mine["cost_usd"], 6) if mine else 0.0
@@ -85,7 +100,7 @@ def reconcile(ledger_rows: Iterable[Mapping[str, Any]], invoice_lines: Iterable[
         }
         if invoice_usd is None:
             # A tokens-only export (usage API): nothing to compare in dollars.
-            row.update(diff_usd=None, diff_pct=None, status="ok")
+            row.update(diff_usd=None, diff_pct=None, status=UNVERIFIABLE)
         else:
             diff = round(ledger_usd - invoice_usd, 6)
             larger = max(abs(ledger_usd), abs(invoice_usd))
@@ -112,7 +127,9 @@ def render_markdown(result: Reconciliation) -> str:
         f"{data['tolerance_pct']}% per day and model.", "",
         f"- Ledger total: ${data['ledger_total_usd']}",
         f"- Invoice total: ${data['invoice_total_usd']}",
-        f"- Result: **{'OK' if data['ok'] else 'MISMATCH'}** ({data['discrepancies']} discrepancies)", "",
+        f"- Result: **{'OK' if data['ok'] else 'MISMATCH'}** ({data['discrepancies']} discrepancies, "
+        f"{data['unverifiable']} without an invoice cost"
+        f"{', accepted' if data['allow_unverifiable'] and data['unverifiable'] else ''})", "",
         "| Day | Model | Ledger USD | Invoice USD | Diff USD | Diff % | Status |",
         "|---|---|---|---|---|---|---|",
     ]

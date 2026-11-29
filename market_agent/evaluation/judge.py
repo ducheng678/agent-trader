@@ -23,6 +23,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
 
+from market_agent.providers.anthropic_adapter import ANTHROPIC_API_URL, ANTHROPIC_VERSION, HttpMessagesClient
 from market_agent.evaluation.judge_types import (
     VERDICTS,
     ClaimSupportChecker,
@@ -36,9 +37,16 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 RUBRIC_DIRECTORY = REPOSITORY_ROOT / "evals" / "judges"
 CLAIM_SUPPORT_RUBRIC = "claim-support-v1.json"
 PAIRWISE_RUBRIC = "pairwise-v1.json"
-DEFAULT_JUDGE_MODEL = "claude-opus-5-5"
-ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
-ANTHROPIC_VERSION = "2023-06-01"
+
+
+def _policy_judge_model() -> str:
+    from market_agent.providers.policy import model_policy
+
+    return model_policy().security_model("judge_model")
+
+
+# The model policy's ``security.judge_model`` (kept as a name for callers that read it).
+DEFAULT_JUDGE_MODEL = _policy_judge_model()
 _MAX_CLAIMS_PER_CALL = 20
 _MAX_FIELD_CHARS = 4000
 
@@ -179,24 +187,30 @@ def _urllib_post(url: str, headers: Mapping[str, str], body: bytes, timeout: flo
 
 
 def default_judge_model() -> str:
-    value = str(os.getenv("EVAL_JUDGE_MODEL", DEFAULT_JUDGE_MODEL) or "").strip()
-    return value or DEFAULT_JUDGE_MODEL
+    """``EVAL_JUDGE_MODEL``, else the model policy's ``security.judge_model``."""
+    value = str(os.getenv("EVAL_JUDGE_MODEL", "") or "").strip()
+    return value or _policy_judge_model()
 
 
 class AnthropicMessagesTransport:
-    """Minimal Messages API client for the judge.
+    """Messages API transport for the judge, through the provider router.
 
-    Uses the ``anthropic`` SDK when it is installed; otherwise a plain HTTPS
-    POST to ``/v1/messages`` with ``x-api-key`` and ``anthropic-version``.
-    Output is constrained with ``output_config.format`` (JSON schema). No
-    sampling parameters are sent. There is deliberately no refusal fallback
-    to another model: a judge's calibration belongs to one model, so a refusal
-    is reported as a judge failure instead of being silently re-routed.
+    The call goes through :class:`market_agent.providers.fallback.ProviderRouter`
+    with the Anthropic adapter: the model must be in ``config/model_policy.json``
+    (which prices it), the call is admitted by the model budget (OBS-05,
+    tenant ``system`` unless one is bound) and its spend is recorded in the
+    ledger. The adapter uses the ``anthropic`` SDK when it is installed;
+    otherwise a plain HTTPS POST to ``/v1/messages`` with ``x-api-key`` and
+    ``anthropic-version``. Output is constrained with ``output_config.format``
+    (JSON schema). No sampling parameters are sent. There is deliberately no
+    refusal fallback to another model: a judge's calibration belongs to one
+    model, so a refusal is reported as a judge failure instead of being
+    silently re-routed.
     """
 
     def __init__(self, *, api_key: str | None = None, model: str | None = None, timeout_seconds: float = 120.0,
                  url: str = ANTHROPIC_API_URL, anthropic_version: str = ANTHROPIC_VERSION,
-                 http_post: HttpPost | None = None, use_sdk: bool | None = None) -> None:
+                 http_post: HttpPost | None = None, use_sdk: bool | None = None, router: Any = None) -> None:
         key = api_key if api_key is not None else str(os.getenv("ANTHROPIC_API_KEY", "") or "")
         if not key.strip():
             raise JudgeError("ANTHROPIC_API_KEY is required for the model judge")
@@ -209,42 +223,49 @@ class AnthropicMessagesTransport:
         if use_sdk is None:
             use_sdk = http_post is None and _sdk_available()
         self._use_sdk = use_sdk
+        self._router = router
 
     @property
     def model_id(self) -> str:
         return self._model
 
+    def _get_router(self) -> Any:
+        if self._router is None:
+            from market_agent.ops.budget_ledger import SYSTEM_TENANT, current_tenant
+            from market_agent.providers.anthropic_adapter import AnthropicAdapter
+            from market_agent.providers.fallback import ProviderRouter
+
+            client = None if self._use_sdk else HttpMessagesClient(
+                api_key=self._api_key, timeout=self._timeout, url=self._url, anthropic_version=self._version,
+                http_post=self._http_post or _urllib_post)
+            adapter = AnthropicAdapter(client=client, api_key=self._api_key, timeout=self._timeout)
+            self._router = ProviderRouter({"anthropic": adapter}, budgeted=True, budget_path="evaluation",
+                                          budget_tenant=current_tenant(SYSTEM_TENANT))
+        return self._router
+
     def complete(self, *, system: str, user: str, output_schema: Mapping[str, Any], max_tokens: int) -> str:
-        output_config = {"format": {"type": "json_schema", "schema": dict(output_schema)}}
-        messages = [{"role": "user", "content": user}]
-        if self._use_sdk:
-            payload = self._complete_sdk(system, messages, output_config, max_tokens)
-        else:
-            body = json.dumps({"model": self._model, "max_tokens": max_tokens, "system": system,
-                               "messages": messages, "output_config": output_config}).encode("utf-8")
-            headers = {"x-api-key": self._api_key, "anthropic-version": self._version,
-                       "content-type": "application/json"}
-            try:
-                raw = (self._http_post or _urllib_post)(self._url, headers, body, self._timeout)
-                payload = json.loads(raw)
-            except JudgeError:
-                raise
-            except Exception as error:
-                raise JudgeError(f"judge request failed: {type(error).__name__}") from error
-        return _message_text(payload)
+        from market_agent.ops.budget_ledger import BudgetExhaustedError
+        from market_agent.providers.base import MalformedOutputError, ModelRequest, ProviderError
+        from market_agent.providers.policy import ModelPolicyError
 
-    def _complete_sdk(self, system: str, messages: list[dict[str, str]], output_config: Mapping[str, Any],
-                      max_tokens: int) -> Mapping[str, Any]:
-        import anthropic
-
-        client = anthropic.Anthropic(api_key=self._api_key, timeout=self._timeout)
         try:
-            message = client.messages.create(model=self._model, max_tokens=max_tokens, system=system,
-                                             messages=messages, output_config=output_config)
-        except anthropic.APIError as error:
+            response = self._get_router().complete(ModelRequest(
+                model=self._model, system=system, user=user, max_output_tokens=max_tokens,
+                json_schema=dict(output_schema)), agent="evaluation_judge")
+        except MalformedOutputError as error:
+            raise JudgeOutputError("judge output was truncated at max_tokens" if error.truncated
+                                   else f"judge output is malformed: {error}") from error
+        except ProviderError as error:
+            raise JudgeError(f"judge request failed: {error}") from error
+        except BudgetExhaustedError as error:
+            raise JudgeError(f"judge call refused by the model budget ({error.scope}): {error}") from error
+        except ModelPolicyError as error:
+            raise JudgeError(f"judge model is not usable: {error}") from error
+        except Exception as error:  # noqa: BLE001 - every transport failure is a judge failure
             raise JudgeError(f"judge request failed: {type(error).__name__}") from error
-        result: Mapping[str, Any] = message.to_dict()
-        return result
+        if not response.text.strip():
+            raise JudgeOutputError("judge response has no text")
+        return response.text
 
 
 def _sdk_available() -> bool:

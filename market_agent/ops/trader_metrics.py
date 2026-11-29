@@ -148,6 +148,21 @@ class TraderMetrics:
             "Model calls or decisions refused because a budget scope was exhausted",
             ("scope",),
         )
+        # OBS-05 ledger health: write/open/reserve failures, spend not yet
+        # persisted, and the fail-closed state (ledger unavailable or the
+        # unflushed-spend hard stop).
+        self.llm_budget_ledger_errors = r.counter(
+            "llm_budget_ledger_errors_total",
+            "Spend-ledger operations that failed, by kind (write, open, reserve, check)",
+            ("kind",),
+        )
+        self.llm_budget_unflushed = r.gauge(
+            "llm_budget_unflushed_usd", "Model spend in USD recorded in memory but not yet written to the ledger"
+        )
+        self.llm_budget_ledger_degraded = r.gauge(
+            "llm_budget_ledger_degraded",
+            "1 while the spend ledger fails closed (unavailable, or unflushed spend past the window), else 0",
+        )
         # Online evaluation drift (EVAL-11), from the drift file the online job writes
         self.online_eval_last_run = r.gauge(
             "online_eval_last_run_timestamp_seconds", "Unix time the online evaluation job last wrote its drift file"
@@ -454,6 +469,24 @@ def set_llm_budget_limit(scope: str, usd: float) -> None:
 def record_llm_budget_exhausted(scope: str) -> None:
     """``llm_budget_exhausted_total{scope}`` (OBS-05): one refusal by an exhausted scope."""
     metrics().llm_budget_exhausted.inc(labels={"scope": _label(scope)})
+
+
+@_never_raise
+def record_llm_budget_ledger_error(kind: str) -> None:
+    """``llm_budget_ledger_errors_total{kind}`` (OBS-05): one failed ledger operation."""
+    metrics().llm_budget_ledger_errors.inc(labels={"kind": _label(kind)})
+
+
+@_never_raise
+def set_llm_budget_unflushed(usd: float) -> None:
+    """``llm_budget_unflushed_usd`` (OBS-05): spend held in memory until the ledger accepts it."""
+    metrics().llm_budget_unflushed.set(max(0.0, float(usd or 0.0)))
+
+
+@_never_raise
+def set_llm_budget_ledger_degraded(degraded: bool) -> None:
+    """``llm_budget_ledger_degraded`` (OBS-05): 1 while the shared budget fails closed."""
+    metrics().llm_budget_ledger_degraded.set(1.0 if degraded else 0.0)
 
 
 @_never_raise

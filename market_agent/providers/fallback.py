@@ -13,14 +13,20 @@ allowed with a log line.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from market_agent.providers.base import ModelRequest, ModelResponse, ProviderAdapter, ProviderError
+from market_agent.providers.base import (
+    MalformedOutputError,
+    ModelRequest,
+    ModelResponse,
+    ProviderAdapter,
+    ProviderError,
+)
 from market_agent.providers.policy import ModelPolicy, model_policy
 
 _logger = logging.getLogger(__name__)
@@ -90,12 +96,37 @@ class FallbackGate:
         return None
 
 
-class ProviderRouter:
-    """Pick the adapter for a model from the policy; fall back only to gated models."""
+REPAIR_INSTRUCTION = (
+    "Your previous answer could not be used ({problem}). Answer again with exactly one JSON object that "
+    "matches the required schema, with no other text, and keep every string field short."
+)
 
-    def __init__(self, adapters: Mapping[str, ProviderAdapter], *, policy: ModelPolicy | None = None) -> None:
+
+def estimate_text_tokens(*texts: str) -> int:
+    """Input tokens for the budget projection: 4 characters per token, as the live path counts."""
+    return sum(len(text or "") // 4 + 1 for text in texts)
+
+
+class ProviderRouter:
+    """Pick the adapter for a model from the policy; fall back only to gated models.
+
+    With ``budgeted=True`` every attempt (primary, fallback, repair) is
+    admitted by :func:`market_agent.ops.budget_ledger.admit_call` before it is
+    sent (the projection is the prompt estimate plus ``max_output_tokens`` at
+    the model's policy price) and settled with its actual usage afterwards,
+    under ``budget_tenant`` (default: the bound tenant, else ``live``) and
+    ``budget_path``. A refusal raises
+    :class:`~market_agent.ops.budget_ledger.BudgetExhaustedError`, which is
+    not a :class:`ProviderError`: no fallback serves it, the caller fails.
+    """
+
+    def __init__(self, adapters: Mapping[str, ProviderAdapter], *, policy: ModelPolicy | None = None,
+                 budgeted: bool = False, budget_path: str = "provider", budget_tenant: str | None = None) -> None:
         self._adapters = dict(adapters)
         self._policy = policy
+        self.budgeted = bool(budgeted)
+        self.budget_path = budget_path
+        self.budget_tenant = budget_tenant
 
     @property
     def policy(self) -> ModelPolicy:
@@ -108,12 +139,37 @@ class ProviderRouter:
             raise ProviderError(f"no adapter configured for provider {provider}", provider=provider, retryable=False)
         return adapter
 
+    def _attempt(self, request: ModelRequest, *, agent: str) -> ModelResponse:
+        adapter = self.adapter_for(request.model)
+        if not self.budgeted:
+            return adapter.complete(request)
+        from market_agent.ops import budget_ledger
+
+        admission = budget_ledger.admit_call(
+            model=request.model, input_tokens=estimate_text_tokens(request.system, request.user),
+            output_tokens=request.max_output_tokens, tenant=self.budget_tenant, path=self.budget_path,
+            agent=agent or str(request.metadata.get("agent", "") or ""))
+        try:
+            response = adapter.complete(request)
+        except MalformedOutputError as error:
+            # The provider answered: its tokens were spent.
+            if error.response is not None:
+                admission.settle(usage=error.response.usage(), model=request.model)
+            else:
+                admission.release()
+            raise
+        except BaseException:
+            admission.release()
+            raise
+        admission.settle(usage=response.usage(), model=request.model)
+        return response
+
     def complete(self, request: ModelRequest, *, fallbacks: Sequence[str] = (),
-                 gate: FallbackGate | None = None, prompt_digest: str = "") -> ModelResponse:
+                 gate: FallbackGate | None = None, prompt_digest: str = "", agent: str = "") -> ModelResponse:
         """Primary first; on a retryable failure, each fallback the gate allows, in order."""
 
         try:
-            return self.adapter_for(request.model).complete(request)
+            return self._attempt(request, agent=agent)
         except ProviderError as error:
             if not error.retryable or not fallbacks:
                 raise
@@ -121,14 +177,54 @@ class ProviderRouter:
         for model_id in fallbacks:
             if gate is not None and not gate.check(prompt_digest, model_id).allowed:
                 continue
-            candidate = ModelRequest(model=model_id, system=request.system, user=request.user,
-                                     max_output_tokens=request.max_output_tokens,
-                                     temperature=request.temperature, json_schema=request.json_schema,
-                                     metadata=request.metadata)
+            candidate = replace(request, model=model_id)
             try:
-                return self.adapter_for(model_id).complete(candidate)
+                return self._attempt(candidate, agent=agent)
             except ProviderError as error:
                 last = error
                 if not error.retryable:
                     break
         raise last
+
+    def complete_json(self, request: ModelRequest, *, fallbacks: Sequence[str] = (),
+                      gate: FallbackGate | None = None, prompt_digest: str = "", agent: str = "",
+                      repairs: int = 1) -> tuple[dict[str, Any], ModelResponse]:
+        """:meth:`complete` and parse one JSON object, with up to ``repairs`` schema-repair retries.
+
+        Truncated output (``max_tokens``) and text that is not one JSON
+        object are both malformed: the request is sent again with the
+        problem (never the rejected text) appended. Still malformed after the
+        repairs raises :class:`MalformedOutputError`.
+        """
+        attempt = request
+        problem = ""
+        provider = ""
+        for remaining in range(max(0, int(repairs)), -1, -1):
+            try:
+                response = self.complete(attempt, fallbacks=fallbacks, gate=gate, prompt_digest=prompt_digest,
+                                         agent=agent)
+                data = json.loads(response.text)
+                if not isinstance(data, dict):
+                    raise ValueError("the answer is not a JSON object")
+                return data, response
+            except MalformedOutputError as error:
+                problem = "the output was truncated at the token limit" if error.truncated else str(error)
+                provider = error.provider
+            except ValueError as error:
+                problem = f"the output was not one valid JSON object ({type(error).__name__})"
+                provider = self.policy.model(attempt.model).provider
+            if remaining <= 0:
+                break
+            _logger.warning("model %s output malformed (%s); schema repair", attempt.model, problem)
+            attempt = replace(request, user=request.user + "\n\n" + REPAIR_INSTRUCTION.format(problem=problem))
+        raise MalformedOutputError(f"model output malformed after schema repair: {problem}", provider=provider)
+
+
+def default_adapters(*, anthropic_client: Any = None, openai_client: Any = None, timeout: float = 60.0,
+                     anthropic_api_key: str | None = None) -> dict[str, ProviderAdapter]:
+    """One adapter per policy provider; SDKs are imported only on first use."""
+    from market_agent.providers.anthropic_adapter import AnthropicAdapter
+    from market_agent.providers.openai_adapter import OpenAIAdapter
+
+    return {"anthropic": AnthropicAdapter(client=anthropic_client, api_key=anthropic_api_key, timeout=timeout),
+            "openai": OpenAIAdapter(client=openai_client, timeout=timeout)}

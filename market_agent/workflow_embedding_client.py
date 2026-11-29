@@ -169,10 +169,30 @@ class OpenAIEmbeddingClient:
         self._clock = clock
 
     def invoke(self, request: EmbeddingRequest) -> EmbeddingResponse:
-        admit_embedding_cost(request)
+        admission = admit_embedding_cost(request)
         if (request.model_id, request.dimensions) != (self._model_id, self._dimensions):
             raise EmbeddingNotDispatched("embedding request does not match configured transport")
         remaining = check_embedding_active(request, self._clock())
+        # OBS-05: the shared model budget admits the embedding call (reserving
+        # its upper-bound cost) and the ledger records what it cost.
+        from market_agent.ops import budget_ledger
+
+        try:
+            shared = budget_ledger.admit_call(
+                model=request.model_id, input_tokens=admission.input_tokens_upper_bound, path="embedding",
+                agent=f"embedding:{request.node}", trace_id=request.trace_id, request=None,
+                projected_usd=float(admission.reserved_cost_usd))
+        except budget_ledger.BudgetExhaustedError as exc:
+            raise EmbeddingNotDispatched(f"model budget refused the embedding call ({exc.scope})") from exc
+        try:
+            response = self._dispatch(request, remaining)
+        except BaseException:
+            shared.release()
+            raise
+        shared.settle(usage={"input_tokens": response.prompt_tokens}, cost_usd=response.estimated_cost_usd)
+        return response
+
+    def _dispatch(self, request: EmbeddingRequest, remaining: float) -> EmbeddingResponse:
         from openai import OpenAI
 
         client = OpenAI(api_key=self._api_key, timeout=remaining, max_retries=0)

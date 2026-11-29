@@ -401,9 +401,13 @@ def test_reconcile_missing_in_ledger_tokens_only_usage_and_bad_input(tmp_path, c
                                                            "model": "gpt-5.4-2026-03-05", "input_tokens": 100,
                                                            "output_tokens": 50, "num_model_requests": 2}]}]}
     lines = parse_invoice(_write(tmp_path / "usage.json", json.dumps(usage_page)))
-    result = reconcile([{"day": "2026-11-27", "model": "gpt-5.4", "cost_usd": 1.0, "input_tokens": 100,
-                         "output_tokens": 50, "calls": 2}], lines)
-    assert result.ok and result.rows[0]["invoice_input_tokens"] == 100 and result.rows[0]["invoice_usd"] is None
+    ledger_rows = [{"day": "2026-11-27", "model": "gpt-5.4", "cost_usd": 1.0, "input_tokens": 100,
+                    "output_tokens": 50, "calls": 2}]
+    result = reconcile(ledger_rows, lines)
+    # A tokens-only export cannot verify dollars: not ok unless accepted explicitly.
+    assert not result.ok and result.rows[0]["status"] == "unverifiable" and not result.discrepancies
+    assert result.rows[0]["invoice_input_tokens"] == 100 and result.rows[0]["invoice_usd"] is None
+    assert reconcile(ledger_rows, lines, allow_unverifiable=True).ok
     result = reconcile([], parse_invoice(SAMPLES / "openai_costs_sample.csv"))
     assert {row["status"] for row in result.rows} == {"missing_in_ledger"}
     with pytest.raises(InvoiceFormatError):
@@ -443,7 +447,7 @@ def test_budget_alert_rules_reference_exported_metrics_and_runbooks(_clean_budge
     exported = {line.split(" ")[2] for line in _clean_budget_env.render().splitlines() if line.startswith("# TYPE ")}
     alerts = [rule for group in rules["groups"] for rule in group["rules"]]
     assert {rule["alert"] for rule in alerts} == {"ModelBudgetAbove80Percent", "ModelBudgetHardStop",
-                                                  "ModelRequestBudgetRefusals"}
+                                                  "ModelRequestBudgetRefusals", "ModelBudgetLedgerDegraded"}
     for rule in alerts:
         assert rule["labels"]["severity"] in {"warning", "critical"}
         assert (ROOT / rule["annotations"]["runbook_url"]).is_file()

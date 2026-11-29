@@ -94,7 +94,7 @@ def test_no_evidence_means_not_supported_without_a_model_call():
 
 
 def test_anthropic_transport_posts_messages_request_without_network(monkeypatch):
-    monkeypatch.setenv("EVAL_JUDGE_MODEL", "claude-test-judge")
+    monkeypatch.setenv("EVAL_JUDGE_MODEL", "claude-sonnet-5-5")
     sent = {}
 
     def http_post(url, headers, body, timeout):
@@ -109,7 +109,7 @@ def test_anthropic_transport_posts_messages_request_without_network(monkeypatch)
     assert sent["headers"]["x-api-key"] == "test-key"
     assert sent["headers"]["anthropic-version"] == "2023-06-01"
     body = sent["body"]
-    assert body["model"] == "claude-test-judge" and body["system"] == "sys"
+    assert body["model"] == "claude-sonnet-5-5" and body["system"] == "sys"
     assert body["messages"] == [{"role": "user", "content": "usr"}]
     assert body["output_config"]["format"]["type"] == "json_schema"
     assert "temperature" not in body
