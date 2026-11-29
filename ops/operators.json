@@ -1,0 +1,10 @@
+{
+  "schema_version": "ops-operator-registry-v1",
+  "documentation": [
+    "Registered operators for the dry-run exit gate (blueprint 12.1); see market_agent/ops/exit_gate/operators.py and ops/runbooks/exit-gate.md.",
+    "Only drills and alert receipts recorded for a registered operator count. One entry per real person: {operator_id, name, github, os_users, token_sha256}. operator_id, name, github, every os_users entry and every token_sha256 are unique across entries; shared accounts (root, the service users, the recorder account agent-trader-recorder) are refused.",
+    "The exit-gate recorder authenticates the operator by SUDO_USER (mapped through os_users) when run as: sudo -u agent-trader-recorder python -m market_agent.ops.exit_gate ..., or by --operator-token-file whose sha256 is listed in token_sha256. Generate a token with: python -c \"import secrets,hashlib;t=secrets.token_urlsafe(32);print(t);print(hashlib.sha256(t.encode()).hexdigest())\"",
+    "Changes to this file need code-owner review (.github/CODEOWNERS)."
+  ],
+  "operators": []
+}

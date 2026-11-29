@@ -21,7 +21,17 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Mapping, Optional, Sequence
 
-from market_agent.ops.exit_gate.drills import DEFAULT_DRILLS_DIR, DrillSet, load_drills, parse_time
+from market_agent.ops.exit_gate.drills import (
+    DEFAULT_DRILLS_DIR,
+    RECORDER_KEY_ENV,
+    DrillSet,
+    RecorderKeyError,
+    load_drills,
+    load_recorder_key,
+    parse_time,
+    recorder_key_path,
+)
+from market_agent.ops.exit_gate.operators import DEFAULT_OPERATORS, load_operators
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = REPOSITORY_ROOT / "config" / "exit_gate.json"
@@ -116,6 +126,8 @@ class GateContext:
     security_coverage: list[Path] = field(default_factory=list)
     security_changes: Optional[Path] = None
     security_surface_inventory: Optional[Path] = None
+    operators_path: Path = DEFAULT_OPERATORS
+    recorder_key_file: Optional[Path] = None
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
 
     @classmethod
@@ -211,8 +223,35 @@ class GateContext:
     # ------------------------------------------------------------------ drills and evidence files
 
     @cached_property
+    def recorder(self) -> tuple[Optional[bytes], str]:
+        """(recorder key, problem): records and boundary runs verify only with the recorder key."""
+
+        path = self.recorder_key_file or recorder_key_path(self.env)
+        if path is None:
+            return None, f"{RECORDER_KEY_ENV} is not set (run the check as the recorder service user)"
+        try:
+            return load_recorder_key(path), ""
+        except RecorderKeyError as error:
+            return None, str(error)
+
+    @property
+    def recorder_key(self) -> Optional[bytes]:
+        return self.recorder[0]
+
+    @cached_property
+    def operators(self) -> tuple[Any, str]:
+        """(operator registry, problem)."""
+
+        try:
+            return load_operators(self.operators_path), ""
+        except ValueError as error:
+            return None, str(error)
+
+    @cached_property
     def drills(self) -> DrillSet:
-        return load_drills(self.drills_dir, since=self.since)
+        registry, problem = self.operators
+        return load_drills(self.drills_dir, since=self.since, key=self.recorder_key, operators=registry,
+                           operators_problem=problem)
 
     def json_files(self, directory: Path) -> list[tuple[Path, dict[str, Any]]]:
         out: list[tuple[Path, dict[str, Any]]] = []

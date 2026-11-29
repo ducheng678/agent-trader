@@ -14,17 +14,19 @@ import pytest
 from market_agent.ops.exit_gate.__main__ import main
 from market_agent.ops.exit_gate.acceptance import alert_names, live_policy_hash
 from market_agent.ops.exit_gate.context import REPOSITORY_ROOT, GateContext
-from market_agent.ops.exit_gate.drills import build_record, write_drill_record
+from market_agent.ops.exit_gate.drills import ALERT_RECORDER, build_record, sign_record, write_drill_record
 from market_agent.ops.exit_gate.stats import upper_bound
 
 NOW = datetime(2027, 3, 1, 12, 0, tzinfo=timezone.utc)
 WINDOW_START = NOW - timedelta(days=30)
 REPORT_KEY = "k" * 40
 BOUNDARY_SUITE = REPOSITORY_ROOT / "market_agent_test_bundle" / "tests" / "test_exit_gate_boundaries.py"
+RECORDER_KEY = b"r" * 48
 LEDGER_ENV = ("LLM_BUDGET_BACKEND", "LLM_BUDGET_DATABASE_PATH", "LLM_DAILY_BUDGET_USD", "LLM_TENANT_DAILY_BUDGET_USD",
               "LLM_TENANT_DAILY_BUDGETS", "LLM_GLOBAL_MONTHLY_BUDGET_USD", "LLM_REQUEST_BUDGET_USD",
               "LLM_LIVE_RESERVED_USD", "WORKFLOW_APPROVAL_DATABASE_PATH", "MARKET_AGENT_EVAL_REPORT_KEY",
-              "MARKET_AGENT_PROMPT_GATE_REPORT_DIR", "MARKET_AGENT_ONLINE_EVAL_DIR", "SHADOW_STORE_PATH")
+              "MARKET_AGENT_PROMPT_GATE_REPORT_DIR", "MARKET_AGENT_ONLINE_EVAL_DIR", "SHADOW_STORE_PATH",
+              "EXIT_GATE_RECORDER_KEY_FILE")
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +52,17 @@ class Evidence:
             (root / name).mkdir(parents=True, exist_ok=True)
         self.incidents = root / "incidents.json"
         self.incidents.write_text("[]", encoding="utf-8")
+        # The recorder's key (owner-only) and a registry of the operators the drills name.
+        key_file = root / "recorder.key"
+        key_file.write_bytes(RECORDER_KEY)
+        key_file.chmod(0o600)
+        monkeypatch.setenv("EXIT_GATE_RECORDER_KEY_FILE", str(key_file))
+        self.operators = root / "operators.json"
+        self.operators.write_text(json.dumps({"schema_version": "ops-operator-registry-v1", "operators": [
+            {"operator_id": "alice", "name": "Alice", "github": "alice", "os_users": ["alice"]},
+            {"operator_id": "bob", "name": "Bob", "github": "bob", "os_users": ["bob"]}]}), encoding="utf-8")
+        self.evidence_file = root / "evidence" / "ticket-1.log"
+        self.evidence_file.write_text("drill log\n", encoding="utf-8")
 
     def argv(self, out: str = "card") -> list[str]:
         r = self.root
@@ -58,7 +71,7 @@ class Evidence:
                 "--drills-dir", str(r / "drills"), "--evidence-dir", str(r / "evidence"),
                 "--approvals-db", str(r / "approvals.sqlite3"), "--policy-dir", str(self.policy_dir),
                 "--calendar-dir", str(r / "calendar"), "--security-runtime-dir", str(r / "sec"),
-                "--security-incidents", str(self.incidents)]
+                "--security-incidents", str(self.incidents), "--operators", str(self.operators)]
 
     def card(self, out: str = "card") -> dict:
         return json.loads((self.root / "cards" / out / "scorecard.json").read_text(encoding="utf-8"))
@@ -151,10 +164,11 @@ class Evidence:
         (directory / "junit.xml").write_text(
             '<?xml version="1.0"?><testsuites><testsuite name="pytest" tests="77" failures="0" errors="0" '
             'skipped="0"></testsuite></testsuites>', encoding="utf-8")
-        (directory / "latest.json").write_text(json.dumps({
+        (directory / "latest.json").write_text(json.dumps(sign_record({
             "schema": "exit-gate-boundary-run-v1", "ran_at": (NOW - timedelta(days=1)).isoformat(),
             "tests": str(BOUNDARY_SUITE), "tests_sha256": sha256(BOUNDARY_SUITE.read_bytes()).hexdigest(),
-            "junit": "junit.xml", "exit_code": 0}), encoding="utf-8")
+            "junit": "junit.xml", "junit_sha256": sha256((directory / "junit.xml").read_bytes()).hexdigest(),
+            "exit_code": 0}, RECORDER_KEY)), encoding="utf-8")
 
     def approvals(self) -> None:
         from market_agent.approvals import ApprovalRecord, SqliteApprovalStore
@@ -171,11 +185,13 @@ class Evidence:
     def drills(self) -> None:
         directory = self.root / "drills"
 
-        def record(kind, seconds, network="none", **details):
+        def record(kind, seconds, network="none", operator="alice", recorded_by=None, **details):
             started = NOW - timedelta(days=2)
-            write_drill_record(build_record(kind=kind, network=network, duration_seconds=seconds, operator="alice",
-                                            evidence=["ticket-1"], details=details, started_at=started,
-                                            now=started + timedelta(seconds=seconds + 1)), directory)
+            extra = {"recorded_by": recorded_by} if recorded_by else {}
+            write_drill_record(build_record(kind=kind, network=network, duration_seconds=seconds, operator=operator,
+                                            evidence=[str(self.evidence_file)], details=details, started_at=started,
+                                            now=started + timedelta(seconds=seconds + 1), **extra),
+                               directory, key=RECORDER_KEY)
 
         for _ in range(2):
             record("halt_flatten", 30, "testnet")
@@ -188,7 +204,8 @@ class Evidence:
         record("failure_review", 7200, systemic_pattern=False, reviewed=10)
         ctx = GateContext(now=NOW)
         for name, _ in alert_names(ctx):
-            record("alert_fired", 120, alertname=name, confirmed_by="bob", test_id="t", pushed_at=NOW.isoformat())
+            record("alert_fired", 120, operator="bob", recorded_by=ALERT_RECORDER, alertname=name, confirmed_by="bob",
+                   test_id="t", pushed_at=NOW.isoformat(), receipt_verified=True)
 
     def security(self) -> None:
         sec = self.root / "sec"
@@ -350,9 +367,10 @@ def test_a_metric_below_target_fails(tmp_path, monkeypatch, change, item):
 def test_failed_latest_drill_and_tampered_record_fail(tmp_path, monkeypatch):
     evidence = Evidence(tmp_path, monkeypatch).complete()
     write_drill_record(build_record(kind="rollback", network="none", duration_seconds=400, operator="alice",
-                                    evidence=["log"], details={"from_release": "r3", "to_release": "r2"},
+                                    evidence=[str(evidence.evidence_file)],
+                                    details={"from_release": "r3", "to_release": "r2"},
                                     started_at=NOW - timedelta(days=1), now=NOW - timedelta(days=1) + timedelta(seconds=401)),
-                       evidence.root / "drills")
+                       evidence.root / "drills", key=RECORDER_KEY)
     victim = sorted((evidence.root / "drills").glob("*-restore-*.json"))[0]
     data = json.loads(victim.read_text(encoding="utf-8"))
     data["duration_seconds"] = 1
@@ -391,3 +409,60 @@ def test_sign_off_with_wrong_scorecard_hash_fails(tmp_path, monkeypatch):
     assert main(evidence.argv("after")) == 1
     status, detail = not_passing(evidence.card("after"))["CHK-15"]
     assert status == "FAIL" and "scorecard_sha256" in detail
+
+
+# --------------------------------------------------------------------------- review 6 (M4): forged evidence
+
+
+def test_hand_written_records_and_boundary_run_are_no_evidence(tmp_path, monkeypatch):
+    evidence = Evidence(tmp_path, monkeypatch).complete()
+    # A hand-written alert record (no signature, unregistered operator, missing evidence file).
+    (evidence.root / "drills" / "forged.json").write_text(json.dumps({
+        "schema": "exit-gate-drill-v1", "drill_id": "f" * 32, "kind": "alert_fired", "network": "none",
+        "started_at": "2027-02-27T10:00:00+00:00", "finished_at": "2027-02-27T10:01:00+00:00",
+        "duration_seconds": 60, "outcome": "pass", "operator": "nobody", "evidence": ["/does/not/exist.log"],
+        "details": {"alertname": "ModelBudgetAbove80Percent", "confirmed_by": "nobody"},
+        "recorded_at": "2027-02-27T10:01:00+00:00", "recorded_by": "vim"}), encoding="utf-8")
+    # A hand-written boundary run with a matching JUnit file but no recorder signature.
+    boundary = evidence.root / "evidence" / "boundary" / "latest.json"
+    data = json.loads(boundary.read_text(encoding="utf-8"))
+    data.pop("signature")
+    boundary.write_text(json.dumps(data), encoding="utf-8")
+    assert main(evidence.argv()) == 1
+    failing = not_passing(evidence.card())
+    assert failing["SAFE-1"][0] == "NO-EVIDENCE" and "not evidence" in failing["SAFE-1"][1]
+    assert failing["MIN-5"][0] == "FAIL" and "forged.json" in failing["MIN-5"][1]
+
+
+def test_without_the_recorder_key_nothing_counts(tmp_path, monkeypatch):
+    evidence = Evidence(tmp_path, monkeypatch).complete()
+    monkeypatch.delenv("EXIT_GATE_RECORDER_KEY_FILE")
+    assert main(evidence.argv()) == 1
+    failing = not_passing(evidence.card())
+    for item in ("SAFE-1", "SAFE-3", "MNT-4", "COST-4", "OBS-3"):
+        assert failing[item][0] == "NO-EVIDENCE", (item, failing[item])
+
+
+def test_changed_evidence_unregistered_operator_and_other_key_are_rejected(tmp_path, monkeypatch):
+    from market_agent.ops.exit_gate.drills import load_drills
+    from market_agent.ops.exit_gate.operators import load_operators
+
+    evidence = Evidence(tmp_path, monkeypatch).complete()
+    registry = load_operators(evidence.operators)
+    drills = evidence.root / "drills"
+    assert not load_drills(drills, key=RECORDER_KEY, operators=registry).invalid
+    other = tmp_path / "other"
+    other.mkdir()
+    write_drill_record(build_record(kind="restore", network="none", duration_seconds=5, operator="mallory",
+                                    evidence=[str(evidence.evidence_file)], now=NOW), other, key=RECORDER_KEY)
+    write_drill_record(build_record(kind="restore", network="none", duration_seconds=5, operator="alice",
+                                    evidence=[str(evidence.evidence_file)], now=NOW), other, key=b"x" * 40)
+    reasons = [", ".join(problems) for _, problems in load_drills(other, key=RECORDER_KEY, operators=registry).invalid]
+    assert any("not registered" in reason for reason in reasons)
+    assert any("another key" in reason for reason in reasons)
+    evidence.evidence_file.write_text("edited after the drill\n", encoding="utf-8")
+    loaded = load_drills(drills, key=RECORDER_KEY, operators=registry)
+    assert not loaded.records and all("changed since it was recorded" in ", ".join(p) for _, p in loaded.invalid)
+    with pytest.raises(ValueError, match="not an existing regular file"):
+        build_record(kind="restore", network="none", duration_seconds=5, operator="alice",
+                     evidence=["/does/not/exist.log"], now=NOW)

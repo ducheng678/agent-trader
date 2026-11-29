@@ -619,6 +619,11 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                         error="rate_limited", message="rate limit exceeded", request_id=request_id,
                         details={"retry_after_seconds": ip_decision.retry_after_seconds})),
                         headers={"Retry-After": str(ip_decision.retry_after_seconds)})
+            watcher = getattr(resolved_container, "config_version_watcher", None)
+            if watcher is not None:
+                # ENG-09 request boundary: a staged configuration version applies
+                # before this request is handled, never in the middle of one.
+                watcher.apply_pending()
             if response is None:
                 try:
                     response = await call_next(request)

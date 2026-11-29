@@ -122,6 +122,24 @@ def test_stage_definitions_point_at_existing_overlays():
         assert "ExecReload=/bin/kill -HUP $MAINPID" in (ROOT / "deploy/systemd" / unit).read_text(encoding="utf-8")
 
 
+def exit_gate_scorecard(verdict: str = "PASS") -> dict:
+    """A well-formed exit-gate-scorecard-v1 with the given verdict."""
+
+    status = "PASS" if verdict == "PASS" else "FAIL"
+
+    def section(name: str) -> dict:
+        return {"id": name, "name": name, "question": "?", "status": status,
+                "items": [{"id": f"{name}-1", "title": "t", "status": status, "detail": "d",
+                           "artifacts": ["a"], "measured": {}}]}
+
+    return {"schema": "exit-gate-scorecard-v1", "generated_at": "2027-03-01T12:00:00+00:00", "since": None,
+            "code_revision": COMMIT, "verdict": verdict, "evidence_verdict": verdict, "shadow_window": None,
+            "config": {"path": "config/exit_gate.json", "sha256": "c" * 64},
+            "dimensions": [section(name) for name in ("reliability", "action_safety", "security", "observability",
+                                                      "maintainability", "cost")],
+            "minimum_evidence": section("minimum_evidence"), "checklist": section("checklist"), "rule": "r"}
+
+
 def _key(tmp_path: Path) -> bytes:
     path = tmp_path / "promotion.key"
     path.write_bytes(os.urandom(32).hex().encode("ascii"))
@@ -135,7 +153,8 @@ def test_production_needs_a_signed_staging_run_and_a_scorecard(tmp_path):
     _release(root, version)
     key = _key(tmp_path)
     scorecard = tmp_path / "scorecard.json"
-    scorecard.write_text(json.dumps({"release_version": version, "gate": "pass"}), encoding="utf-8")
+    scorecard.write_text(json.dumps(exit_gate_scorecard()), encoding="utf-8")
+    digest = manifests.sha256_file(scorecard)
 
     with pytest.raises(promotion.PromotionError, match="never promoted to staging"):
         promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard, key=key)
@@ -149,14 +168,31 @@ def test_production_needs_a_signed_staging_run_and_a_scorecard(tmp_path):
     with pytest.raises(promotion.PromotionError, match="needs --scorecard"):
         promotion.promote(version, "production", by="alice", root=root, key=key)
     with pytest.raises(promotion.PromotionError, match="signed record"):
-        promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard)
+        promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard,
+                          scorecard_sha256=digest)
     wrong = tmp_path / "wrong.json"
     wrong.write_text(json.dumps({"release": "0.1.0"}), encoding="utf-8")
     with pytest.raises(promotion.PromotionError, match="scorecard is for release 0.1.0"):
         promotion.promote(version, "production", by="alice", root=root, scorecard=wrong, key=key)
+    # Review 6 (M4): any JSON is not a scorecard; a FAIL verdict does not promote; it is referenced by hash.
+    for body, message in (({}, "not a valid exit-gate scorecard"),
+                          ({"schema": "exit-gate-scorecard-v1", "verdict": "PASS"}, "not a valid exit-gate scorecard"),
+                          (dict(exit_gate_scorecard(), verdict="FAIL"), "does not follow"),
+                          (exit_gate_scorecard("FAIL"), "verdict is 'FAIL'")):
+        wrong.write_text(json.dumps(body), encoding="utf-8")
+        with pytest.raises(promotion.PromotionError, match=message):
+            promotion.promote(version, "production", by="alice", root=root, scorecard=wrong, key=key,
+                              scorecard_sha256=manifests.sha256_file(wrong))
+    with pytest.raises(promotion.PromotionError, match="--scorecard-sha256"):
+        promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard, key=key)
+    with pytest.raises(promotion.PromotionError, match="not the referenced"):
+        promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard, key=key,
+                          scorecard_sha256="0" * 64)
 
-    entry = promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard, key=key)
-    assert entry["hmac"] and entry["scorecard"]["sha256"] == manifests.sha256_file(scorecard)
+    entry = promotion.promote(version, "production", by="alice", root=root, scorecard=scorecard, key=key,
+                              scorecard_sha256=digest)
+    assert entry["hmac"] and entry["scorecard"]["sha256"] == digest
+    assert entry["scorecard"]["verdict"] == "PASS" and entry["scorecard"]["schema"] == "exit-gate-scorecard-v1"
     assert promotion.load_stages(root)["production"].release == version
     entries = promotion.read_entries(root / promotion.PROMOTIONS_FILE)
     assert [e["action"] for e in entries] == ["promote", "ran", "ran", "promote"]
@@ -317,18 +353,26 @@ def test_risk_direction_rules():
         {"preset": "live", "hash": "a" * 64, "direction": "looser", "author": "x"},
         {"preset": "live", "hash": "b" * 64, "direction": "looser", "author": "x", "second_approver": "y"},
         {"preset": "live", "hash": "c" * 64, "direction": "tighter", "author": "x"},
+        {"preset": "live", "hash": "d" * 64, "direction": "tighter", "author": "x", "second_approver": "x"},
+        {"preset": "live", "hash": "e" * 64, "direction": "tighter", "author": "x", "second_approver": "y"},
     ]
     assert not cv.approved_policy_release("live", "a" * 64, releases)
     assert cv.approved_policy_release("live", "b" * 64, releases)
-    assert cv.approved_policy_release("live", "c" * 64, releases)
-    assert not cv.approved_policy_release("testnet", "c" * 64, releases)
+    # Review 6 (M5): a computed loosening needs a second approver whatever the label says.
+    assert not cv.approved_policy_release("live", "c" * 64, releases)
+    assert not cv.approved_policy_release("live", "d" * 64, releases)
+    assert cv.approved_policy_release("live", "e" * 64, releases)
+    assert cv.approved_policy_release("live", "c" * 64, releases, loosens=False)
+    assert not cv.approved_policy_release("live", "a" * 64, releases, loosens=False)
+    assert not cv.approved_policy_release("testnet", "c" * 64, releases, loosens=False)
 
 
 def test_rollback_drill_switches_in_under_five_minutes():
     drill = _script("rollback_drill")
     report = drill.run_offline_drill()
     assert report["passed"], report
-    assert report["trigger"] == "sighup"
+    assert report["trigger"] == "sighup" and report["measured_to"] == "applied"
+    assert all(step["state"] == "applied" for step in report["steps"]), report
     assert report["worst_seconds"] < cv.ROLLBACK_TARGET_SECONDS
     periodic = drill.run_offline_drill(use_signal=False, interval_seconds=1.0)
     assert periodic["passed"] and periodic["trigger"] == "periodic", periodic

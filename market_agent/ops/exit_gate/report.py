@@ -59,6 +59,76 @@ def build_scorecard(ctx: GateContext, *, repo_root: Path = REPOSITORY_ROOT) -> d
     }
 
 
+SCORECARD_SECTIONS = ("reliability", "action_safety", "security", "observability", "maintainability", "cost")
+_HEX64 = frozenset("0123456789abcdef")
+
+
+def _section_problems(name: str, section: Any) -> list[str]:
+    from market_agent.ops.exit_gate.model import STATUSES
+
+    if not isinstance(section, Mapping):
+        return [f"{name} is not an object"]
+    problems: list[str] = []
+    items = section.get("items")
+    if not isinstance(items, list) or not items:
+        return [f"{name} has no items"]
+    statuses = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping) or not str(item.get("id") or "").strip():
+            problems.append(f"{name} item {index} has no id")
+            continue
+        if item.get("status") not in STATUSES:
+            problems.append(f"{name} item {item.get('id')} has an unknown status")
+        if not isinstance(item.get("artifacts"), list) or not isinstance(item.get("detail"), str):
+            problems.append(f"{name} item {item.get('id')} needs detail and artifacts")
+        statuses.append(str(item.get("status")))
+    if section.get("status") != combine(statuses):
+        problems.append(f"{name} status {section.get('status')!r} does not follow from its items")
+    return problems
+
+
+def scorecard_problems(card: Any) -> list[str]:
+    """Every reason ``card`` is not a well-formed ``exit-gate-scorecard-v1`` (empty when it is).
+
+    Structure (schema, time, config hash, the six dimensions, minimum
+    evidence, checklist; every item with id, status, detail and artifacts)
+    and consistency: each section's status is the roll-up of its items and
+    ``verdict`` is ``PASS`` exactly when every section is. A hand-written
+    ``{}`` or ``{"verdict": "PASS"}`` fails.
+    """
+
+    from market_agent.ops.exit_gate.drills import parse_time
+
+    if not isinstance(card, Mapping):
+        return ["not a JSON object"]
+    if card.get("schema") != SCORECARD_SCHEMA:
+        return [f"schema must be {SCORECARD_SCHEMA}"]
+    problems: list[str] = []
+    if parse_time(card.get("generated_at")) is None:
+        problems.append("generated_at must be an ISO timestamp with a timezone")
+    for key in ("verdict", "evidence_verdict"):
+        if card.get(key) not in (PASS, FAIL):
+            problems.append(f"{key} must be PASS or FAIL")
+    config = card.get("config")
+    digest = str((config or {}).get("sha256") or "") if isinstance(config, Mapping) else ""
+    if len(digest) != 64 or not set(digest) <= _HEX64:
+        problems.append("config.sha256 must be a SHA-256")
+    dimensions = card.get("dimensions")
+    if not isinstance(dimensions, list) or [d.get("id") if isinstance(d, Mapping) else None
+                                            for d in dimensions] != list(SCORECARD_SECTIONS):
+        problems.append("dimensions must be the six dimensions in order: " + ", ".join(SCORECARD_SECTIONS))
+        dimensions = []
+    sections = [*dimensions, card.get("minimum_evidence"), card.get("checklist")]
+    names = [*SCORECARD_SECTIONS, "minimum_evidence", "checklist"]
+    for name, section in zip(names, sections):
+        problems.extend(_section_problems(name, section))
+    if not problems:
+        overall = PASS if all(section["status"] == PASS for section in sections) else FAIL
+        if card.get("verdict") != overall:
+            problems.append(f"verdict {card.get('verdict')} does not follow from the sections ({overall})")
+    return problems
+
+
 def _link(artifact: str, base: Optional[Path]) -> str:
     if "://" in artifact:
         return f"[{artifact}]({artifact})"

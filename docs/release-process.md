@@ -69,7 +69,8 @@ Production starts in the `shadow` preset (go-live ladder stage 2). Moving to
 ```bash
 python scripts/release/promote.py promote 0.2.0 --to staging --by alice
 python scripts/release/promote.py ran 0.2.0 --stage staging --hours 336 --by alice --evidence staging-run.json
-python scripts/release/promote.py promote 0.2.0 --to production --by alice --scorecard scorecard.json
+python scripts/release/promote.py promote 0.2.0 --to production --by alice --scorecard scorecard.json \
+  --scorecard-sha256 "$(sha256sum scorecard.json | cut -d' ' -f1)"
 python scripts/release/promote.py verify        # chain and signatures
 python scripts/release/promote.py status        # stage pins
 ```
@@ -86,8 +87,17 @@ Production refuses a release unless:
 2. it was promoted to staging **and** a staging run of at least
    `min_prior_stage_hours` (336 h, the proposed two-week testnet run) is
    recorded for the same configuration version;
-3. a scorecard is attached (its SHA-256 is recorded; a `release` or
-   `release_version` field in it must name the release);
+3. the dry-run exit-gate scorecard is attached
+   (`python -m market_agent.ops.exit_gate check`, see
+   [ops/runbooks/exit-gate.md](../ops/runbooks/exit-gate.md)): it must
+   validate as `exit-gate-scorecard-v1` (every dimension, the minimum
+   evidence and the checklist present, each section's status the roll-up of
+   its items, the verdict the roll-up of the sections; `{}` or a hand-written
+   `{"verdict": "PASS"}` is refused), its verdict must be `PASS`, and it is
+   referenced by its SHA-256 (`--scorecard-sha256`, the hash the go/no-go
+   reviewers signed off). The record keeps the hash, verdict, generation time
+   and code revision; a `release` or `release_version` field in the scorecard
+   must name the release;
 4. the record is signed, and only signed staging records count as evidence.
 
 ## 5. Rollback by configuration version (no redeploy)
@@ -105,11 +115,36 @@ the trader once it calls the reload hook below) watches a
 (`systemctl reload agent-trader-trader agent-trader-backend`, or
 `docker compose kill -s SIGHUP trader backend`) and every
 `MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS` (default 30, at most 300). On a
-change it checks the target release and then switches, under one lock and
-together, `SECURITY_POLICY_PRESET`, `LIVE_PROMPT_RELEASE`,
-`LIVE_PROMPT_RELEASE_DIGEST` and `MODEL_POLICY_PATH` (the release's model
-policy snapshot). It writes `<pointer>.status/<process>.json` with the time it
-applied the switch.
+change the watcher thread checks the target release and **stages** it; it
+never writes the environment itself. The process applies the staged release
+at a boundary of its own work:
+
+* the **trader** between iterations of its main loop (after the loop's wait;
+  staging wakes the loop early), so no decision runs half on one release and
+  half on the other;
+* the **backend** before it handles the next request.
+
+Applying runs under `config_version_lock`: it sets `SECURITY_POLICY_PRESET`,
+`LIVE_PROMPT_RELEASE`, `LIVE_PROMPT_RELEASE_DIGEST`, `MODEL_POLICY_PATH` (the
+release's model policy snapshot), `MARKET_AGENT_RELEASE` and
+`MARKET_AGENT_CONFIG_VERSION` together and calls the process's `on_switch`.
+The trader's re-runs its startup checks (`validate_live_runtime_config`, the
+live prompt pin verification and fallback-model gate), loads the active
+security policy of the new preset, the model policy snapshot and the prompt
+release, rebuilds its pre-trade guard (`rebuilt_risk_guard`, keeping the
+order-rate window) and the engine's prompt release and model defaults
+(`reload_live_release`); everything is built before anything is installed.
+The backend's checks the policy, model policy and prompt release
+(`config_version.runtime_checks`).
+
+`<pointer>.status/<process>.json` says `staged`, then `applied` (with
+`applied_at` and the seconds since `set_at`) only once `on_switch` returned.
+If it raises, the environment is restored, the process keeps its release,
+the status says `rejected` with the reason,
+`market_agent_config_version_apply_failures` (backend) and
+`trader_config_version_apply_failures` / `trader_config_version_rejected`
+(trader) count it, readiness reports `config_version: degraded`, and the same
+pointer is not retried until it is written again.
 
 To roll back:
 
@@ -121,8 +156,10 @@ python scripts/release/promote.py rollback 0.1.0 --stage production \
 ```
 
 The command makes the same checks first, writes the pointer, signals the
-processes, waits for the status file and records the rollback with its switch
-time.
+processes, waits until `--process` reports the release **applied** (staged
+does not count; a `rejected` status fails at once) and records the rollback
+with that time. In production it needs `RELEASE_PROMOTION_KEY_FILE`: it
+verifies the promotion history with it and signs the rollback record.
 
 A pointer is **refused** (the process keeps running its current release,
 readiness reports `config_version: degraded`, and the
@@ -138,9 +175,19 @@ readiness reports `config_version: degraded`, and the
 * the live prompt release is withdrawn or its digest differs;
 * the switch would **loosen any risk limit** (leverage, notional ratios and
   caps, loss and drawdown limits, order rate, planned loss, symbol allowlist,
-  environment overrides) and the target preset's hash is not an approved
-  release in `security/policy/releases.json` (a `looser` release needs its
-  `second_approver`). Rollbacks may always tighten.
+  environment overrides) and the target preset's hash is not a release in
+  `security/policy/releases.json` with a `second_approver` other than its
+  author. The loosening is computed from the two presets' risk sections; the
+  release's `direction` label does not matter (a release labelled `tighter`
+  that is looser still needs the second approver). Rollbacks may always
+  tighten;
+* in the **production stage** (a strict process, `MARKET_AGENT_ENVIRONMENT`
+  other than `staging`) the release has no signed `promote` record into
+  `production` for its configuration version in `deploy/promotions.jsonl`, and
+  no signed production `rollback` record (it was never active there). Unsigned
+  lines never count, and a history whose hash chain (or, where the process has
+  `RELEASE_PROMOTION_KEY_FILE`, whose HMACs) does not verify admits nothing.
+  The pointer is not a way around staged promotion.
 
 ### Drill
 
@@ -151,23 +198,34 @@ python scripts/release/rollback_drill.py --live --pointer <path> --to <version> 
 ```
 
 The offline drill builds two releases from the working tree in a temporary
-store, runs the same watcher the processes run, switches to the second
-release and back and fails unless each switch completes in under 300 s. The
-live drill switches running processes to `--to` and back. The test suite runs
-the offline drill (`test_eng09_release.py`).
+store, runs the same watcher the processes run (its thread stages, the
+drill's loop applies with `runtime_checks`), switches to the second release
+and back and fails unless each switch is **applied** in under 300 s. Both
+drills report `"measured_to": "applied"`: the time runs from the pointer
+write until the status file says `applied`, so a trader in the middle of a
+long model call counts that wait. The live drill switches running processes
+to `--to` and back. The test suite runs the offline drill
+(`test_eng09_release.py`).
 
 ### Wiring the trader
 
-The trader process must install the reload hook once at startup, before it
-reads its policy, prompt pin or model policy:
+`unified_market_agent.main` installs the reload hook once at startup, before
+it reads its policy, prompt pin or model policy (startup is a boundary: the
+pointer applies synchronously), then, once the agent is built, registers
+`on_switch` and a wake-up with `_register_config_version_switch`, and
+`UnifiedMarketAgent._wait_for_loop_wake` calls `apply_pending` after each
+loop iteration. Another process does the same:
 
 ```python
-from market_agent.backend.config_version import install_config_version_reload; install_config_version_reload()
+watcher = install_config_version_reload(process="name")
+watcher.set_listeners(on_switch=rebuild_everything_from_the_environment)
+...
+watcher.apply_pending()   # at each boundary of a unit of work
 ```
 
-Code that needs one consistent configuration across several reads (a loop
-iteration) holds `market_agent.backend.config_version.config_version_lock`
-around it; a switch then waits for the iteration to end.
+Code that needs one consistent configuration across several reads on
+another thread holds `market_agent.backend.config_version.config_version_lock`
+around it; an apply then waits for it to finish.
 
 ## 6. Backend behaviour during releases (REL-05)
 

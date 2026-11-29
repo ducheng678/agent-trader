@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 563,
+  "env": 566,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -739,6 +739,9 @@
   ],
   "env:EVENTS_SIGNING_KEY_FILE": [
    "market_agent/security/event_signing.py"
+  ],
+  "env:EXIT_GATE_RECORDER_KEY_FILE": [
+   "market_agent/ops/exit_gate/drills.py"
   ],
   "env:FACTBASE_URLS": [
    "watchers/factbase_watcher.py"
@@ -1918,6 +1921,12 @@
   ],
   "env:START_FROM": [
    "unified_market_agent.py"
+  ],
+  "env:SUDO_UID": [
+   "market_agent/ops/exit_gate/operators.py"
+  ],
+  "env:SUDO_USER": [
+   "market_agent/ops/exit_gate/operators.py"
   ],
   "env:TRADER_LEASE_BACKEND": [
    "market_agent/execution/lease.py"
