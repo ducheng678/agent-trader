@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
+import math
 import logging
 from typing import Any, Callable, Mapping, TypedDict
 
@@ -27,6 +28,7 @@ from market_agent.workflow_degradation import (
     DegradationLadder,
     DegradationLevel,
     default_degradation_ladder,
+    observe_breaker,
     specialist_allowed,
 )
 from market_agent.workflow_graph_checkpoint import (
@@ -62,6 +64,13 @@ _logger = logging.getLogger("market_agent.workflow_graph")
 # config (non-scalar configurable values are excluded from checkpoint metadata) so the
 # checkpointer only ever persists typed workflow contracts.
 SERVICES_CONFIG_KEY = "workflow_services"
+# Number of provider attempts the observer was seeded with on a resume: they
+# were observed by an earlier attempt of the run and are not fed to the
+# degradation ladder again.
+SEEDED_ATTEMPTS_CONFIG_KEY = "workflow_seeded_attempts"
+# A resume never continues past these nodes once the risk gate has run: its
+# acceptance was decided on prices that are older now (review M6).
+_PAST_RISK_NODES = frozenset({"assemble", "finalize"})
 _PROCESS_DEFAULT: Any = object()
 
 PlanBuilder = Callable[[WorkflowRequest], CoordinatorPlan]
@@ -178,6 +187,9 @@ class WorkflowServices:
     # REL-08: the degradation ladder; process default from
     # WORKFLOW_DEGRADATION_ENABLED, ``None`` runs every request at FULL.
     degradation: Any = _PROCESS_DEFAULT
+    # REL-08: the driver's circuit breaker; its state is fed to the ladder
+    # after each run (any open circuit asks for MINIMAL, all open NO_TRADE).
+    circuit_breaker: Any = None
 
 
 class GraphState(TypedDict, total=False):
@@ -195,6 +207,10 @@ class GraphState(TypedDict, total=False):
     degradation_triggers: tuple[str, ...]
     checkpoint_ordinal: int
     request_digest: str
+    # Admission time of the run's first attempt (workflow clock); a resume
+    # keeps it as the deadline and market-data reference (review M6).
+    started_at: float
+    seeded_attempt_count: int
 
 
 def _services(state: GraphState) -> WorkflowServices:
@@ -622,7 +638,11 @@ def _feed_ladder(state: GraphState) -> None:
         return
     observer = _services(state).execution_observer
     if observer is not None:
-        for attempt in observer.usage().attempts:
+        # Attempts seeded from durable checkpoints on a resume were made (and
+        # timed) by an earlier attempt of the run; only this attempt's own
+        # provider calls are new evidence.
+        seeded = max(0, int(state.get("seeded_attempt_count", 0) or 0))
+        for attempt in observer.usage().attempts[seeded:]:
             if attempt.source == "provider_response":
                 ladder.record_provider_call(success=True, latency_seconds=attempt.latency_ms / 1000.0)
             elif attempt.source == "provider_usage_unavailable":
@@ -630,6 +650,9 @@ def _feed_ladder(state: GraphState) -> None:
     reason = state.get("failure_reason")
     if isinstance(reason, str) and "budget_exhausted" in reason:
         ladder.record_budget_pressure(1.0)
+    breaker = _services(state).circuit_breaker
+    if breaker is not None:
+        observe_breaker(ladder, breaker)
 
 
 def _finalize(state: GraphState) -> dict[str, object]:
@@ -958,8 +981,12 @@ def _node(node: CoreNodeName | None, action: Callable[[GraphState], dict[str, ob
     """Bind a node to the run's services (from config) and record its checkpoint ordinal."""
 
     def run(state: GraphState, config=None) -> dict[str, object]:  # noqa: ANN001 - LangGraph injects the run config by name
-        services = ((config or {}).get("configurable", {}) or {}).get(SERVICES_CONFIG_KEY) or state.get("services")
+        configurable = ((config or {}).get("configurable", {}) or {})
+        services = configurable.get(SERVICES_CONFIG_KEY) or state.get("services")
         bound: GraphState = {**state, "services": services}  # type: ignore[typeddict-item]
+        seeded = configurable.get(SEEDED_ATTEMPTS_CONFIG_KEY)
+        if isinstance(seeded, int) and seeded > 0:
+            bound["seeded_attempt_count"] = seeded
         if node is None:
             return action(bound)
         update = _observed_node(bound, node, action)
@@ -1039,11 +1066,30 @@ class CoordinatedWorkflow:
         except Exception:
             _logger.warning("graph checkpoint for %s could not be discarded", thread_id, exc_info=True)
 
-    def invoke(self, request: WorkflowRequest, services: WorkflowServices) -> WorkflowResult:
+    def saved_started_at(self, request: WorkflowRequest) -> float | None:
+        """Admission time stored with the saved graph state of ``request``, if any."""
+
+        try:
+            saved = self._graph.get_state({"configurable": {"thread_id": request.workflow_id}})
+        except Exception:
+            return None
+        values = dict(saved.values) if saved is not None and saved.values else {}
+        if values.get("request_digest") != canonical_workflow_request_digest(request):
+            return None
+        value = values.get("started_at")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        return float(value)
+
+    def discard_saved_state(self, request: WorkflowRequest) -> None:
+        self._discard(request.workflow_id)
+
+    def invoke(self, request: WorkflowRequest, services: WorkflowServices, *,
+               started_at: float | None = None) -> WorkflowResult:
         if type(request) is not WorkflowRequest or type(services) is not WorkflowServices:
             raise TypeError("coordinated workflow requires strict request and services")
         thread_id = request.workflow_id
-        config = {"configurable": {"thread_id": thread_id, SERVICES_CONFIG_KEY: services}}
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id, SERVICES_CONFIG_KEY: services}}
         digest = canonical_workflow_request_digest(request)
         observer = services.execution_observer
         prior = len(observer.checkpoints()) if observer is not None else None
@@ -1060,6 +1106,13 @@ class CoordinatedWorkflow:
                 if prior:
                     return self._unknown(request, "saved graph state belongs to another request")
                 self._discard(thread_id)
+            elif (prior is None or prior == stored) and values.get("risk") is not None and set(
+                    saved.next) & _PAST_RISK_NODES:
+                # Refuse to resume past the risk gate: re-running only the gate
+                # would re-check the same anchored inputs, and assembling from
+                # the earlier acceptance would trade on older prices.
+                self._discard(thread_id)
+                return self._unknown(request, "resumed run crashed after the risk gate; it is not resumed past it")
             elif prior is None or prior == stored:
                 resume = True
                 _logger.warning("resuming workflow %s after node checkpoint %d at %s",
@@ -1072,7 +1125,13 @@ class CoordinatedWorkflow:
             self._discard(thread_id)
         elif prior:
             return self._unknown(request, "durable execution checkpoints have no saved graph state to resume")
-        payload = None if resume else {"request": request, "request_digest": digest, "checkpoint_ordinal": prior or 0}
+        if resume and observer is not None and prior:
+            config["configurable"][SEEDED_ATTEMPTS_CONFIG_KEY] = len(observer.checkpoints()[prior - 1].usage.attempts)
+        payload: dict[str, object] | None = None
+        if not resume:
+            payload = {"request": request, "request_digest": digest, "checkpoint_ordinal": prior or 0}
+            if started_at is not None and math.isfinite(started_at):
+                payload["started_at"] = float(started_at)
         state = self._graph.invoke(payload, config, durability="sync")
         result = state.get("result")
         self._discard(thread_id)

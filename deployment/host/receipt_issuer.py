@@ -10,7 +10,7 @@ from market_agent.workflow_execution_backend import (
     canonical_plan_digest,
     canonical_transition_digest,
     canonical_view_digest,
-    trusted_execution_public_keys,
+    receipt_verification_public_keys,
     trusted_issuer_descriptor,
 )
 from market_agent.workflow_harness_contracts import HarnessPlan, HarnessTransition
@@ -36,7 +36,7 @@ class SignedReceiptIssuer:
 
     def ready(self) -> bool:
         try:
-            return trusted_execution_public_keys().get(self._signer.key_id) == self._signer.public_key()
+            return receipt_verification_public_keys().get(self._signer.key_id) == self._signer.public_key()
         except Exception:
             return False
 

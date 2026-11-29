@@ -313,15 +313,20 @@ def default_degradation_ladder(environ: Mapping[str, str] | None = None) -> Degr
 
 
 def observe_breaker(ladder: DegradationLadder, breaker: object) -> None:
-    """Feed a ``CircuitBreaker``'s state to the ladder (host calls this after a run).
+    """Feed a ``CircuitBreaker``'s state to the ladder.
 
-    Any open circuit asks for MINIMAL; every known circuit open asks for
-    NO_TRADE. A breaker that cannot be read counts as open (fail closed).
+    The governed graph calls this after every run (``_feed_ladder``) with the
+    run driver's breaker. Any open circuit asks for MINIMAL; every known
+    circuit open asks for NO_TRADE. A breaker that cannot be read counts as
+    open (fail closed).
     """
 
     try:
-        states = list(getattr(breaker, "_states").values())
-        statuses = [str(getattr(state, "status")) for state in states]
+        reader = getattr(breaker, "statuses", None)
+        if callable(reader):
+            statuses = [str(status) for status in reader().values()]
+        else:
+            statuses = [str(getattr(state, "status")) for state in list(getattr(breaker, "_states").values())]
     except Exception:
         ladder.set_breaker(open_=True)
         return

@@ -309,6 +309,10 @@ class AgentDriver:
         if attempt_observer is not None and not callable(attempt_observer):
             raise ValueError("attempt observer must be host-owned and callable")
         self._attempt_observer = attempt_observer
+        # Host-only hook (set on parallel-dispatch clones): told of each
+        # provider call before it is sent, with the reservation it would be
+        # settled at if no usage ever comes back (review L2).
+        self._in_flight_observer: Callable[[AttemptUsage], object] | None = None
         self._event_number = 0
 
     def execute(self, invocation: AgentInvocation, *, prompt_pin: PromptPin | WorkflowPromptPin | None = None,
@@ -703,6 +707,7 @@ class AgentDriver:
                 run.spent += reservation
                 memory_injected = bool(memory_message)
                 invoked_at = dispatch_now
+                self._note_in_flight(run, request)
                 response = self._client.invoke(request)
             except Exception as error:
                 latency_ms = max(0, int((self._clock.now() - locals().get("invoked_at", self._clock.now())) * 1000))
@@ -869,6 +874,14 @@ class AgentDriver:
             )
         )[:48]
 
+    def _note_in_flight(self, run: _Run, request: ModelRequest) -> None:
+        """Tell the in-flight hook the reservation this call settles at without usage."""
+
+        hook = self._in_flight_observer
+        if hook is None or self._attempt_observer is None:
+            return
+        hook(self._attempt_usage(run, request, usage=None, latency_ms=0, source="provider_usage_unavailable"))
+
     def _observe_attempt(
         self,
         run: _Run,
@@ -880,6 +893,17 @@ class AgentDriver:
     ) -> None:
         if self._attempt_observer is None:
             return
+        self._attempt_observer(self._attempt_usage(run, request, usage=usage, latency_ms=latency_ms, source=source))
+
+    def _attempt_usage(
+        self,
+        run: _Run,
+        request: ModelRequest,
+        *,
+        usage: AgentUsage | None,
+        latency_ms: int,
+        source: str,
+    ) -> AttemptUsage:
         model_id = (
             usage.model_id if usage is not None and usage.model_id is not None
             else f"gpt-5.6-{request.model_tier.value}"
@@ -894,7 +918,7 @@ class AgentDriver:
             if usage is not None
             else self._costs[run.tier]
         )
-        self._attempt_observer(AttemptUsage(
+        return AttemptUsage(
             workflow_id=run.invocation.run_id,
             trace_id=run.invocation.trace_id,
             task_id=run.invocation.task_id,
@@ -919,7 +943,7 @@ class AgentDriver:
             estimated_cost_usd=float(exact_cost),
             latency_ms=latency_ms,
             source=source,
-        ))
+        )
 
     @staticmethod
     def _exact_attempt_cost(request: ModelRequest, usage: AgentUsage) -> Decimal:

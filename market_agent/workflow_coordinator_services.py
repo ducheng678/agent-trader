@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from hashlib import sha256
 
+from market_agent.data.grounding import level_violation
 from market_agent.workflow_agent_driver import AgentDriver
 from market_agent.workflow_agents.common import profile_for, run_node
 from market_agent.workflow_capabilities import CapabilityGrant, CapabilityIssuer, CapabilityScope
@@ -53,7 +54,9 @@ class AgentCoordinatorServices:
                  memory_scope: str | None = None,
                  prompt_pin: WorkflowPromptPin | None = None,
                  clock: Callable[[], float] = time.time,
-                 cancellation_check: Callable[[], bool] = lambda: False) -> None:
+                 cancellation_check: Callable[[], bool] = lambda: False,
+                 market_mark: float | None = None,
+                 market_atr_pct: float | None = None) -> None:
         if type(driver) is not AgentDriver or type(issuer) is not CapabilityIssuer:
             raise TypeError("coordinator services require host-owned driver and issuer")
         self._driver = driver
@@ -65,6 +68,10 @@ class AgentCoordinatorServices:
         self._memory_scope = memory_scope
         self._prompt_pin = prompt_pin
         self._cancellation_check = cancellation_check
+        # The request snapshot's mark and ATR%: a level repair copies only
+        # setup levels inside the market band around them (review M3).
+        self._market_mark = market_mark
+        self._market_atr_pct = market_atr_pct
         self._decision_contexts: dict[str, ContextSummary] = {}
         # Technical setups by decision hash, so a level repair can only copy
         # levels the technical specialist already produced (never invent one).
@@ -82,7 +89,7 @@ class AgentCoordinatorServices:
         if any(report.status.value != "completed" for report in reports):
             return None
         task = self._decision_task(request, plan)
-        context = self._decision_context(request, task, reports)
+        context = self._decision_context(request, task, reports, anchor=self._market_anchor())
         self._decision_contexts[request.workflow_id] = context
         grant = self._grant(task)
         result = run_node(task, context, self._driver, deadline_epoch=self._deadline,
@@ -137,11 +144,25 @@ class AgentCoordinatorServices:
             conflict_return_rule="return_typed_conflict",
         )
 
+    def _market_anchor(self) -> str | None:
+        """The snapshot mark and ATR% the planner's levels are checked against (review M3).
+
+        The planner sees only specialist reports; without this its levels
+        would be banded against the technical ``current_price`` with no ATR.
+        """
+
+        if self._market_mark is None:
+            return None
+        anchor: dict[str, object] = {"data_kind": "market_snapshot_anchor", "mark_price": self._market_mark}
+        if self._market_atr_pct is not None:
+            anchor["atr_pct"] = self._market_atr_pct
+        return canonical_json(anchor)
+
     @staticmethod
     def _decision_context(request: WorkflowRequest, task: AgentTask,
-                          reports: tuple[AgentReport, ...]) -> ContextSummary:
+                          reports: tuple[AgentReport, ...], *, anchor: str | None = None) -> ContextSummary:
         evidence = tuple(sorted({item for report in reports for item in report.evidence_refs}))
-        summaries = tuple(report.summary[:2000] for report in reports)
+        summaries = tuple(report.summary[:2000] for report in reports) + ((anchor,) if anchor else ())
         material = {"reports": summaries, "evidence": evidence, "revision": task.task_id}
         return ContextSummary(
             summary_id=task.context_summary_id, task_id=task.task_id,
@@ -197,8 +218,11 @@ class AgentCoordinatorServices:
 
         A wrong-side stop alone (``numeric_consistency``) is repaired with the
         entry and stop of the technical specialist's own viable setup in the
-        same direction, when those levels are on the correct side; levels are
-        only copied from evidence, never invented. Anything else falls back to
+        same direction, when those levels are on the correct side and pass
+        the market check against the request snapshot (entry within the
+        mark/ATR band, stop on the losing side at a sane distance; an unknown
+        mark copies nothing); levels are only copied from evidence, never
+        invented. Anything else falls back to
         :meth:`_patch` (abstain), so the direction can only be downgraded to
         ``no_trade``. The correction loop accepts a patch only when the
         objective issue count falls, and runs at most two rounds.
@@ -273,6 +297,8 @@ class AgentCoordinatorServices:
         if not setup.viable or entry is None or stop is None:
             return None
         if (action == "long" and stop >= entry) or (action == "short" and stop <= entry):
+            return None
+        if level_violation(action, entry, stop, mark=self._market_mark, atr_pct=self._market_atr_pct) is not None:
             return None
         return entry, stop
 

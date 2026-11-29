@@ -59,9 +59,17 @@ def _container(tmp_path, monkeypatch, calls, crash):
             checkpoints) and the container's checkpointer.
             """
 
-            def invoke(self, request, services):
+            def invoke(self, request, services, *, started_at=None):
                 scripted = _services(request, services.execution_observer, calls, crash_at=crash["at"])
-                return CoordinatedWorkflow(checkpointer=checkpointer).invoke(request, scripted)
+                return CoordinatedWorkflow(checkpointer=checkpointer).invoke(request, scripted,
+                                                                             started_at=started_at)
+
+            def saved_started_at(self, request):
+                # Review M6: a resume is anchored on the stored admission time.
+                return CoordinatedWorkflow(checkpointer=checkpointer).saved_started_at(request)
+
+            def discard_saved_state(self, request):
+                CoordinatedWorkflow(checkpointer=checkpointer).discard_saved_state(request)
 
         dependencies = ProductionDependencies(
             settings=BackendSettings(environment="test"),

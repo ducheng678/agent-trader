@@ -205,6 +205,14 @@ class _OrderedObservations:
     Parallel specialists finish in any order; flushing each buffer in plan
     order after the fan-in keeps the audit trail and the checkpoint usage
     identical from run to run (and identical to sequential dispatch).
+
+    A specialist stopped at its node budget may still have a provider call in
+    flight; its thread keeps running after the fan-in, and usage it reports
+    later could not be attributed to the dispatch checkpoint (review L2).
+    The driver therefore announces each call before sending it
+    (:meth:`in_flight`), and :meth:`close` charges a stopped specialist's
+    unsettled call up front, at the reservation it would settle at without
+    usage. Anything the thread reports after that is refused.
     """
 
     def __init__(self, audit: Any, attempts: Callable[..., object] | None) -> None:
@@ -212,6 +220,7 @@ class _OrderedObservations:
         self._items: list[tuple[str, Any]] = []
         self._lock = threading.Lock()
         self._closed = False
+        self._pending: Any = None
 
     def record(self, event: Any) -> None:  # AuditObserver
         with self._lock:
@@ -224,7 +233,26 @@ class _OrderedObservations:
             if self._closed:
                 raise RuntimeError("specialist observation window closed")
             self._items.append(("attempt", value))
+            self._pending = None
         return value
+
+    def in_flight(self, value: Any) -> Any:  # driver: a provider call is about to be sent
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("specialist observation window closed")
+            self._pending = value
+        return value
+
+    def close(self, *, charge_in_flight: bool) -> bool:
+        """Stop accepting observations; optionally settle an unsettled call. True if one was charged."""
+
+        with self._lock:
+            self._closed = True
+            pending, self._pending = self._pending, None
+            if charge_in_flight and pending is not None and self._attempts is not None:
+                self._items.append(("attempt", pending))
+                return True
+        return False
 
     def flush(self) -> None:
         with self._lock:
@@ -254,6 +282,7 @@ def _buffered_driver(driver: AgentDriver) -> tuple[AgentDriver, _OrderedObservat
     clone = copy.copy(driver)
     clone._observer = buffer  # type: ignore[attr-defined]
     clone._attempt_observer = buffer.attempt if attempts is not None else None  # type: ignore[attr-defined]
+    clone._in_flight_observer = buffer.in_flight if attempts is not None else None  # type: ignore[attr-defined]
     return clone, buffer
 
 
@@ -324,6 +353,10 @@ def _dispatch_parallel(specs: tuple[DispatchSpec, ...], bound: CoordinatorPlan, 
                     stops[spec.task.task_id].set()
                     future.cancel()
                     pending.discard(future)
+                    buffer = buffers.get(spec.task.task_id)
+                    if buffer is not None and buffer.close(charge_in_flight=True):
+                        _logger.warning("specialist %s charged its unsettled provider call at reservation",
+                                        spec.task.task_id)
                     _logger.warning("specialist %s stopped: %s", spec.task.task_id,
                                     "workflow cancelled" if cancelled else "node budget elapsed")
                     results[spec.task.task_id] = _failed_report(

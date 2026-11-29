@@ -129,7 +129,9 @@ def test_relaxed_environment_self_trusts_a_development_signer(key_dir: Path) -> 
     del env["MARKET_AGENT_HARNESS_TRUSTED_KEYS"]
     signer = signer_from_environment(env)
     check_signer_trusted(signer, env)
-    assert execution_backend.trusted_execution_public_keys()["host-rsa-test-1"] == signer.public_key()
+    # Review L3: trusted for execution receipts only, never as an artifact trust root.
+    assert execution_backend.receipt_verification_public_keys()["host-rsa-test-1"] == signer.public_key()
+    assert "host-rsa-test-1" not in execution_backend.trusted_execution_public_keys()
 
 
 def test_file_signer_requires_an_owner_only_key_file(key_dir: Path, tmp_path: Path) -> None:

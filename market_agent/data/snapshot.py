@@ -13,11 +13,15 @@ Rules enforced here, not in a prompt:
 * **staleness**: a value older than its field's limit (or stamped in the
   future beyond the skew allowance) is dropped and listed in
   ``stale_fields``;
-* **cross-validation**: the mark price is compared with a second price source
-  (the l2-book mid, the ``allMids`` mid and any injected secondary source).
-  Disagreement beyond ``conflict_threshold_bps`` marks the snapshot
-  ``conflict``; a conflicted snapshot carries no price level and the risk gate
-  refuses to trade from it;
+* **cross-validation**: the mark price is compared with every second price
+  value (the l2-book mid, the ``allMids`` mid, the asset context's ``midPx``
+  and any injected secondary source). Disagreement beyond
+  ``conflict_threshold_bps`` marks the snapshot ``conflict``; a conflicted
+  snapshot carries no price level and the risk gate refuses to trade from it.
+  ``agreed`` needs an *independent* source: a value from the same call as the
+  mark (``midPx`` rides in the same ``metaAndAssetCtxs`` response) can raise a
+  conflict but never confirm the mark. ``cross_check_sources`` records which
+  independent sources agreed;
 * **reader failures** are recorded as missing fields, never as zeros.
 
 ``snapshot_from_context`` applies the same rules to a snapshot that arrives
@@ -159,6 +163,8 @@ class MarketSnapshot:
     conflicts: tuple[str, ...] = ()
     cross_check: CrossCheck = "unavailable"
     error: str | None = None
+    cross_check_sources: tuple[str, ...] = ()
+    """The independent sources (``data_source`` of each second value) that agreed with the mark."""
 
     def value(self, name: str) -> SourcedValue | None:
         for item in self.values:
@@ -207,7 +213,8 @@ class MarketSnapshot:
     def to_dict(self) -> dict[str, Any]:
         return {
             "format": SNAPSHOT_FORMAT, "symbol": self.symbol, "built_at": _iso(self.built_at),
-            "status": self.status, "cross_check": self.cross_check, "error": self.error,
+            "status": self.status, "cross_check": self.cross_check,
+            "cross_check_sources": list(self.cross_check_sources), "error": self.error,
             "values": [{"name": item.name, "value": item.value, "data_source": item.data_source,
                         "as_of": item.as_of_iso} for item in self.values],
             "stale_fields": list(self.stale_fields), "missing_fields": list(self.missing_fields),
@@ -224,8 +231,10 @@ class MarketSnapshot:
         """
 
         observed = _iso(self.price_as_of if self.price_as_of is not None else self.built_at)
-        base = {"data_kind": "market_snapshot", "format": SNAPSHOT_FORMAT, "symbol": self.symbol,
+        base: dict[str, Any] = {"data_kind": "market_snapshot", "format": SNAPSHOT_FORMAT, "symbol": self.symbol,
                 "observed_at": observed, "status": self.status, "cross_check": self.cross_check}
+        if self.cross_check_sources:
+            base["cross_check_sources"] = [source[:64] for source in self.cross_check_sources[:4]]
         if self.error is not None:
             base["error"] = self.error[:120]
         exposed = [item for item in self.values
@@ -274,26 +283,40 @@ def _pack(source_id: str, base: dict[str, Any], items: Sequence[tuple[str, Any]]
     return tuple(records)
 
 
+def _call_identity(source: str) -> str:
+    """The tool call a ``data_source`` names (derivations of one call are one call)."""
+
+    return source.split("(", 1)[0].strip()
+
+
 def _cross_check(values: Sequence[SourcedValue], threshold_bps: float,
-                 primary_name: str = "mark_price") -> tuple[CrossCheck, tuple[str, ...]]:
+                 primary_name: str = "mark_price") -> tuple[CrossCheck, tuple[str, ...], tuple[str, ...]]:
+    """``(status, conflicts, agreeing independent sources)``.
+
+    Every secondary price can raise a conflict, but only one read through a
+    different call than the mark counts towards ``agreed``.
+    """
+
     by_name = {item.name: item for item in values}
     primary = by_name.get(primary_name)
     if primary is None or not isinstance(primary.value, float) or primary.value <= 0:
-        return "unavailable", ()
+        return "unavailable", (), ()
     conflicts: list[str] = []
-    compared = 0
+    agreed: list[str] = []
     for name in SECONDARY_PRICE_FIELDS:
         secondary = by_name.get(name)
         if secondary is None or not isinstance(secondary.value, float) or secondary.value <= 0:
             continue
-        compared += 1
         gap_bps = abs(secondary.value / primary.value - 1.0) * 10_000.0
         if gap_bps > threshold_bps:
             conflicts.append(f"{name} {secondary.value:g} ({secondary.data_source}) vs {primary_name} "
                              f"{primary.value:g} ({primary.data_source}): {gap_bps:.1f} bps > {threshold_bps:g} bps")
+        elif _call_identity(secondary.data_source) != _call_identity(primary.data_source):
+            agreed.append(secondary.data_source)
     if conflicts:
-        return "conflict", tuple(conflicts)
-    return ("agreed" if compared else "unavailable"), ()
+        return "conflict", tuple(conflicts), ()
+    sources = tuple(dict.fromkeys(agreed))
+    return ("agreed" if sources else "unavailable"), (), sources
 
 
 def _enforce_freshness(values: Sequence[SourcedValue], now: float, policy: SnapshotPolicy,
@@ -364,10 +387,10 @@ class MarketSnapshotBuilder:
             if isinstance(extra, SourcedValue) and extra.name not in {item.name for item in values}:
                 values.append(extra)
         fresh, stale = _enforce_freshness(values, now, self._policy, self._policy.max_age_for)
-        cross_check, conflicts = _cross_check(fresh, self._policy.conflict_threshold_bps)
+        cross_check, conflicts, agreed = _cross_check(fresh, self._policy.conflict_threshold_bps)
         return MarketSnapshot(symbol=symbol, built_at=now, values=fresh, stale_fields=stale,
                               missing_fields=tuple(dict.fromkeys(missing)), conflicts=conflicts,
-                              cross_check=cross_check)
+                              cross_check=cross_check, cross_check_sources=agreed)
 
     @staticmethod
     def _call(function: Callable[..., Any], *args: Any) -> Any:
@@ -520,5 +543,6 @@ def snapshot_from_context(context: Mapping[str, Any] | None, *, symbol: str | No
         return MarketSnapshot(resolved, now, (), stale_fields=tuple(item.name for item in values),
                               error="market_data_timestamp_missing")
     fresh, stale = _enforce_freshness(values, now, policy, lambda _name: max_age_seconds)
-    cross_check, conflicts = _cross_check(fresh, policy.conflict_threshold_bps)
-    return MarketSnapshot(resolved, now, fresh, stale_fields=stale, conflicts=conflicts, cross_check=cross_check)
+    cross_check, conflicts, agreed = _cross_check(fresh, policy.conflict_threshold_bps)
+    return MarketSnapshot(resolved, now, fresh, stale_fields=stale, conflicts=conflicts, cross_check=cross_check,
+                          cross_check_sources=agreed)
