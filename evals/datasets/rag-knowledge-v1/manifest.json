@@ -1,0 +1,18 @@
+{
+  "dataset_id": "rag-knowledge-v1",
+  "suite": "rag-memory",
+  "schema_version": "rag-knowledge-cases-v1",
+  "case_count": 40,
+  "answerable_count": 34,
+  "refuse_count": 6,
+  "corpus": "knowledge/ (with illustrative calendar examples)",
+  "corpus_file": "cases.jsonl",
+  "corpus_sha256": "045694fe51093a4903707b5479d80d3b37deab1a204a6798e850732e24e8fefd",
+  "label_status_counts": {"draft": 40},
+  "release_basis": false,
+  "release_eligible_count": 0,
+  "release_note": "Model-drafted relevance labels. Retrieval diagnostics only; never release-countable until two people label them (evals/guidelines/labelling-guide.md).",
+  "floors": {"recall_at_5": 0.8, "mrr": 0.7, "refusal_accuracy": 0.9},
+  "floors_source": "blueprint section 5.4 level L1 (Recall@5 > 0.80, MRR > 0.70)",
+  "evaluator": "scripts/evals/rag_knowledge.py"
+}

@@ -97,6 +97,7 @@ from market_agent.workflow_memory_retrieval import (
     CoreExperienceSummary,
     MemoryQuery,
     build_core_experience_summary,
+    memory_retrieval_windows,
     retrieve_memory,
 )
 from market_agent.workflow_memory_result_writer import AcceptedOutcomeProof
@@ -1467,6 +1468,12 @@ def _request_context_records(
         values.append(("active-symbol", {"symbol": request.active_symbol}))
     if request.prefetched_passive_event_judge is not None:
         values.append(("passive-event-judge", request.prefetched_passive_event_judge))
+    # AGT-08: cited knowledge chunks valid at ``now`` (point in time), or one
+    # explicit "no supporting document" record. The completion factory
+    # rebuilds the same records to accept cited chunk ids.
+    from market_agent.knowledge.context import knowledge_context_values
+
+    values.extend(knowledge_context_values(request, now))
     records = tuple(_context_record(source, value, now) for source, value in values)
     if len({record.record_id for record in records}) != len(records):
         records = tuple(
@@ -1656,6 +1663,7 @@ def _retrieve_core_memory(
             embedding=embedding,
             top_k=5,
             max_age_seconds=86400,
+            max_age_seconds_by_kind=memory_retrieval_windows(),
             min_confidence=0.6,
             min_similarity=0.15,
         )

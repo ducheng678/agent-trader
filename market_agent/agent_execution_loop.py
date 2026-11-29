@@ -2139,8 +2139,23 @@ class ExecutionLoopMixin:
         return True
     def step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         """One risk-session tick, under the trace of the event that created the session."""
-        with bound_origin_trace(getattr(self, "risk_session", None)):
-            return self._step_risk_session(snapshot, now, fill_events=fill_events)
+        session = getattr(self, "risk_session", None)
+        with bound_origin_trace(session):
+            status = self._step_risk_session(snapshot, now, fill_events=fill_events)
+            if session is not None and getattr(self, "risk_session", None) is not session:
+                self._notify_risk_session_ended(session, snapshot, now, status, fill_events)
+            return status
+
+    def _notify_risk_session_ended(self, session: Any, snapshot: Any, now: float, status: Optional[str],
+                                   fill_events: Optional[List[Dict[str, Any]]]) -> None:
+        """AGT-07 callback: record the realised outcome of a closed position. Read-only; never raises."""
+        try:
+            from market_agent.outcomes import notify_risk_session_ended
+
+            notify_risk_session_ended(self, session, snapshot=snapshot, now=now, status=status,
+                                      fill_events=list(fill_events or []))
+        except Exception:  # noqa: BLE001 - outcome recording never affects trading
+            pass
 
     def _step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         update_protection = getattr(self, "_update_position_protection_metrics", None)

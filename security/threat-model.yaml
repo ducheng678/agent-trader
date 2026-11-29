@@ -303,16 +303,21 @@ threats:
     reviewed: 2026-11-28
   - id: T-TAM-02
     stride: tampering
-    title: Memory poisoning - content promoted into long-term memory and recalled later
+    title: Memory poisoning - content promoted into long-term memory or the knowledge base and recalled later
     surfaces:
       - "authority:durable_memory"
       - "authority:durable_memory.read"
       - "authority:durable_memory.write"
       - "env:*MEMORY*"
+      # AGT-07 outcome log feeding market-verified lessons; AGT-08 knowledge corpus.
+      - "env:OUTCOME_RECORDER_PATH"
+      - "env:*KNOWLEDGE*"
     controls: [C-MEMORY-PROMOTION, C-CAPABILITIES]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_memory_promotion.py
       - pytest:market_agent_test_bundle/tests/test_workflow_memory_candidate_pipeline.py
+      - pytest:market_agent_test_bundle/tests/test_agt07_memory_loop.py
+      - pytest:market_agent_test_bundle/tests/test_agt08_knowledge.py
     gaps: ["SEC-05 Memory Warden"]
     owner: trading-security
     reviewed: 2026-11-28

@@ -24,7 +24,12 @@ from host-owned inputs:
    neither does evidence that is stale by the time it would be acted on. The
    AGT-02 market snapshot records (``market_agent.data``) are rebuilt from the
    request with the workflow's rules, so cited snapshot record IDs are checked
-   the same way; a ``conflict`` snapshot supports no playbook;
+   the same way; a ``conflict`` snapshot supports no playbook. AGT-08
+   knowledge chunks cited from the same point-in-time retrieval are accepted
+   while their document is valid (``as_of`` not after the request,
+   ``valid_until`` after acceptance) instead of the market freshness limit;
+   the "no supporting document" record is never valid evidence, and a
+   playbook citing only knowledge chunks is refused;
 5. risk: the deterministic risk gate, re-run on the playbook with the
    market-data freshness at acceptance and the snapshot mark (entry within the
    mark/ATR band; an unknown mark fails closed), accepts it.
@@ -74,6 +79,8 @@ from market_agent.workflow_production_application import (
     request_context_snapshot,
     snapshot_anchors,
 )
+from market_agent.knowledge.context import NO_SUPPORT_SOURCE as KNOWLEDGE_NO_SUPPORT_SOURCE
+from market_agent.knowledge.context import knowledge_chunks_for
 from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
 from market_agent.workflow_session import HarnessEventStore
 
@@ -209,17 +216,30 @@ class CompletionCandidateFactory:
         _require(snapshot is None or snapshot.status != "conflict", "market_snapshot_conflict")
         records = {record.claim.source_id: record
                    for record in _request_context_records(request, request_epoch, snapshot)}
+        # AGT-08: knowledge chunks are reference documents, not market data.
+        # They are accepted when the same retrieval cites them for this
+        # request and they are valid at acceptance (as_of <= request time,
+        # valid_until after acceptance); market freshness does not apply. A
+        # playbook still needs at least one cited non-knowledge record.
+        knowledge = knowledge_chunks_for(request, datetime.fromtimestamp(request_epoch, timezone.utc))
         cited_records = []
         for evidence_id in cited:
             record = records.get(evidence_id)
             _require(record is not None, "evidence_not_in_context")
             assert record is not None
             _require(not evidence_id.endswith("-withheld"), "evidence_withheld")
+            _require(evidence_id != KNOWLEDGE_NO_SUPPORT_SOURCE, "evidence_not_supported")
             _require(record.uncertainty is None, "evidence_timestamp_missing")
             observed = record.claim.observed_at.astimezone(timezone.utc)
             _require(observed <= request_time, "evidence_after_request")
-            _require((accepted_time - observed).total_seconds() <= self._max_age, "evidence_stale")
+            chunk = knowledge.get(evidence_id)
+            if chunk is not None:
+                _require(chunk.as_of == observed and chunk.valid_at(accepted_time), "knowledge_not_valid")
+            else:
+                _require((accepted_time - observed).total_seconds() <= self._max_age, "evidence_stale")
             cited_records.append(record)
+        _require(any(record.claim.source_id not in knowledge for record in cited_records),
+                 "only_knowledge_cited")
 
         # 5. risk, re-run deterministically on host-owned inputs
         mark_price, atr_pct = snapshot_anchors(snapshot)
