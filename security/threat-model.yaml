@@ -121,6 +121,9 @@ controls:
   C-METRICS:
     description: Trader metrics and alert rules (halt, risk rejections, security verdicts, policy info)
     implemented_by: [market_agent/ops/trader_metrics.py, ops/alerts/agent-trader.rules.yml]
+  C-RELEASE-PROMOTION:
+    description: Versioned release manifests checked against the tree; production promotion needs a signed staging promotion and run plus a scorecard, recorded in a hash-chained, HMAC-signed append-only file; a configuration-version rollback is checked (release manifest, policy hash on disk, prompt pin, model-policy snapshot) and may only tighten risk limits unless the target policy release is approved
+    implemented_by: [market_agent/backend/release_manifest.py, market_agent/backend/release_promotion.py, market_agent/backend/config_version.py, scripts/release/promote.py, deploy/stages/stages.json, ops/alerts/backend.rules.yml]
 
 threats:
   # ------------------------------------------------------------------ spoofing
@@ -624,6 +627,27 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_eval11_online.py
       - pytest:market_agent_test_bundle/tests/test_review5_eval_review.py
     gaps: ["Drift file and review queue are local, unsigned files under runtime/ (labels are append-only revisions with SQLite triggers, not signed); reviewers authenticate against the committed registry evals/reviewers.json, which is empty until real reviewers are added under code-owner review"]
+    owner: trading-security
+    reviewed: 2026-11-29
+
+  - id: T-TAM-09
+    stride: tampering
+    title: A release reaches production without running in staging, or a configuration rollback switches to an unchecked release or loosens risk limits
+    surfaces:
+      - "env:RELEASE_PROMOTION_KEY_FILE"
+      - "env:MARKET_AGENT_CONFIG_VERSION_FILE"
+      - "env:MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS"
+      - "env:MARKET_AGENT_RELEASES_DIR"
+    controls: [C-RELEASE-PROMOTION, C-SEC-POLICY, C-PROMPT-RELEASE]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_eng09_release.py::test_production_needs_a_signed_staging_run_and_a_scorecard
+      - pytest:market_agent_test_bundle/tests/test_eng09_release.py::test_unsigned_staging_records_do_not_count_for_production
+      - pytest:market_agent_test_bundle/tests/test_eng09_release.py::test_promotion_history_is_append_only
+      - pytest:market_agent_test_bundle/tests/test_eng09_release.py::test_rollback_never_loosens_risk_limits_without_an_approved_policy_release
+      - pytest:market_agent_test_bundle/tests/test_eng09_release.py::test_withdrawn_prompt_and_foreign_policy_releases_are_refused
+    gaps:
+      - "The pointer file and the release store are local files writable by the service user; their integrity rests on host permissions, not a signature"
+      - "The pointer cannot switch policy files: a release whose policy content differs from the files on disk needs a redeploy"
     owner: trading-security
     reviewed: 2026-11-29
 

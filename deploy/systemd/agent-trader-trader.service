@@ -38,6 +38,12 @@ LoadCredential=hl_api_wallet_key:/etc/agent-trader/credentials/hl_api_wallet.key
 Environment=HL_SECRET_KEY_FILE=%d/hl_api_wallet_key
 
 ExecStart=/opt/agent-trader/.venv/bin/python -u unified_market_agent.py
+# ENG-09: `systemctl reload` re-reads the configuration-version pointer
+# (MARKET_AGENT_CONFIG_VERSION_FILE) and switches policy preset, prompt pin and
+# model policy to that release without a restart; docs/release-process.md.
+# The process must install the SIGHUP handler
+# (market_agent.backend.config_version.install_config_version_reload).
+ExecReload=/bin/kill -HUP $MAINPID
 
 # Restart a crashed or killed trader with exponential backoff (5s .. 2min).
 Restart=on-failure

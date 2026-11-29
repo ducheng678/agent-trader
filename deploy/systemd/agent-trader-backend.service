@@ -28,6 +28,12 @@ Environment=MPLCONFIGDIR=/tmp/matplotlib
 UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
 
 ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.backend
+# ENG-09: `systemctl reload` re-reads the configuration-version pointer
+# (MARKET_AGENT_CONFIG_VERSION_FILE) and switches policy preset, prompt pin and
+# model policy to that release without a restart; docs/release-process.md.
+# The process must install the SIGHUP handler
+# (market_agent.backend.config_version.install_config_version_reload).
+ExecReload=/bin/kill -HUP $MAINPID
 
 Restart=on-failure
 RestartSec=3s

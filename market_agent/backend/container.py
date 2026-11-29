@@ -6,6 +6,7 @@ from hashlib import sha256
 import logging
 import os
 import sys
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from market_agent.backend.message_bus import InMemoryMessageBus
 from market_agent.backend.observability import MetricsRegistry, configure_structured_logging
 from market_agent.backend.settings import BackendSettings
 from market_agent.backend.task_queue import BackgroundTaskQueue
-from market_agent.backend.trace_observability import BackendObservability
+from market_agent.backend.trace_observability import BackendObservability, BoundedTraceSink
 from market_agent.workflow_cancellation import WorkflowCancellationRegistry
 
 _logger = logging.getLogger(__name__)
@@ -43,6 +44,31 @@ def _dependency_unavailable(dependency: str, fallback: str, environment: str, er
     )
     _logger.warning(message)
     print(f"[warn] {message}", file=sys.stderr, flush=True)
+
+
+class _SharedBreakerFactory:
+    """Builds Redis-backed breaker stores and reports whether any runs on its fallback.
+
+    Each store keeps its own in-process fallback, so while Redis is down a
+    breaker behaves exactly as an unshared one did before REL-05.
+    """
+
+    def __init__(self, client: Any, *, prefix: str) -> None:
+        self._client = client
+        self._prefix = prefix
+        self._stores: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+    def __call__(self) -> Any:
+        from market_agent.workflow_circuit_breaker import RedisBreakerStore
+
+        store = RedisBreakerStore(self._client, prefix=self._prefix)
+        self._stores.add(store)
+        return store
+
+    def probe(self) -> bool:
+        """``True`` while any store built here runs on its in-process fallback."""
+
+        return any(store.degraded for store in tuple(self._stores))
 
 
 @dataclass
@@ -88,6 +114,11 @@ class BackendContainer:
     # refused, never accepted on a price the approver typed.
     approval_gateway: Any = None
     approval_price_source: Any = None
+    # REL-05 / ENG-09
+    breaker_store_factory: Any = None
+    previous_breaker_store_factory: Any = None
+    config_version_watcher: Any = None
+    drain_report: Any = None
 
     def __post_init__(self) -> None:
         if self.cancellation_registry is None:
@@ -161,7 +192,12 @@ class BackendContainer:
             trace_observability.sink = trace_store
         else:
             trace_store = trace_observability.sink
+        if not isinstance(trace_observability.sink, BoundedTraceSink):
+            # REL-05: a shared trace store is written off the request path.
+            trace_observability.enable_write_buffer(
+                capacity=int(getattr(resolved_settings, "trace_buffer_capacity", 4096)))
         message_bus: Any = InMemoryMessageBus()
+        shared_breaker_client: Any = None
         if resolved_settings.redis_url:
             try:
                 import redis
@@ -181,9 +217,22 @@ class BackendContainer:
                     redis_client, tenant_id=resolved_settings.tenant_id,
                     default_ttl_seconds=max(1, int(resolved_settings.cache_default_ttl_seconds))))
                 redis_bus = RedisMessageBusAdapter(
-                    RedisStreamMessageBus(redis_client, tenant_id=resolved_settings.tenant_id)
+                    RedisStreamMessageBus(
+                        redis_client, tenant_id=resolved_settings.tenant_id,
+                        stream_maxlen=resolved_settings.redis_stream_maxlen,
+                        dead_letter_maxlen=resolved_settings.redis_dead_letter_maxlen,
+                    ),
+                    max_delivery_attempts=resolved_settings.redis_max_delivery_attempts,
                 )
                 cache, message_bus = redis_cache, redis_bus
+                # Breaker state sits in front of every model call: a hung
+                # Redis must cost at most half a second, then the store
+                # falls back to in-process state.
+                try:
+                    shared_breaker_client = redis.Redis.from_url(
+                        resolved_settings.redis_url, socket_timeout=0.5, socket_connect_timeout=0.5)
+                except TypeError:
+                    shared_breaker_client = redis_client
             except Exception as error:
                 _dependency_unavailable("Redis", "in-memory cache and message bus", resolved_settings.environment, error)
         task_queue = BackgroundTaskQueue(
@@ -223,6 +272,18 @@ class BackendContainer:
                 if resolved_settings.redis_url and hasattr(message_bus, "_bus") else None
             ),
         )
+        if shared_breaker_client is not None:
+            # REL-05: model circuit breakers built from here on (the governed
+            # workflow's among them) share state across backend workers.
+            container.install_shared_breaker_state(shared_breaker_client)
+        if str(getattr(resolved_settings, "config_version_file", "") or "").strip():
+            # ENG-09: the configuration-version pointer, applied before any
+            # workflow application is built so it starts on the pinned values.
+            from market_agent.backend.config_version import ConfigVersionWatcher
+
+            container.config_version_watcher = ConfigVersionWatcher.from_settings(resolved_settings)
+            container.config_version_watcher.check()
+            container.config_version_watcher.start()
         # AGT-04: approvals are re-checked against a server-side price (the
         # Hyperliquid market snapshot, built lazily on the first approval), so
         # a price in the approve request body can never decide an approval.
@@ -657,6 +718,17 @@ class BackendContainer:
             components["admin_capability"] = (
                 "ok" if self.admin_capability_verifier is not None else "failed"
             )
+        trace_stats = getattr(self.observability, "buffer_stats", lambda: None)()
+        if trace_stats is not None:
+            # REL-05: a trace-store outage degrades readiness, never fails it.
+            components["trace_store"] = "degraded" if trace_stats.degraded() else "ok"
+        if components.get("shared_trace_state") == "failed" and self._shared_trace_wired():
+            components["shared_trace_state"] = "degraded"
+        if self.config_version_watcher is not None:
+            components["config_version"] = self.config_version_watcher.readiness()
+        if getattr(self.task_queue, "draining", False):
+            components["lifecycle"] = "draining"
+        self.refresh_runtime_metrics(trace_stats)
         if self.settings.environment in {"production", "prod", "staging"}:
             components["harness"] = (
                 "ok"
@@ -722,6 +794,79 @@ class BackendContainer:
         except Exception:
             return "failed"
 
+    def _shared_trace_wired(self) -> bool:
+        from market_agent.backend.shared_trace_store import PostgresSharedTraceSink
+
+        return isinstance(self.trace_store, PostgresSharedTraceSink) and self.observability.sink is self.trace_store
+
+    def refresh_runtime_metrics(self, trace_stats: Any = None) -> None:
+        """Export REL-05 counters and gauges (called on readiness and /metrics)."""
+
+        metrics = self.metrics
+        stats = trace_stats if trace_stats is not None else getattr(self.observability, "buffer_stats", lambda: None)()
+        if stats is not None:
+            metrics.describe("market_agent_trace_events_dropped_total",
+                             "Trace events dropped instead of blocking a request (reason: buffer_full, write_failed)")
+            self._export_counter("market_agent_trace_events_dropped_total", stats.dropped_buffer_full,
+                                 {"reason": "buffer_full"})
+            self._export_counter("market_agent_trace_events_dropped_total", stats.dropped_write_failed,
+                                 {"reason": "write_failed"})
+            self._export_counter("market_agent_trace_events_written_total", stats.written, {})
+            metrics.set_gauge("market_agent_trace_buffer_depth", stats.depth)
+            metrics.set_gauge("market_agent_trace_buffer_capacity", stats.capacity)
+            metrics.set_gauge("market_agent_trace_store_degraded", 1.0 if stats.degraded() else 0.0)
+        counts = getattr(self.message_bus, "dead_letter_counts", None)
+        if callable(counts):
+            metrics.describe("market_agent_dead_letter_messages_total",
+                             "Redis stream messages moved to a dead-letter stream by this process")
+            for (topic, reason), value in counts().items():
+                self._export_counter("market_agent_dead_letter_messages_total", value,
+                                     {"topic": topic, "reason": reason})
+        depths = getattr(self.message_bus, "dead_letter_depths", None)
+        if callable(depths):
+            try:
+                for topic, depth in depths().items():
+                    metrics.set_gauge("market_agent_dead_letter_stream_length", depth, {"topic": topic})
+            except Exception:
+                metrics.increment("market_agent_observability_failures_total", labels={"phase": "dead_letter_depth"})
+        factory = self.breaker_store_factory
+        if factory is not None:
+            metrics.set_gauge("market_agent_shared_breaker_degraded", 1.0 if factory.probe() else 0.0)
+        if self.config_version_watcher is not None:
+            self.config_version_watcher.export_metrics(metrics)
+
+    def _export_counter(self, name: str, total: float, labels: dict[str, Any]) -> None:
+        """Bring a counter up to ``total`` (the sources keep absolute counts)."""
+
+        reported = self.__dict__.setdefault("_reported_counters", {})
+        key = (name, tuple(sorted(labels.items())))
+        delta = float(total) - reported.get(key, 0.0)
+        if delta > 0 or key not in reported:
+            self.metrics.increment(name, max(delta, 0.0), labels=labels)
+            reported[key] = max(float(total), reported.get(key, 0.0))
+
+    def install_shared_breaker_state(self, client: Any) -> None:
+        from market_agent import workflow_circuit_breaker as breakers
+
+        factory = _SharedBreakerFactory(client, prefix=f"market-agent:{self.settings.tenant_id}:breaker")
+        self.previous_breaker_store_factory = breakers.install_default_store(factory)
+        self.breaker_store_factory = factory
+
+    def drain(self, deadline_seconds: float | None = None) -> Any:
+        """REL-05: stop taking tasks and finish or requeue in-flight ones within the deadline."""
+
+        deadline = float(getattr(self.settings, "drain_deadline_seconds", 20.0)
+                         if deadline_seconds is None else deadline_seconds)
+        self.drain_report = self.task_queue.drain(deadline)
+        _logger.info("backend drained: %s", self.drain_report.as_dict())
+        return self.drain_report
+
+    def drain_and_shutdown(self, deadline_seconds: float | None = None) -> Any:
+        report = self.drain(deadline_seconds)
+        # Do not block on a task that outlived the deadline: its lease expires.
+        self.shutdown(wait=report.within_deadline)
+        return report
+
     def _probe_governed_memory_lifecycle(self) -> str:
         from market_agent.workflow_memory_postgres import PostgresMemoryRepository
 
@@ -786,8 +931,18 @@ class BackendContainer:
             else "failed"
         )
 
-    def shutdown(self) -> None:
-        self.task_queue.shutdown(wait=True)
+    def shutdown(self, wait: bool = True) -> None:
+        if self.config_version_watcher is not None:
+            self.config_version_watcher.stop()
+        if self.breaker_store_factory is not None:
+            from market_agent import workflow_circuit_breaker as breakers
+
+            breakers.install_default_store(self.previous_breaker_store_factory)
+            self.breaker_store_factory = None
+        buffer = getattr(self.observability, "write_buffer", None)
+        if buffer is not None:
+            buffer.flush(1.0)
+        self.task_queue.shutdown(wait=wait)
         if self.prompt_audit_recovery is not None:
             self.prompt_audit_recovery.close()
         close_bus = getattr(self.message_bus, "close", None)

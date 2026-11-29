@@ -1,0 +1,118 @@
+# Unit tests for backend.rules.yml:
+#   promtool test rules ops/alerts/backend.rules.test.yml
+rule_files:
+  - backend.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The trace store goes down at minute 2: drops accumulate; the alert fires
+  # once they have lasted 5 minutes. A healthy backend does not alert.
+  - interval: 1m
+    input_series:
+      - series: 'market_agent_trace_events_dropped_total{instance="backend:8080",job="agent-trader-backend",reason="write_failed"}'
+        values: "0 0 0 10 20 30 40 50 60 70 80 90 100"
+      - series: 'market_agent_trace_events_dropped_total{instance="standby:8080",job="agent-trader-backend",reason="write_failed"}'
+        values: "0x12"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BackendTraceEventsDropped
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: BackendTraceEventsDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, instance: "backend:8080"}
+            exp_annotations:
+              summary: "Backend backend:8080 is dropping trace events"
+              description: "Requests are still served (REL-05), but traces are incomplete. Check the trace store (readiness component trace_store / shared_trace_state)."
+              runbook_url: "ops/runbooks/error-rate.md"
+
+  # A poison dispatch message is dead-lettered at minute 2; the stream keeps
+  # one entry until an operator trims it at minute 40.
+  - interval: 1m
+    input_series:
+      - series: 'market_agent_dead_letter_messages_total{instance="backend:8080",job="agent-trader-backend",reason="max_delivery_attempts",topic="task.dispatch"}'
+        values: "0 0 1x50"
+      - series: 'market_agent_dead_letter_stream_length{instance="backend:8080",job="agent-trader-backend",topic="task.dispatch"}'
+        values: "0 0 1x37 0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BackendDeadLetterMessages
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BackendDeadLetterMessages
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, instance: "backend:8080", topic: "task.dispatch"}
+            exp_annotations:
+              summary: "Backend backend:8080 dead-lettered task.dispatch messages"
+              description: "A message failed terminally or too many times and was moved to the topic's :dead stream. Dispatch messages lose no job: the job store recovers it."
+              runbook_url: "ops/runbooks/dead-letter.md"
+      - eval_time: 30m
+        alertname: BackendDeadLetterMessages
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackendDeadLetterStreamNotEmpty
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: BackendDeadLetterStreamNotEmpty
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, topic: "task.dispatch"}
+            exp_annotations:
+              summary: "The task.dispatch dead-letter stream has had entries for 30 minutes"
+              description: "Inspect with XRANGE on the :dead stream, fix the cause, then trim it (XTRIM ... MAXLEN 0)."
+              runbook_url: "ops/runbooks/dead-letter.md"
+      - eval_time: 45m
+        alertname: BackendDeadLetterStreamNotEmpty
+        exp_alerts: []
+
+  # Handler timeouts: 2 in five minutes is noise, 6 alerts.
+  - interval: 1m
+    input_series:
+      - series: 'market_agent_http_request_timeouts_total{instance="backend:8080",job="agent-trader-backend",method="POST",path="/v1/workflows"}'
+        values: "0 1 2 2 2 2 2 4 6 8"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BackendHandlerTimeouts
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: BackendHandlerTimeouts
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, instance: "backend:8080", path: "/v1/workflows"}
+            exp_annotations:
+              summary: "Backend backend:8080 route /v1/workflows is timing out"
+              description: "More than 3 handlers exceeded their timeout (504) in 5 minutes. Check dependencies and MARKET_AGENT_API_ROUTE_TIMEOUTS."
+              runbook_url: "ops/runbooks/error-rate.md"
+
+  # Redis breaker state lost for 6 minutes; a pointer refused at minute 3.
+  - interval: 1m
+    input_series:
+      - series: 'market_agent_shared_breaker_degraded{instance="backend:8080",job="agent-trader-backend"}'
+        values: "0 1 1 1 1 1 1 1 0"
+      - series: 'market_agent_config_version_pointer_rejected{instance="backend:8080",job="agent-trader-backend"}'
+        values: "0 0 0 1 1 1 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BackendSharedBreakerDegraded
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendSharedBreakerDegraded
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, instance: "backend:8080"}
+            exp_annotations:
+              summary: "Backend backend:8080 circuit breakers run on in-process state"
+              description: "Redis is unavailable for breaker state; each worker now trips its own breaker, so a failing provider sees more calls."
+              runbook_url: "ops/runbooks/model-call-failures.md"
+      - eval_time: 3m
+        alertname: ConfigVersionPointerRejected
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ConfigVersionPointerRejected
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "backend:8080"}
+            exp_annotations:
+              summary: "backend:8080 refused the configuration-version pointer"
+              description: "A rollback or switch did not take effect: the process still runs its previous release. Read the log line 'configuration-version pointer not applied' (docs/release-process.md)."
+              runbook_url: "docs/release-process.md"
+      - eval_time: 8m
+        alertname: ConfigVersionPointerRejected
+        exp_alerts: []

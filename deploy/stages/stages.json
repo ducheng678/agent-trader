@@ -1,0 +1,42 @@
+{
+  "schema_version": "agent-trader-stages-v1",
+  "notes": "ENG-09 staged deployment. Each stage loads its overlay (config/stages/<stage>.env) and runs the release it is pinned to here; the configuration-version pointer on the host may roll it back to an earlier release without a redeploy. `python scripts/release/promote.py promote <version> --to <stage>` records the promotion in deploy/promotions.jsonl and updates the pin. A null release means nothing has been promoted to that stage yet. See docs/release-process.md.",
+  "stages": [
+    {
+      "name": "development",
+      "network": "testnet",
+      "policy_preset": "dev",
+      "overlay": "config/stages/development.env",
+      "compose_override": null,
+      "release": "0.1.0",
+      "requires": null,
+      "min_prior_stage_hours": 0,
+      "require_scorecard": false,
+      "require_signature": false
+    },
+    {
+      "name": "staging",
+      "network": "testnet",
+      "policy_preset": "testnet",
+      "overlay": "config/stages/staging.env",
+      "compose_override": "deploy/stages/compose.staging.yaml",
+      "release": null,
+      "requires": null,
+      "min_prior_stage_hours": 0,
+      "require_scorecard": false,
+      "require_signature": false
+    },
+    {
+      "name": "production",
+      "network": "mainnet",
+      "policy_preset": "shadow",
+      "overlay": "config/stages/production.env",
+      "compose_override": null,
+      "release": null,
+      "requires": "staging",
+      "min_prior_stage_hours": 336,
+      "require_scorecard": true,
+      "require_signature": true
+    }
+  ]
+}

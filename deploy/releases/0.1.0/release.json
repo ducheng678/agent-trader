@@ -1,0 +1,43 @@
+{
+  "changelog": "CHANGELOG.md#010",
+  "config_version": "cfg-5afc0f6637c7f716",
+  "created_at": "2026-11-29",
+  "git_sha": "2df124df0c1c85fbf5f2afc109d7a1721c35bc91",
+  "image_digest": "sha256:pending",
+  "migrations": {
+    "jobs_postgres": 1,
+    "jobs_sqlite": 1
+  },
+  "model_policy": {
+    "policy_version": "2026-11-29.2",
+    "sha256": "0b015d9511e7f7b1e7fb9eada4e9bde2807d2bb9fe2ceb2520748dd883123b1b",
+    "snapshot": "model_policy.json"
+  },
+  "model_policy_hash": "0b015d9511e7f7b1e7fb9eada4e9bde2807d2bb9fe2ceb2520748dd883123b1b",
+  "policy": {
+    "presets": {
+      "dev": "56b196af6908ef252ae2a5f777aeafe163c7b14e7113697e3f81c89a43caf052",
+      "live": "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3",
+      "shadow": "fa4987c8d88ea80c94878a8f674e04e62ff68744f8a7bbed420e376f8ec523be",
+      "testnet": "fcc02a6dbc59f009de7ccf94daa270860a7b051fca4f770fe470fbb67f1f26da"
+    },
+    "releases_sha256": "00babf570ee38ac7a733b8dee33575041098fca2b018b28b7fdf2b2f7f9d69be"
+  },
+  "policy_hash": "a42e5fcc48cf4efd42159da49ee29b153f4d2dadc23f06d3e849daee0fe882f1",
+  "prompt_pins": {
+    "files": {
+      "prompts/agents/default-v1.json": "332f63867df065bc55d11a2ba1ab08f19a0dfef5cb372ac41678945b4e509931",
+      "prompts/default-v1.json": "8d4726bf12d270440c1090b4a19330ff81a75240156c1c12d579ec0b138c2d28",
+      "prompts/live/live-r1.json": "442be8d66d1a89dfb225d43c44a644e875f7023dc1488240d53fff517ce93716",
+      "prompts/live/live-r2.json": "ffc1dc4193a8f3984aaf577411f1ff2bf00437b0bf0f1015933eb2197cb7f470",
+      "prompts/support/support-v1.json": "2627b356258d37c08b053468cfa52e2b783f9ef4dfb5f63233e16227a54fa38c"
+    },
+    "live": {
+      "bundle_digest": "5918e774b5ec489eb87a3fee6a42ea77972589cd19ef11036deb9efbef219a12",
+      "release_id": "live-r2"
+    },
+    "manifest_sha256": "63ac35694cb425e5340c6b75c959440da60393366aabf9f12c457c193891c897"
+  },
+  "schema_version": "agent-trader-release-v1",
+  "version": "0.1.0"
+}
