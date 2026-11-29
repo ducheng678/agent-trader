@@ -172,11 +172,13 @@ _TECHNICAL = TechnicalAnalysis.model_validate_json(json.dumps({
 }))
 
 
-def _services():
+def _services(market_mark: float | None = 100.0):
     driver = build_driver(ScriptedTransport(ReferenceResponder()), clock=FakeClock())
     assert type(driver) is AgentDriver
+    # Review M3: a level repair is checked against the request snapshot's mark.
     return AgentCoordinatorServices(driver=driver, issuer=CapabilityIssuer(clock=FakeClock().now),
-                                    tenant_id="t", deadline_epoch=FakeClock().now() + 100)
+                                    tenant_id="t", deadline_epoch=FakeClock().now() + 100,
+                                    market_mark=market_mark)
 
 
 def _wrong_side_long() -> DecisionDraft:

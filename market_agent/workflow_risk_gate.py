@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from market_agent.data.grounding import ENTRY_ATR_MULTIPLE, ENTRY_MIN_FRACTION, level_violation
 from market_agent.workflow_contracts import (
     Action,
     DecisionDraft,
@@ -105,7 +106,27 @@ class RiskPolicy:
     trigger out of conflict scoring, so it is never escalated (hard
     constraints are filtered before any scoring)."""
 
+    mark_price: float | None = None
+    """The request snapshot's mark (AGT-02). When known, a trade's entry must
+    lie within ``max(entry_mark_atr_multiple * ATR, entry_mark_min_fraction)``
+    of it (review M3: a model-stated level is never trusted on its own)."""
+    atr_pct: float | None = None
+    """ATR in percent from the same snapshot; widens the entry band."""
+    require_mark_price: bool = False
+    """Fail closed when no mark is known for a trade (the governed workflow
+    sets this; unit policies that carry no snapshot leave it off)."""
+    entry_mark_min_fraction: float = ENTRY_MIN_FRACTION
+    entry_mark_atr_multiple: float = ENTRY_ATR_MULTIPLE
+
     def __post_init__(self) -> None:
+        if self.mark_price is not None and (not math.isfinite(self.mark_price) or self.mark_price <= 0.0):
+            raise ValueError("mark_price must be a positive finite price")
+        if self.atr_pct is not None and (not math.isfinite(self.atr_pct) or self.atr_pct < 0.0):
+            raise ValueError("atr_pct must be a non-negative finite percentage")
+        if not 0.0 < self.entry_mark_min_fraction < 1.0 or not math.isfinite(self.entry_mark_min_fraction):
+            raise ValueError("entry_mark_min_fraction must be between zero and one")
+        if not 0.0 <= self.entry_mark_atr_multiple <= 20.0 or not math.isfinite(self.entry_mark_atr_multiple):
+            raise ValueError("entry_mark_atr_multiple must be between zero and twenty")
         if not 0.0 <= self.min_confidence <= 1.0:
             raise ValueError("min_confidence must be between zero and one")
         if not 0.0 < self.maximum_stop_distance_fraction < 1.0:
@@ -141,6 +162,17 @@ def _hard_constraint_violation(decision: DecisionDraft, policy: RiskPolicy) -> R
     distance = abs(decision.entry_price - decision.stop_price) / decision.entry_price
     if distance > policy.maximum_stop_distance_fraction:
         return _rejected("stop_distance_exceeds_policy")
+    if policy.require_mark_price or policy.mark_price is not None:
+        # Entry versus the market (review M3), deterministic and independent
+        # of any specialist claim. An unknown mark fails closed.
+        reason = level_violation(
+            decision.action.value, decision.entry_price, None, mark=policy.mark_price, atr_pct=policy.atr_pct,
+            minimum_fraction=policy.entry_mark_min_fraction, atr_multiple=policy.entry_mark_atr_multiple,
+        )
+        if reason == "mark_price_unknown":
+            return _rejected("market_price_unknown", insufficient=True)
+        if reason is not None:
+            return _rejected("entry_too_far_from_mark")
     return None
 
 

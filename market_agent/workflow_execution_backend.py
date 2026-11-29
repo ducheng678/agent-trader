@@ -416,26 +416,87 @@ def load_trusted_keys_file(path: object) -> Mapping[str, tuple[int, int]]:
     return _validated_pinned_public_keys(keys)
 
 
+# Review L3. The trust set may be extended once per process: a second install
+# with different keys is refused (the same keys again is a no-op, so building
+# the host bindings twice is harmless). The latch is bound to the exact key
+# mapping it installed, so restoring the compiled pin (as test fixtures do)
+# also clears it.
+_TRUST_LATCH: tuple[Mapping[str, tuple[int, int]], Mapping[str, tuple[int, int]]] | None = None
+# Development-only signer keys trusted for execution receipts but never for
+# confidence-calibrator artifacts (``trusted_execution_public_keys`` omits
+# them). Bound to the key mapping they were added to, like the latch.
+_RECEIPT_ONLY_KEYS: tuple[Mapping[str, tuple[int, int]], frozenset[str]] | None = None
+
+
+def _receipt_only_key_ids() -> frozenset[str]:
+    value = _RECEIPT_ONLY_KEYS
+    return value[1] if value is not None and value[0] is _PINNED_PUBLIC_KEYS else frozenset()
+
+
+def _install_pinned(merged: Mapping[str, tuple[int, int]], receipt_only: frozenset[str]) -> str:
+    global _PINNED_PUBLIC_KEYS, _EXPECTED_TRUST_CONFIG_DIGEST, _TRUST_LATCH, _RECEIPT_ONLY_KEYS
+    previous = _PINNED_PUBLIC_KEYS
+    latch = _TRUST_LATCH
+    digest = _trust_config_digest(merged)
+    _PINNED_PUBLIC_KEYS = merged
+    _EXPECTED_TRUST_CONFIG_DIGEST = digest
+    _RECEIPT_ONLY_KEYS = (merged, receipt_only) if receipt_only else None
+    if latch is not None and latch[0] is previous:
+        _TRUST_LATCH = (merged, latch[1])
+    return digest
+
+
 def install_trusted_execution_keys(additional: Mapping[str, tuple[int, int]]) -> str:
     """Trust ``additional`` keys besides the compiled default; return the config digest.
 
     A key ID that is already trusted must carry the same key, so a file can
-    never replace the compiled default or any other installed root.
+    never replace the compiled default or any other installed root. The
+    install is once-only: repeating it with the same keys returns the current
+    digest, a different set raises.
     """
 
-    global _PINNED_PUBLIC_KEYS, _EXPECTED_TRUST_CONFIG_DIGEST
-    current = dict(trusted_execution_public_keys())
-    for key_id, public_key in _validated_pinned_public_keys(additional).items():
+    global _TRUST_LATCH
+    requested = dict(_validated_pinned_public_keys(additional))
+    latch = _TRUST_LATCH
+    if latch is not None and latch[0] is _PINNED_PUBLIC_KEYS:
+        if dict(latch[1]) != requested:
+            raise InvalidExecutionInputError(
+                "trusted execution keys are already installed; a different second install is refused"
+            )
+        return trusted_execution_config_digest()
+    current = dict(receipt_verification_public_keys())
+    receipt_only = set(_receipt_only_key_ids())
+    for key_id, public_key in requested.items():
         if key_id in current and current[key_id] != public_key:
             raise InvalidExecutionInputError(
                 f"trusted key {key_id!r} conflicts with an already trusted key"
             )
         current[key_id] = public_key
+        receipt_only.discard(key_id)  # now a real trust root
     merged = _validated_pinned_public_keys(current)
-    digest = _trust_config_digest(merged)
-    _PINNED_PUBLIC_KEYS = merged
-    _EXPECTED_TRUST_CONFIG_DIGEST = digest
+    digest = _install_pinned(merged, frozenset(receipt_only))
+    _TRUST_LATCH = (merged, MappingProxyType(requested))
     return digest
+
+
+def install_development_receipt_key(key_id: str, public_key: tuple[int, int]) -> str:
+    """Trust one development signer key for execution receipts only.
+
+    Relaxed (non-strict) environments use this so a fresh developer key can
+    sign Harness receipts. The key never becomes a confidence-artifact trust
+    root: :func:`trusted_execution_public_keys` (what the artifact verifier
+    reads) omits it. The caller decides strictness; a key ID that is already
+    trusted with another key is refused.
+    """
+
+    current = dict(receipt_verification_public_keys())
+    validated = dict(_validated_pinned_public_keys({key_id: public_key}))
+    if key_id in current:
+        if current[key_id] != validated[key_id]:
+            raise InvalidExecutionInputError(f"receipt key {key_id!r} conflicts with an already trusted key")
+        return trusted_execution_config_digest()
+    current.update(validated)
+    return _install_pinned(_validated_pinned_public_keys(current), _receipt_only_key_ids() | {key_id})
 
 
 def install_trusted_keys_from_environment(env: Mapping[str, str] | None = None) -> str:
@@ -450,8 +511,8 @@ def install_trusted_keys_from_environment(env: Mapping[str, str] | None = None) 
     return install_trusted_execution_keys(load_trusted_keys_file(path))
 
 
-def trusted_execution_public_keys() -> Mapping[str, tuple[int, int]]:
-    """The trusted public keys: the compiled default plus any installed file."""
+def receipt_verification_public_keys() -> Mapping[str, tuple[int, int]]:
+    """Every key execution receipts verify with (trust roots plus development receipt keys)."""
 
     keys = _validated_pinned_public_keys(_PINNED_PUBLIC_KEYS)
     if _trust_config_digest(keys) != _EXPECTED_TRUST_CONFIG_DIGEST:
@@ -459,14 +520,31 @@ def trusted_execution_public_keys() -> Mapping[str, tuple[int, int]]:
     return keys
 
 
+def trusted_execution_public_keys() -> Mapping[str, tuple[int, int]]:
+    """The trust roots: the compiled default plus any installed file.
+
+    Development receipt keys (:func:`install_development_receipt_key`) are
+    not trust roots and are omitted, so they never verify a confidence
+    artifact.
+    """
+
+    keys = receipt_verification_public_keys()
+    receipt_only = _receipt_only_key_ids()
+    if not receipt_only:
+        return keys
+    return MappingProxyType({key_id: key for key_id, key in keys.items() if key_id not in receipt_only})
+
+
 def trusted_execution_config_digest() -> str:
-    return _trust_config_digest(trusted_execution_public_keys())
+    """Digest of the receipt-verification key set (what the receipt verifier pins)."""
+
+    return _trust_config_digest(receipt_verification_public_keys())
 
 
 def trusted_issuer_descriptor(key_id: str) -> IssuerTrustDescriptor:
     """The public descriptor a host receipt issuer presents for one trusted key."""
 
-    if key_id not in trusted_execution_public_keys():
+    if key_id not in receipt_verification_public_keys():
         raise InvalidExecutionInputError("issuer key is not in the trusted execution key set")
     return IssuerTrustDescriptor(
         trust_version=_TRUST_VERSION,

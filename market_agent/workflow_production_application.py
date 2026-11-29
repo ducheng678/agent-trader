@@ -77,7 +77,8 @@ from market_agent.workflow_embedding_client import (
 from market_agent.workflow_embedding_executor import BoundedEmbeddingExecutor
 from market_agent.workflow_evaluation import EvaluationBinding
 from market_agent.workflow_fallback import FallbackPolicy
-from market_agent.workflow_graph import CoordinatedWorkflow, _trigger_refusal
+from market_agent.workflow_graph import CoordinatedWorkflow, RecoveryAbandoned, _trigger_refusal
+from market_agent.workflow_playbook_assembler import unknown_playbook
 from market_agent.workflow_historical_answer_cache import (
     HistoricalAnswerCache,
     HistoricalAnswerMetadata,
@@ -142,6 +143,11 @@ _CONTEXT_CONSTRAINTS = (
 )
 
 
+# A recorded original request time later than the resume clock by more than
+# this is invalid (clock skew or a fabricated value), never "fresh".
+MAX_RESUME_CLOCK_SKEW_SECONDS = 60.0
+
+
 class _SystemClock:
     @staticmethod
     def now() -> float:
@@ -194,6 +200,40 @@ class ProductionDependencies:
     # Mark versus second-source price disagreement that marks a snapshot
     # ``conflict`` (basis points).
     market_price_conflict_bps: float = field(default_factory=lambda: _market_price_conflict_bps())
+    # Review M3: a trade's entry must lie within
+    # ``max(entry_mark_atr_multiple * ATR, entry_mark_min_fraction)`` of the
+    # snapshot mark; with no known mark the risk gate fails the trade closed.
+    entry_mark_min_fraction: float = field(default_factory=lambda: _entry_mark_min_fraction())
+    entry_mark_atr_multiple: float = field(default_factory=lambda: _entry_mark_atr_multiple())
+    # Review M6: a resumed run keeps the original request time as its
+    # deadline and freshness reference; resumed later than this after the
+    # original request, it ends safe no-trade instead of continuing.
+    max_resume_age_seconds: float = field(default_factory=lambda: _max_resume_age_seconds())
+
+
+def _positive_setting(name: str, default: str, unit: str, environ: Mapping[str, str] | None,
+                      *, upper: float | None = None) -> float:
+    source = os.environ if environ is None else environ
+    raw = source.get(name, default)
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise ConfigurationError(f"{name} must be {unit}") from error
+    if not math.isfinite(value) or value <= 0.0 or (upper is not None and value >= upper):
+        raise ConfigurationError(f"{name} must be positive {unit}" + (f" below {upper:g}" if upper else ""))
+    return value
+
+
+def _entry_mark_min_fraction(environ: Mapping[str, str] | None = None) -> float:
+    return _positive_setting("WORKFLOW_ENTRY_MARK_MIN_FRACTION", "0.015", "a fraction", environ, upper=1.0)
+
+
+def _entry_mark_atr_multiple(environ: Mapping[str, str] | None = None) -> float:
+    return _positive_setting("WORKFLOW_ENTRY_MARK_ATR_MULTIPLE", "2", "a multiple of the ATR", environ, upper=20.0)
+
+
+def _max_resume_age_seconds(environ: Mapping[str, str] | None = None) -> float:
+    return _positive_setting("WORKFLOW_MAX_RESUME_AGE_SECONDS", "300", "a number of seconds", environ)
 
 
 def _max_market_data_age_seconds(environ: Mapping[str, str] | None = None) -> float:
@@ -273,6 +313,68 @@ def _request_market_snapshot(
         max_age_seconds=dependencies.max_market_data_age_seconds,
         conflict_bps=dependencies.market_price_conflict_bps,
     )
+
+
+def snapshot_anchors(snapshot: MarketSnapshot | None) -> tuple[float | None, float | None]:
+    """``(mark, atr_pct)`` a trade's levels are checked against (review M3).
+
+    Only a snapshot that may price a decision supplies a mark; the mark
+    itself is preferred over other price fields.
+    """
+
+    if snapshot is None or not snapshot.usable_for_decision:
+        return None, None
+    mark = None
+    for name in ("mark_price", "mid_price", "book_mid_price", "all_mids_price", "oracle_price"):
+        item = snapshot.value(name)
+        if item is not None and isinstance(item.value, float) and item.value > 0:
+            mark = item.value
+            break
+    atr = snapshot.value("atr_pct")
+    return mark, (atr.value if atr is not None and isinstance(atr.value, float) else None)
+
+
+def _resume_refusal(anchor: float | None, now: float, max_age_seconds: float) -> str | None:
+    if anchor is None or not math.isfinite(anchor):
+        return "resumed run has no saved graph state with its original request time"
+    age = now - anchor
+    if not math.isfinite(age) or age < -MAX_RESUME_CLOCK_SKEW_SECONDS:
+        return "resumed run original request time is invalid"
+    if age > max_age_seconds:
+        return f"resumed run exceeded the maximum resume age ({age:.0f}s > {max_age_seconds:g}s)"
+    return None
+
+
+def _refused_resume(
+    request: WorkflowRequest, workflow: Any, observations: ExecutionObservationCollector, reason: str,
+    prompt_release_digest: str, dependencies: ProductionDependencies,
+) -> WorkflowExecution:
+    """A resume that may not continue: safe no-trade, the durable prefix kept as-is."""
+
+    result = unknown_playbook(
+        workflow_id=request.workflow_id, trace_id=request.trace_id, reason=reason,
+        route_history=("coordinated_graph", "safe_unknown"),
+    )
+    # Like the graph's own early safe-unknown returns, no node ran, so there is
+    # no node audit to finalize; the Harness records the degradation.
+    discard = getattr(workflow, "discard_saved_state", None)
+    if callable(discard):
+        discard(request)
+    if not dependencies.audit_writer.healthy:
+        raise RuntimeError("required workflow audit is unavailable")
+    return WorkflowExecution(
+        result=result, usage=observations.usage(), checkpoints=observations.checkpoints(),
+        prompt_release_digest=prompt_release_digest,
+    )
+
+
+def _with_circuit_breaker(services: Any, driver: Any) -> Any:
+    """REL-08: let the graph feed the driver's breaker state into the ladder."""
+
+    breaker = getattr(driver, "_breaker", None)
+    if breaker is None or not hasattr(services, "circuit_breaker"):
+        return services
+    return replace(services, circuit_breaker=breaker)
 
 
 def request_context_snapshot(
@@ -428,6 +530,7 @@ class ProductionWorkflowApplication:
         checkpoint_sink: Callable[[Any], object] | None = None,
         prior_checkpoints: tuple[NodeCheckpoint, ...] = (),
         market_clock: MarketClock | None = None,
+        request_started_at: float | None = None,
     ) -> WorkflowExecution:
         """Run one governed workflow.
 
@@ -441,6 +544,17 @@ class ProductionWorkflowApplication:
         ``market_clock`` is the clock market-data freshness is measured
         against (default: the workflow clock). An evaluation case supplies one
         anchored at its ``as_of`` (``market_agent.workflow_market_clock.FixedMarketClock``).
+
+        Resume timing (review M6): a resumed run keeps the *original* request
+        time as its deadline and market-data reference. It is
+        ``request_started_at`` when the host supplies it (the Harness run's
+        ``created`` event), else the admission time the first attempt stored
+        with its graph state. A resume with no known original time, or later
+        than ``max_resume_age_seconds`` after it, ends safe no-trade without
+        running any node. A crash after the risk node is never resumed past
+        it (see ``CoordinatedWorkflow.invoke``): the gate's verdict was made
+        on prices that are now older, so the run ends safe no-trade rather
+        than assembling a playbook from a stale acceptance.
         """
         # Capture the owner object now: graph/model workers may execute in a
         # different thread whose ContextVar does not contain the queue scope.
@@ -477,6 +591,20 @@ class ProductionWorkflowApplication:
             prior_checkpoints=prior,
         )
         started_at = dependencies.clock()
+        workflow: Any = None
+        if resuming:
+            workflow = dependencies.workflow_factory()
+            anchor = request_started_at
+            if anchor is None:
+                reader = getattr(workflow, "saved_started_at", None)
+                anchor = reader(request) if callable(reader) else None
+            refusal = _resume_refusal(anchor, started_at, dependencies.max_resume_age_seconds)
+            if refusal is not None:
+                check_execution_fence()
+                return _refused_resume(request, workflow, observations, refusal, prompt_release_digest,
+                                       dependencies)
+            assert anchor is not None
+            started_at = anchor
         mode_cap = 130.0 if mode is WorkflowMode.PASSIVE else 300.0
         deadline_epoch = started_at + min(
             mode_cap,
@@ -556,12 +684,14 @@ class ProductionWorkflowApplication:
                 result=result, usage=observations.usage(), checkpoints=(),
                 completion_kind="informational", prompt_release_digest=prompt_release_digest,
             )
-        # Live runs read the workflow clock at admission (``started_at``).
+        # Live runs read the workflow clock at admission (``started_at``; on a
+        # resume, the original admission, never the resume time).
         freshness_epoch = (market_clock or WorkflowMarketClock(lambda: started_at)).now()
         if not math.isfinite(freshness_epoch):
             raise ValueError("market clock returned a non-finite time")
         snapshot = _request_market_snapshot(request, dependencies, freshness_epoch)
         records = _request_context_records(request, started_at, snapshot)
+        mark_price, atr_pct = snapshot_anchors(snapshot)
         memory_scope = "default"
         check_execution_fence()
         # Retrieval records a plan-node embedding attempt, which cannot follow
@@ -594,6 +724,8 @@ class ProductionWorkflowApplication:
             clock=dependencies.clock,
             cancellation_check=cancellation_check,
             prompt_pin=prompt_pin,
+            market_mark=mark_price,
+            market_atr_pct=atr_pct,
         )
 
         def contexts(plan: CoordinatorPlan) -> Mapping[str, ContextSummary]:
@@ -656,6 +788,11 @@ class ProductionWorkflowApplication:
             ),
             market_snapshot_status=snapshot.status if snapshot is not None else None,
             trigger_refusal=_trigger_refusal(request),
+            mark_price=mark_price,
+            atr_pct=atr_pct,
+            require_mark_price=True,
+            entry_mark_min_fraction=dependencies.entry_mark_min_fraction,
+            entry_mark_atr_multiple=dependencies.entry_mark_atr_multiple,
         )
         runtime = CoordinatorRuntime(
             budget=budget,
@@ -679,8 +816,15 @@ class ProductionWorkflowApplication:
         )
         try:
             check_execution_fence()
-            result = dependencies.workflow_factory().invoke(request, _with_specialist_conflicts(
-                runtime.services_for(request), runtime))
+            if workflow is None:
+                workflow = dependencies.workflow_factory()
+            services = _with_circuit_breaker(
+                _with_specialist_conflicts(runtime.services_for(request), runtime), driver)
+            # A workflow that can report its saved admission time (the
+            # checkpointed graph) also stores it.
+            result = (workflow.invoke(request, services, started_at=started_at)
+                      if callable(getattr(workflow, "saved_started_at", None))
+                      else workflow.invoke(request, services))
         except Exception:
             _trace_component(dependencies.trace_observability, request, "agent_failed", "failed", "coordinator")
             raise
@@ -1194,32 +1338,32 @@ def _screened_external_values(request: WorkflowRequest) -> list[tuple[str, objec
 
 
 def _with_specialist_conflicts(services: Any, runtime: CoordinatorRuntime) -> Any:
-    """AGT-06: let a specialist-pair disagreement reach reconciliation.
+    """AGT-06 conflict marking plus bounded (one-round) recovery.
 
     ``reconcile_reports`` schedules reconciliation only for typed ``CONFLICT``
     reports, which production never produced. Before recovery, a confident
     fundamental direction opposed by the technical specialist turns the
     fundamental report into such a conflict (see ``workflow_conflicts``).
 
-    Recovery without such a conflict is unchanged. With one, the bounded
-    reconciliation loop below runs instead, so that an unresolved conflict
-    returns the accumulated plan and reports (and ends in a safe no-trade at
-    the decision node) rather than ``None`` after dispatching reconciliation
-    work the graph observer cannot attribute to a plan.
+    Recovery runs at most **one round per checkpoint**. The graph records one
+    ``recover`` checkpoint and the Harness accepts a plan revision step of at
+    most one per checkpoint, so a second round inside the same node would
+    jump the revision by two and every later checkpoint would be rejected.
+    When the round's reports still call for more recovery, the run ends
+    safe-unknown with the dispatched round attributed (``RecoveryAbandoned``).
+    An unresolved conflict after its reconciliation round returns the plan
+    and reports, and the decision node abstains (no side is picked).
     """
 
-    recover = services.recover
-    if recover is None:
+    if services.recover is None:
         return services
 
-    def recover_with_conflicts(plan: CoordinatorPlan, reports: tuple[AgentReport, ...]) -> Any:
+    def recover_one_round(plan: CoordinatorPlan, reports: tuple[AgentReport, ...]) -> Any:
         task_types = {task.task_id: task.task_type for task in plan.tasks}
         marked = mark_specialist_conflict(reports, task_types)
-        if marked == reports:
-            return recover(plan, reports)
-        return _reconcile_conflicts(runtime, plan, marked)
+        return _recover_one_round(runtime, plan, marked, conflicted=marked != reports)
 
-    return replace(services, recover=recover_with_conflicts)
+    return replace(services, recover=recover_one_round)
 
 
 def _remaining_after(state: WorkflowBudgetState, plan: CoordinatorPlan) -> WorkflowBudgetState:
@@ -1234,41 +1378,51 @@ def _remaining_after(state: WorkflowBudgetState, plan: CoordinatorPlan) -> Workf
     })
 
 
-def _reconcile_conflicts(
-    runtime: CoordinatorRuntime, plan: CoordinatorPlan, reports: tuple[AgentReport, ...],
+_RECOVERY_ACTIONS = ("reschedule", "schedule_reconciliation")
+
+
+def _recover_one_round(
+    runtime: CoordinatorRuntime, plan: CoordinatorPlan, reports: tuple[AgentReport, ...], *, conflicted: bool,
 ) -> tuple[CoordinatorPlan, tuple[AgentReport, ...]] | None:
-    current_plan, current_reports = plan, reports
-    available = _remaining_after(WorkflowBudgetState.model_validate(runtime.budget), current_plan)
-    dispatched = False
-    while True:
-        directive = reconcile_reports(current_plan, current_reports, available)
-        if directive.action == "continue":
-            return current_plan, current_reports
-        if directive.action not in ("reschedule", "schedule_reconciliation"):
-            # Unresolved: no side is picked. Returning the reports keeps every
-            # dispatched task attributable; the decision node then abstains.
-            return (current_plan, current_reports) if dispatched else None
-        recovery_plan = reschedule(current_plan, directive, available)
-        contexts = (runtime.recovery_contexts(recovery_plan, current_reports, directive)
-                    if runtime.recovery_contexts is not None else runtime.contexts(recovery_plan))
-        bound = bind_contexts(recovery_plan, contexts)
-        recovery_reports = tuple(dispatch_tasks(
-            bound, contexts, runtime.driver, runtime.grants(recovery_plan),
-            deadline_epoch=runtime.deadline_epoch, authorize=runtime.authorize,
-            memory_context=runtime.memory_context, memory_tenant_id=runtime.memory_tenant_id,
-            memory_scope=runtime.memory_scope, prompt_pin=runtime.prompt_pin,
-            execution_node="recover", cancellation_check=runtime.cancellation_check,
-        ))
-        dispatched = True
-        replaced = set(directive.task_ids)
-        current_plan = CoordinatorPlan(
-            workflow_id=bound.workflow_id, trace_id=bound.trace_id, revision=bound.revision,
-            mode=bound.mode,
-            tasks=tuple(task for task in current_plan.tasks if task.task_id not in replaced) + bound.tasks,
-            unresolved_conflicts=bound.unresolved_conflicts,
-        )
-        current_reports = tuple(r for r in current_reports if r.task_id not in replaced) + recovery_reports
-        available = _remaining_after(available, bound)
+    available = _remaining_after(WorkflowBudgetState.model_validate(runtime.budget), plan)
+    directive = reconcile_reports(plan, reports, available)
+    if directive.action == "continue":
+        return plan, reports
+    if directive.action not in _RECOVERY_ACTIONS:
+        return None
+    recovery_plan = reschedule(plan, directive, available)
+    contexts = (runtime.recovery_contexts(recovery_plan, reports, directive)
+                if runtime.recovery_contexts is not None else runtime.contexts(recovery_plan))
+    bound = bind_contexts(recovery_plan, contexts)
+    recovery_reports = tuple(dispatch_tasks(
+        bound, contexts, runtime.driver, runtime.grants(recovery_plan),
+        deadline_epoch=runtime.deadline_epoch, authorize=runtime.authorize,
+        memory_context=runtime.memory_context, memory_tenant_id=runtime.memory_tenant_id,
+        memory_scope=runtime.memory_scope, prompt_pin=runtime.prompt_pin,
+        execution_node="recover", cancellation_check=runtime.cancellation_check,
+    ))
+    replaced = set(directive.task_ids)
+    current_plan = CoordinatorPlan(
+        workflow_id=bound.workflow_id, trace_id=bound.trace_id, revision=bound.revision,
+        mode=bound.mode,
+        tasks=tuple(task for task in plan.tasks if task.task_id not in replaced) + bound.tasks,
+        unresolved_conflicts=bound.unresolved_conflicts,
+    )
+    current_reports = tuple(r for r in reports if r.task_id not in replaced) + recovery_reports
+    try:
+        follow_up = reconcile_reports(current_plan, current_reports, _remaining_after(available, bound))
+    except Exception as error:
+        raise RecoveryAbandoned(current_plan, current_reports, type(error).__name__) from error
+    if follow_up.action == "continue":
+        return current_plan, current_reports
+    if follow_up.action in _RECOVERY_ACTIONS:
+        # A second round would need its own checkpoint (see above).
+        raise RecoveryAbandoned(current_plan, current_reports, "recovery_round_limit")
+    if conflicted:
+        # Unresolved: no side is picked. Returning the reports keeps every
+        # dispatched task attributable; the decision node then abstains.
+        return current_plan, current_reports
+    raise RecoveryAbandoned(current_plan, current_reports, "recovery_abandoned")
 
 
 def _trade_symbol_metadata(context: Mapping[str, Any]) -> dict[str, Any]:

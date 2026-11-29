@@ -17,12 +17,17 @@ from host-owned inputs:
    Sentinel), none is a withheld item, and each carries its own timestamp that
    is not later than the request time and not older than the freshness limit
    (``WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS``, the risk gate's setting). The
-   request time is the Harness run's creation time from the event store. The
+   request time is the Harness run's creation time from the event store.
+   Ages are measured at acceptance (the factory's clock), not at request
+   time: a run accepted later than the freshness limit after its request
+   (for example one resumed long after a crash) supports no playbook, and
+   neither does evidence that is stale by the time it would be acted on. The
    AGT-02 market snapshot records (``market_agent.data``) are rebuilt from the
    request with the workflow's rules, so cited snapshot record IDs are checked
    the same way; a ``conflict`` snapshot supports no playbook;
-5. risk: the deterministic risk gate, re-run on the playbook with the request's
-   market-data freshness, accepts it.
+5. risk: the deterministic risk gate, re-run on the playbook with the
+   market-data freshness at acceptance and the snapshot mark (entry within the
+   mark/ATR band; an unknown mark fails closed), accepts it.
 
 Only then does it build the ``ConfidenceObservation`` for the plan's progress
 targets, bind its snapshot hashes into the run's trusted confidence policy and
@@ -34,10 +39,13 @@ fails closed (DEGRADED, no trade).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import logging
+import math
+import time
 from typing import Any
 
 from market_agent.workflow_confidence_calibration import (
@@ -58,10 +66,13 @@ from market_agent.workflow_contracts import (
 )
 from market_agent.workflow_harness_contracts import HarnessPlan, HarnessSessionView, RunState
 from market_agent.workflow_production_application import (
+    _entry_mark_atr_multiple,
+    _entry_mark_min_fraction,
     _market_price_conflict_bps,
     _max_market_data_age_seconds,
     _request_context_records,
     request_context_snapshot,
+    snapshot_anchors,
 )
 from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
 from market_agent.workflow_session import HarnessEventStore
@@ -73,6 +84,8 @@ LOGGER = logging.getLogger(__name__)
 ALLOWING_GUARDIAN_ACTIONS = frozenset({"allow", "sanitize"})
 REQUIRED_ROUTE = ("coordinated_graph", "risk", "assemble")
 REJECTING_ROUTE = frozenset({"risk_rejected", "safe_unknown", "no_trade"})
+# A request stamped later than acceptance by more than this is invalid.
+MAX_REQUEST_FUTURE_SKEW_SECONDS = 60.0
 
 
 class CandidateRejected(Exception):
@@ -95,11 +108,15 @@ class CompletionCandidateFactory:
         binder: ConfidenceGateBinder,
         event_store: HarnessEventStore,
         max_age_seconds: float | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._binder = binder
         self._store = event_store
         self._max_age = _max_market_data_age_seconds() if max_age_seconds is None else float(max_age_seconds)
         self._conflict_bps = _market_price_conflict_bps()
+        self._entry_min_fraction = _entry_mark_min_fraction()
+        self._entry_atr_multiple = _entry_mark_atr_multiple()
+        self._clock = clock
         self.last_rejection: str | None = None
 
     def __call__(
@@ -175,6 +192,12 @@ class CompletionCandidateFactory:
         cited = tuple(result.evidence_references)
         _require(bool(cited), "no_evidence_cited")
         request_epoch = request_time.timestamp()
+        accepted_epoch = float(self._clock())
+        _require(math.isfinite(accepted_epoch), "acceptance_clock_invalid")
+        run_age = accepted_epoch - request_epoch
+        _require(run_age >= -MAX_REQUEST_FUTURE_SKEW_SECONDS, "request_after_acceptance")
+        _require(run_age <= self._max_age, "run_too_old_at_acceptance")
+        accepted_time = datetime.fromtimestamp(max(accepted_epoch, request_epoch), timezone.utc)
         # The AGT-02 market snapshot is rebuilt from the request with the
         # workflow's own rules, so its records (``trade-symbol-context``,
         # ``-2``..., ``-sources``) are part of the screened context. A
@@ -195,16 +218,23 @@ class CompletionCandidateFactory:
             _require(record.uncertainty is None, "evidence_timestamp_missing")
             observed = record.claim.observed_at.astimezone(timezone.utc)
             _require(observed <= request_time, "evidence_after_request")
-            _require((request_time - observed).total_seconds() <= self._max_age, "evidence_stale")
+            _require((accepted_time - observed).total_seconds() <= self._max_age, "evidence_stale")
             cited_records.append(record)
 
         # 5. risk, re-run deterministically on host-owned inputs
+        mark_price, atr_pct = snapshot_anchors(snapshot)
         risk = evaluate_risk(decision, technical=None, policy=RiskPolicy(
             require_technical_confirmation=False,
             market_snapshot_status=snapshot.status if snapshot is not None else None,
             market_data=measure_market_data_freshness(
-                request.trade_symbol_context, request_epoch=request_epoch, max_age_seconds=self._max_age,
+                request.trade_symbol_context, request_epoch=max(accepted_epoch, request_epoch),
+                max_age_seconds=self._max_age,
             ),
+            mark_price=mark_price,
+            atr_pct=atr_pct,
+            require_mark_price=True,
+            entry_mark_min_fraction=self._entry_min_fraction,
+            entry_mark_atr_multiple=self._entry_atr_multiple,
         ))
         _require(risk.accepted and risk.knowledge_status is KnowledgeStatus.KNOWN, "risk_rejected")
 

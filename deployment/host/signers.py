@@ -24,7 +24,8 @@ Startup trust check (:func:`check_signer_trusted`): the signer's public key
 must be in the trusted execution key set. In a strict environment
 (:func:`market_agent.security.environment.is_strict`) the host refuses to
 start otherwise; in an explicitly relaxed development environment the key is
-trusted in-process with a warning so a fresh developer key works.
+trusted in-process with a warning so a fresh developer key works, for
+execution receipts only (never as a confidence-artifact trust root).
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ from deployment.host.rsa_keys import KeyMaterialError, parse_private_key_pem
 from market_agent.execution.key_custody import key_file_permission_problems
 from market_agent.security.environment import is_strict
 from market_agent.workflow_execution_backend import (
-    install_trusted_execution_keys,
-    trusted_execution_public_keys,
+    install_development_receipt_key,
+    receipt_verification_public_keys,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -165,9 +166,15 @@ def signer_from_environment(env: Mapping[str, str] | None = None) -> ReceiptSign
 
 
 def check_signer_trusted(signer: ReceiptSigner, env: Mapping[str, str] | None = None) -> None:
-    """Refuse (strict) or trust with a warning (relaxed) an untrusted signer key."""
+    """Refuse (strict) or trust with a warning (relaxed) an untrusted signer key.
 
-    trusted = trusted_execution_public_keys().get(signer.key_id)
+    The relaxed convenience covers execution receipts only: the self-trusted
+    development key is never a confidence-artifact trust root, so an artifact
+    it signs does not verify (put the key in ``MARKET_AGENT_HARNESS_TRUSTED_KEYS``
+    to sign artifacts, as ``staging_run`` does).
+    """
+
+    trusted = receipt_verification_public_keys().get(signer.key_id)
     public = signer.public_key()
     if trusted == public:
         return
@@ -181,7 +188,8 @@ def check_signer_trusted(signer: ReceiptSigner, env: Mapping[str, str] | None = 
             "key to MARKET_AGENT_HARNESS_TRUSTED_KEYS (strict environments never self-trust a signer)"
         )
     LOGGER.warning(
-        "trusting development receipt signer %s in-process; strict environments refuse this",
+        "trusting development receipt signer %s in-process for receipts only (never for confidence "
+        "artifacts); strict environments refuse this",
         signer.key_id,
     )
-    install_trusted_execution_keys({signer.key_id: public})
+    install_development_receipt_key(signer.key_id, public)
