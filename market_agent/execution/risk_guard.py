@@ -11,6 +11,7 @@ unreadable halt file all reject the order.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import threading
@@ -341,7 +342,7 @@ class PreTradeGuard:
                 equity = float(account_equity_usd)
             except (TypeError, ValueError):
                 equity = 0.0
-            if not equity > 0.0:
+            if not (math.isfinite(equity) and equity > 0.0):
                 return GuardDecision(False, "equity_unknown", "Account equity is unknown or non-positive.")
             order_notional = max(0.0, float(order_notional_usd or 0.0))
             position_notional = max(order_notional, float(resulting_position_notional_usd or 0.0))
