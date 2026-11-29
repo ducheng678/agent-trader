@@ -23,9 +23,19 @@ class PromptActivationStoreError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class PromptReleasePointer:
+    """One release as the shared authority records it.
+
+    ``text_digest`` (AGT-09) is the digest of every prompt text a run on the
+    release sends: the base prefix and the agent prompts. Every host checks
+    its local prompt files against it before serving, so an agent prompt
+    edit on one host cannot ride on another host's activation. Pointers
+    written before it existed carry ``None``.
+    """
+
     release_id: str
     release_digest: str
     manifest_hash: str
+    text_digest: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.release_id) is not str or not self.release_id.strip():
@@ -34,6 +44,9 @@ class PromptReleasePointer:
             raise ValueError("prompt release pointer digest is invalid")
         if type(self.manifest_hash) is not str or not _DIGEST.fullmatch(self.manifest_hash):
             raise ValueError("prompt release pointer manifest hash is invalid")
+        if self.text_digest is not None and (
+                type(self.text_digest) is not str or not _DIGEST.fullmatch(self.text_digest)):
+            raise ValueError("prompt release pointer text digest is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +84,10 @@ class PendingPromptActivationAudit:
             raise TypeError("pending prompt audit previous pointer is invalid")
 
 
+def _optional_text(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
 class PromptActivationStore(Protocol):
     def read(self) -> PromptActivationState | None: ...
 
@@ -98,6 +115,8 @@ class _SqlPromptActivationStore:
         "previous_release_digest",
         "previous_manifest_hash",
         "revision",
+        "active_text_digest",
+        "previous_text_digest",
     )
 
     def __init__(
@@ -160,6 +179,11 @@ class _SqlPromptActivationStore:
                 "namespace TEXT NOT NULL, revision BIGINT NOT NULL, "
                 "PRIMARY KEY(namespace, revision))"
             )
+            # AGT-09: the prompt text digest of each pointer (nullable for rows
+            # written before it was recorded).
+            for table in ("market_agent_prompt_activation_state", "market_agent_prompt_activation_audit"):
+                for column in ("active_text_digest", "previous_text_digest"):
+                    self._add_column(cursor, table, column)
             if self._postgres:
                 cursor.execute(
                     "CREATE OR REPLACE FUNCTION market_agent_prompt_activation_audit_reject_mutation() "
@@ -188,6 +212,14 @@ class _SqlPromptActivationStore:
                     "SELECT RAISE(ABORT, 'prompt activation audit is append-only'); END"
                 )
 
+    def _add_column(self, cursor: Any, table: str, column: str) -> None:
+        if self._postgres:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} TEXT")
+            return
+        cursor.execute(f"PRAGMA table_info({table})")
+        if column not in {str(row[1]) for row in cursor.fetchall()}:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+
     def read(self) -> PromptActivationState | None:
         with self._transaction() as cursor:
             return self._select(cursor, for_update=False)
@@ -198,9 +230,10 @@ class _SqlPromptActivationStore:
             self._execute(
                 cursor,
                 "INSERT INTO market_agent_prompt_activation_state "
-                "(namespace,active_release_id,active_release_digest,active_manifest_hash,revision) "
-                "VALUES (?,?,?,?,1) ON CONFLICT(namespace) DO NOTHING",
-                (self._namespace, active.release_id, active.release_digest, active.manifest_hash),
+                "(namespace,active_release_id,active_release_digest,active_manifest_hash,active_text_digest,revision) "
+                "VALUES (?,?,?,?,?,1) ON CONFLICT(namespace) DO NOTHING",
+                (self._namespace, active.release_id, active.release_digest, active.manifest_hash,
+                 active.text_digest),
             )
             if cursor.rowcount == 1:
                 # Bootstrap is the first externally visible activation; recording
@@ -245,7 +278,8 @@ class _SqlPromptActivationStore:
                 cursor,
                 "UPDATE market_agent_prompt_activation_state SET "
                 "active_release_id=?,active_release_digest=?,active_manifest_hash=?,"
-                "previous_release_id=?,previous_release_digest=?,previous_manifest_hash=?,revision=? "
+                "previous_release_id=?,previous_release_digest=?,previous_manifest_hash=?,revision=?,"
+                "active_text_digest=?,previous_text_digest=? "
                 "WHERE namespace=? AND revision=?",
                 (
                     active.release_id,
@@ -253,6 +287,8 @@ class _SqlPromptActivationStore:
                     active.manifest_hash,
                     *previous_values,
                     revision,
+                    active.text_digest,
+                    None if previous is None else previous.text_digest,
                     self._namespace,
                     expected_revision,
                 ),
@@ -283,7 +319,7 @@ class _SqlPromptActivationStore:
                 cursor,
                 "SELECT audit.revision,audit.action,audit.active_release_id,audit.active_release_digest,"
                 "audit.active_manifest_hash,audit.previous_release_id,audit.previous_release_digest,"
-                "audit.previous_manifest_hash "
+                "audit.previous_manifest_hash,audit.active_text_digest,audit.previous_text_digest "
                 "FROM market_agent_prompt_activation_audit AS audit "
                 "LEFT JOIN market_agent_prompt_activation_delivery AS delivery "
                 "ON delivery.namespace=audit.namespace AND delivery.revision=audit.revision "
@@ -296,7 +332,7 @@ class _SqlPromptActivationStore:
         try:
             for row in rows:
                 values = tuple(row)
-                if len(values) != 8:
+                if len(values) != 10:
                     raise ValueError("wrong pending prompt audit column count")
                 previous_values = values[5:8]
                 if all(value is None for value in previous_values):
@@ -305,12 +341,14 @@ class _SqlPromptActivationStore:
                     raise ValueError("partial previous prompt pointer")
                 else:
                     previous = PromptReleasePointer(
-                        str(previous_values[0]), str(previous_values[1]), str(previous_values[2])
+                        str(previous_values[0]), str(previous_values[1]), str(previous_values[2]),
+                        _optional_text(values[9]),
                     )
                 records.append(PendingPromptActivationAudit(
                     revision=values[0],
                     action=str(values[1]),
-                    active=PromptReleasePointer(str(values[2]), str(values[3]), str(values[4])),
+                    active=PromptReleasePointer(str(values[2]), str(values[3]), str(values[4]),
+                                                _optional_text(values[8])),
                     previous=previous,
                 ))
         except (TypeError, ValueError) as error:
@@ -346,7 +384,8 @@ class _SqlPromptActivationStore:
             values = tuple(row)
             if len(values) != len(self._state_columns):
                 raise ValueError("wrong prompt activation column count")
-            active = PromptReleasePointer(str(values[0]), str(values[1]), str(values[2]))
+            active = PromptReleasePointer(str(values[0]), str(values[1]), str(values[2]),
+                                          _optional_text(values[7]))
             previous_values = values[3:6]
             if all(value is None for value in previous_values):
                 previous = None
@@ -354,7 +393,8 @@ class _SqlPromptActivationStore:
                 raise ValueError("partial previous prompt pointer")
             else:
                 previous = PromptReleasePointer(
-                    str(previous_values[0]), str(previous_values[1]), str(previous_values[2])
+                    str(previous_values[0]), str(previous_values[1]), str(previous_values[2]),
+                    _optional_text(values[8]),
                 )
             return PromptActivationState(active=active, previous=previous, revision=values[6])
         except (TypeError, ValueError) as error:
@@ -372,7 +412,8 @@ class _SqlPromptActivationStore:
             cursor,
             "INSERT INTO market_agent_prompt_activation_audit "
             "(namespace,revision,action,active_release_id,active_release_digest,active_manifest_hash,"
-            "previous_release_id,previous_release_digest,previous_manifest_hash) VALUES (?,?,?,?,?,?,?,?,?)",
+            "previous_release_id,previous_release_digest,previous_manifest_hash,"
+            "active_text_digest,previous_text_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 self._namespace,
                 revision,
@@ -381,6 +422,8 @@ class _SqlPromptActivationStore:
                 active.release_digest,
                 active.manifest_hash,
                 *self._pointer_values(previous),
+                active.text_digest,
+                None if previous is None else previous.text_digest,
             ),
         )
 

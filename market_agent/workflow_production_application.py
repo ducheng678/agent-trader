@@ -1019,6 +1019,9 @@ def _capture_workflow_prompt_pin(manager: Any, routing_key: str | None = None) -
 def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> tuple[DriverModelTier, ...]:
     """AGT-10: downgrade tiers whose model lacks an evaluation report for the active prompt digest.
 
+    A point-in-time view for diagnostics; the driver decides per run with
+    :func:`_fallback_tier_gate`.
+
     In strict mode a fallback tier serves only with a signed, release-eligible
     report for (workflow prompt digest, that tier's model ID); see
     :mod:`market_agent.providers.fallback`. Outside strict mode every tier
@@ -1042,6 +1045,52 @@ def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> t
         if not gate.allowed(digest, (model_ids[tier],))[0].allowed:
             disabled.append(tier)
     return tuple(disabled)
+
+
+def _fallback_tier_gate(settings: BackendSettings, *, ttl_seconds: float = 60.0,
+                        clock: Callable[[], float] = time.monotonic) -> Callable[[str | None, DriverModelTier], bool] | None:
+    """AGT-10: per-run downgrade gate keyed by the run's pinned prompt digest.
+
+    The driver asks it with the digest of the prompt release the run pinned,
+    so after an activation, rollback or canary a downgrade tier serves only
+    with a report for the *new* digest. Decisions are cached per
+    ``(digest, tier)`` for ``ttl_seconds`` (a newly signed report is picked up
+    without a restart). ``None`` outside strict mode: every tier stays
+    available. A run without a digest gets no downgrade.
+    """
+
+    from market_agent.providers.fallback import FallbackGate
+
+    gate = FallbackGate()
+    if not gate.strict:
+        return None
+    model_ids = {
+        DriverModelTier.SOL: settings.workflow_sol_model_id,
+        DriverModelTier.TERRA: settings.workflow_terra_model_id,
+        DriverModelTier.LUNA: settings.workflow_luna_model_id,
+    }
+    gated = frozenset(DriverModelTier(name) for name in active_model_policy().workflow_fallback_tiers)
+    cache: dict[tuple[str, DriverModelTier], tuple[float, bool]] = {}
+    lock = threading.Lock()
+
+    def allowed(prompt_digest: str | None, tier: DriverModelTier) -> bool:
+        tier = DriverModelTier(tier)
+        if tier not in gated:
+            return True
+        if type(prompt_digest) is not str or not prompt_digest:
+            return False
+        key = (prompt_digest, tier)
+        now = clock()
+        with lock:
+            hit = cache.get(key)
+            if hit is not None and now - hit[0] < ttl_seconds:
+                return hit[1]
+        decision = gate.allowed(prompt_digest, (model_ids[tier],))[0].allowed
+        with lock:
+            cache[key] = (now, decision)
+        return decision
+
+    return allowed
 
 
 def governed_client_for_tenant(client: Any, tenant: str) -> Any:
@@ -1079,7 +1128,8 @@ def _production_dependencies(
     fallback = FallbackPolicy(
         (DriverModelTier.SOL, DriverModelTier.TERRA, DriverModelTier.LUNA),
         knowledge_base=local_knowledge_base or LocalKnowledgeBase(),
-        disabled_downgrades=_ungated_fallback_tiers(settings, prompt_manager),
+        # Decided per run with the run's pinned prompt digest (not once at startup).
+        downgrade_gate=_fallback_tier_gate(settings),
     )
     clock = _SystemClock()
     # OBS-05/OBS-06: shared-scope admission and spend recording around the

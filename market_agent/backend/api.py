@@ -43,6 +43,7 @@ from market_agent.backend.api_security import (
     RedisRateLimiter,
     SecurityAuditLog,
     TokenBucketLimiter,
+    prompt_capability_action,
     TokenRegistry,
     TokenRegistryError,
     is_development,
@@ -385,35 +386,49 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             raise DependencyUnavailableError("prompt release manager is not configured")
         return manager
 
-    def require_admin_capability(request: Request, action: str, principal: Principal) -> None:
+    def require_admin_capability(request: Request, action: str, principal: Principal, *,
+                                 release_id: str | None = None, fraction: float | None = None) -> None:
         """Require a separate, scoped admin grant for mutating operations.
 
         Outside development the caller sends ``X-Admin-Capability`` (minted for
         ``admin_capability_scope(principal=<its API principal>, tenant_id, nonce)``)
-        and ``X-Admin-Nonce``. Each nonce is accepted once.
+        and ``X-Admin-Nonce``. Each nonce is accepted once. A prompt-release
+        route binds its release ID (and canary fraction) into the action the
+        capability must name (:func:`prompt_capability_action`), so a grant
+        for one release or fraction cannot be spent on another.
         """
 
         trace_id = get_request_trace(request).trace_id
+        bound: dict[str, Any] = {}
+        verified_action = action
+        if release_id is not None:
+            try:
+                verified_action = prompt_capability_action(action, release_id, fraction)
+            except ValueError as error:
+                raise ValidationError(str(error)) from error
+            bound = {"release_id": release_id} if fraction is None else {"release_id": release_id,
+                                                                          "fraction": float(fraction)}
         if not strict_environment(resolved_container.settings.environment):
-            security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id)
+            security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id,
+                                 **bound)
             return
         verifier = getattr(resolved_container, "admin_capability_verifier", None)
         token = request.headers.get("X-Admin-Capability")
         nonce = request.headers.get("X-Admin-Nonce", "")
         if verifier is None or not token or not nonce:
             security.audit.write("capability_denied", principal=principal.name, action=action,
-                                 reason="missing_capability_or_nonce", trace_id=trace_id)
+                                 reason="missing_capability_or_nonce", trace_id=trace_id, **bound)
             raise AuthorizationError("scoped admin capability and nonce required")
         try:
             verifier.authorize_admin(token, principal=principal.name, tenant_id=resolved_container.settings.tenant_id,
-                                     nonce=nonce, action=action, nonce_store=security.nonce_store)
+                                     nonce=nonce, action=verified_action, nonce_store=security.nonce_store)
         except CapabilityDeniedError as error:
             replay = error.denial.code == "admin_nonce_replayed"
             security.audit.write("nonce_replay" if replay else "capability_denied", principal=principal.name,
-                                 action=action, reason=error.denial.code, trace_id=trace_id)
+                                 action=action, reason=error.denial.code, trace_id=trace_id, **bound)
             raise AuthorizationError("admin capability nonce was already used" if replay
                                      else "scoped admin capability denied") from error
-        security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id)
+        security.audit.write("capability_used", principal=principal.name, action=action, trace_id=trace_id, **bound)
 
     def prompt_release_response(manager: Any) -> PromptReleaseResponse:
         pin = manager.current()
@@ -486,7 +501,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.post("/v1/prompt-releases/{release_id}:activate", response_model=PromptReleaseActivationResponse, tags=["prompts"])
     def activate_prompt_release(request: Request, release_id: str,
                                 principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptReleaseActivationResponse:
-        require_admin_capability(request, "prompt.activate", principal)
+        require_admin_capability(request, "prompt.activate", principal, release_id=release_id)
         manager = require_prompt_manager()
         activation = manager.activate(release_id)
         current = prompt_release_response(manager)
@@ -506,7 +521,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.post("/v1/prompt-releases/{release_id}:shadow", response_model=PromptRolloutResponse, tags=["prompts"])
     def shadow_prompt_release(request: Request, release_id: str,
                               principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
-        require_admin_capability(request, "prompt.shadow", principal)
+        require_admin_capability(request, "prompt.shadow", principal, release_id=release_id)
         manager = require_prompt_manager()
         manager.begin_shadow(release_id)
         return prompt_rollout_response(manager)
@@ -514,7 +529,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.post("/v1/prompt-releases/{release_id}:canary", response_model=PromptRolloutResponse, tags=["prompts"])
     def canary_prompt_release(request: Request, release_id: str, fraction: float,
                               principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
-        require_admin_capability(request, "prompt.canary", principal)
+        require_admin_capability(request, "prompt.canary", principal, release_id=release_id, fraction=fraction)
         manager = require_prompt_manager()
         manager.begin_canary(release_id, fraction)
         return prompt_rollout_response(manager)
@@ -522,7 +537,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     @app.post("/v1/prompt-releases/{release_id}:abort", response_model=PromptRolloutResponse, tags=["prompts"])
     def abort_prompt_rollout(request: Request, release_id: str,
                              principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
-        require_admin_capability(request, "prompt.abort", principal)
+        require_admin_capability(request, "prompt.abort", principal, release_id=release_id)
         manager = require_prompt_manager()
         manager.abort_rollout(release_id)
         return prompt_rollout_response(manager)

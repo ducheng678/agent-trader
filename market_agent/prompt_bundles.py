@@ -309,7 +309,12 @@ def load_live_bundle(release_id: str, *, prompts_root: Path | None = None,
 
 
 def default_live_release_id(*, prompts_root: Path | None = None) -> str:
-    """The newest release that is not withdrawn."""
+    """The newest release that is not withdrawn (relaxed mode only).
+
+    Strict mode never serves "the newest file": a new file under
+    ``prompts/live/`` must not change what the trader sends. See
+    :func:`resolve_live_pin`.
+    """
 
     candidates = []
     for release_id in live_bundle_ids(prompts_root=prompts_root):
@@ -321,21 +326,164 @@ def default_live_release_id(*, prompts_root: Path | None = None) -> str:
     return max(candidates)[1]
 
 
+# ---------------------------------------------------------------------------
+# Live release pins (strict mode)
+# ---------------------------------------------------------------------------
+
+LIVE_RELEASE_DIGEST_ENV = "LIVE_PROMPT_RELEASE_DIGEST"
+LIVE_ACTIVE_FILENAME = "ACTIVE"
+LIVE_ACTIVE_SCHEMA = "live-active-v1"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_RELEASE_ID = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+@dataclass(frozen=True, slots=True)
+class LivePin:
+    """A live release named together with the bundle digest it must have."""
+
+    release_id: str
+    bundle_digest: str | None
+    source: str
+
+    def check(self, bundle: LivePromptBundle) -> None:
+        if self.bundle_digest is not None and bundle.bundle_digest != self.bundle_digest:
+            raise PromptBundleError(
+                f"live prompt release {bundle.release_id} digest {bundle.bundle_digest[:12]} does not match "
+                f"the pinned digest {self.bundle_digest[:12]} ({self.source})")
+
+
+@dataclass(frozen=True, slots=True)
+class LiveApproval:
+    """A two-person approval of one live release digest (the live engine has no evaluation harness)."""
+
+    release_id: str
+    bundle_digest: str
+    approvers: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class LiveActiveFile:
+    """``prompts/live/ACTIVE``: the reviewed bootstrap pin and the live promotion approvals.
+
+    The file is committed and covered by CODEOWNERS. ``release_id`` and
+    ``bundle_digest`` are the only release a fresh live rollout store may
+    bootstrap to. ``approvals`` are the two-person records that let a live
+    release enter canary or become active (``python -m market_agent.prompt_rollout``).
+    """
+
+    release_id: str
+    bundle_digest: str
+    approvals: tuple[LiveApproval, ...]
+
+    @property
+    def pin(self) -> LivePin:
+        return LivePin(self.release_id, self.bundle_digest, f"prompts/{LIVE_BUNDLE_DIRECTORY}/{LIVE_ACTIVE_FILENAME}")
+
+    def approval(self, release_id: str, digest: str) -> LiveApproval | None:
+        for item in self.approvals:
+            if item.release_id == release_id and item.bundle_digest == digest:
+                return item
+        return None
+
+
+def parse_live_active(content: Mapping[str, Any]) -> LiveActiveFile:
+    if not isinstance(content, Mapping) or content.get("schema_version") != LIVE_ACTIVE_SCHEMA:
+        raise PromptBundleError(f"prompts/live/{LIVE_ACTIVE_FILENAME} schema is not supported")
+    release_id, digest = content.get("release_id"), content.get("bundle_digest")
+    if type(release_id) is not str or not _RELEASE_ID.fullmatch(release_id) \
+            or type(digest) is not str or not _HEX64.fullmatch(digest):
+        raise PromptBundleError(f"prompts/live/{LIVE_ACTIVE_FILENAME} must name a release ID and its bundle digest")
+    entries = content.get("approvals", [])
+    if not isinstance(entries, list):
+        raise PromptBundleError(f"prompts/live/{LIVE_ACTIVE_FILENAME} approvals must be a list")
+    approvals = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise PromptBundleError("a live approval must be an object")
+        approval_release, approval_digest = entry.get("release_id"), entry.get("bundle_digest")
+        approvers = entry.get("approvers")
+        if type(approval_release) is not str or not _RELEASE_ID.fullmatch(approval_release) \
+                or type(approval_digest) is not str or not _HEX64.fullmatch(approval_digest):
+            raise PromptBundleError("a live approval must name a release ID and its bundle digest")
+        if not isinstance(approvers, list) or any(type(item) is not str or not item.strip() for item in approvers):
+            raise PromptBundleError("a live approval must list its approvers")
+        names = tuple(item.strip() for item in approvers)
+        if len({name.casefold() for name in names}) < 2:
+            raise PromptBundleError(
+                f"the live approval of {approval_release} needs two different approvers")
+        approvals.append(LiveApproval(approval_release, approval_digest, names, str(entry.get("reason", "") or "")))
+    return LiveActiveFile(release_id, digest, tuple(approvals))
+
+
+def load_live_active(*, prompts_root: Path | None = None) -> LiveActiveFile:
+    path = (prompts_root or PROMPTS_ROOT) / LIVE_BUNDLE_DIRECTORY / LIVE_ACTIVE_FILENAME
+    if path.is_symlink() or not path.is_file():
+        raise PromptBundleError(f"prompts/{LIVE_BUNDLE_DIRECTORY}/{LIVE_ACTIVE_FILENAME} is missing")
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise PromptBundleError(f"prompts/{LIVE_BUNDLE_DIRECTORY}/{LIVE_ACTIVE_FILENAME} is not JSON") from error
+    return parse_live_active(content)
+
+
+def env_live_pin(env: Mapping[str, str] | None = None) -> LivePin | None:
+    """``LIVE_PROMPT_RELEASE`` (+ ``LIVE_PROMPT_RELEASE_DIGEST``) from the environment, if set."""
+
+    import os
+
+    source = os.environ if env is None else env
+    release_id = str(source.get("LIVE_PROMPT_RELEASE", "") or "").strip()
+    digest = str(source.get("LIVE_PROMPT_RELEASE_DIGEST", "") or "").strip().lower()
+    if not release_id and not digest:
+        return None
+    if not release_id:
+        raise PromptBundleError(f"{LIVE_RELEASE_DIGEST_ENV} is set without {LIVE_RELEASE_ENV}")
+    if digest and not _HEX64.fullmatch(digest):
+        raise PromptBundleError(f"{LIVE_RELEASE_DIGEST_ENV} must be a 64-character hex SHA-256")
+    return LivePin(release_id, digest or None, "environment")
+
+
+def resolve_live_pin(*, strict: bool, prompts_root: Path | None = None,
+                     env: Mapping[str, str] | None = None) -> LivePin:
+    """The live release to serve when no rollout store decides.
+
+    Strict mode requires an explicit pin: ``LIVE_PROMPT_RELEASE`` together
+    with ``LIVE_PROMPT_RELEASE_DIGEST``. Relaxed mode falls back to the newest
+    release that is not withdrawn.
+    """
+
+    pin = env_live_pin(env)
+    if strict:
+        if pin is None or pin.bundle_digest is None:
+            raise PromptBundleError(
+                f"strict mode needs an explicit live prompt pin: set {LIVE_RELEASE_ENV} and "
+                f"{LIVE_RELEASE_DIGEST_ENV}, or LIVE_PROMPT_ROLLOUT_PATH with an active release")
+        return pin
+    if pin is not None:
+        return pin
+    return LivePin(default_live_release_id(prompts_root=prompts_root), None, "newest release (relaxed mode)")
+
+
 @lru_cache(maxsize=8)
 def _cached_live_bundle(release_id: str) -> LivePromptBundle:
     return load_live_bundle(release_id)
 
 
 def live_bundle(release_id: str | None = None) -> LivePromptBundle:
-    """The live prompt release to serve; ``LIVE_PROMPT_RELEASE`` picks one explicitly.
+    """The live prompt release to serve where no selector is wired.
 
-    A withdrawn release is refused: it stays in the tree as history only.
+    ``LIVE_PROMPT_RELEASE`` (with ``LIVE_PROMPT_RELEASE_DIGEST`` in strict
+    mode) picks it; see :func:`resolve_live_pin`. A withdrawn release is
+    refused: it stays in the tree as history only.
     """
 
-    import os
-
-    chosen = release_id or os.getenv("LIVE_PROMPT_RELEASE", "").strip() or default_live_release_id()
-    bundle = _cached_live_bundle(chosen)
+    if release_id:
+        pin = LivePin(release_id, None, "caller")
+    else:
+        pin = resolve_live_pin(strict=_strict())
+    bundle = _cached_live_bundle(pin.release_id)
+    pin.check(bundle)
     if bundle.withdrawn:
-        raise PromptBundleError(f"live prompt release {chosen} is withdrawn: {bundle.withdrawn_reason}")
+        raise PromptBundleError(f"live prompt release {pin.release_id} is withdrawn: {bundle.withdrawn_reason}")
     return bundle

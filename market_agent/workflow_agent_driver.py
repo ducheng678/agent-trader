@@ -524,7 +524,9 @@ class AgentDriver:
             result = self._model(run, schema)
             if result is not None:
                 return result
-            decision = self._fallback.next(run.tier, "unavailable")
+            decision = self._fallback.next(
+                run.tier, "unavailable",
+                prompt_digest=run.prompt_bundle_digest or run.invocation.prompt_release_digest)
             if isinstance(decision, Downgrade):
                 if _TIERS.index(decision.tier) >= _TIERS.index(run.tier):
                     return self._fail(run, "invalid_fallback")

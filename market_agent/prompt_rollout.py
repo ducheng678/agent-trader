@@ -28,6 +28,7 @@ the canary when ``bucket(key) < fraction``.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from hashlib import sha256
@@ -39,7 +40,7 @@ import time
 from typing import TYPE_CHECKING, Callable, Iterator
 
 if TYPE_CHECKING:
-    from market_agent.prompt_bundles import LivePromptBundle
+    from market_agent.prompt_bundles import LivePin, LivePromptBundle
 
 
 class RolloutError(RuntimeError):
@@ -273,8 +274,13 @@ class PromptRollout:
             self._set_active(connection, release_id, active, demoted=Stage.RETIRED)
             return self._write(connection, release_id, text_digest, Stage.ACTIVE, 0.0, action, record.stage)
 
-    def rollback(self) -> tuple[str, str]:
-        """Make the previous active release active again; returns ``(restored, rolled_back)``."""
+    def rollback(self, *, verify: Callable[[str, str], None] | None = None) -> tuple[str, str]:
+        """Make the previous active release active again; returns ``(restored, rolled_back)``.
+
+        ``verify(release_id, recorded_digest)`` runs before anything changes
+        and raises to refuse the target (withdrawn, or its text no longer has
+        the recorded digest).
+        """
 
         with self._transaction() as connection:
             active, previous = self._pointer(connection)
@@ -283,6 +289,13 @@ class PromptRollout:
             records = self._records(connection)
             if previous not in records:
                 raise RolloutError("the rollback target was never registered")
+            if verify is not None:
+                try:
+                    verify(previous, records[previous].text_digest)
+                except RolloutError:
+                    raise
+                except Exception as error:
+                    raise RolloutError(f"rollback target {previous} cannot be verified: {error}") from error
             current = records.get(active)
             if current is not None:
                 self._write(connection, active, current.text_digest, Stage.ROLLED_BACK, 0.0, "rollback", current.stage)
@@ -315,20 +328,48 @@ class PromptRollout:
 # ---------------------------------------------------------------------------
 
 LIVE_ROLLOUT_PATH_ENV = "LIVE_PROMPT_ROLLOUT_PATH"
+_UNAVAILABLE_REASON: ContextVar[str | None] = ContextVar("live_prompts_unavailable", default=None)
+
+
+@contextmanager
+def unavailable_live_prompts(reason: str) -> Iterator[None]:
+    """Within the block, :meth:`LivePromptSelector.from_env` returns :class:`UnavailableLivePrompts`.
+
+    The trader uses it to build its engine after the live prompt release
+    failed to load, so it can start in its no-new-entries mode (M5).
+    """
+
+    token = _UNAVAILABLE_REASON.set(str(reason))
+    try:
+        yield
+    finally:
+        _UNAVAILABLE_REASON.reset(token)
 
 
 class LivePromptSelector:
     """Serve the live engine's active prompt release, or its canary for a share of traces.
 
-    Built once at engine start. The chosen release's file must match
-    ``prompts/MANIFEST.sha256`` in strict mode (checked by the bundle loader)
+    Built once at engine start. Which release is active (AGT-09, strict mode):
+
+    * with a rollout store (``LIVE_PROMPT_ROLLOUT_PATH``): its active record.
+      An empty store bootstraps only to the release and digest pinned in the
+      reviewed file ``prompts/live/ACTIVE``; an environment pin, if also set,
+      must agree with it;
+    * without a store: ``LIVE_PROMPT_RELEASE`` plus ``LIVE_PROMPT_RELEASE_DIGEST``,
+      which must also agree with ``prompts/live/ACTIVE`` (the operator's pin
+      confirms the reviewed one).
+
+    Strict mode never falls back to "the newest file". The chosen release's
+    file must match ``prompts/MANIFEST.sha256`` (checked by the bundle loader)
     and its ``bundle_digest`` must equal the digest recorded when it entered
-    the rollout; otherwise strict mode refuses to start.
+    the rollout and any pinned digest; otherwise :class:`PromptBundleError`
+    is raised and the trader starts in its no-new-entries mode.
     """
 
     def __init__(self, *, rollout: PromptRollout | None = None, strict: bool | None = None,
-                 release_id: str | None = None, prompts_root: Path | None = None) -> None:
-        from market_agent.prompt_bundles import default_live_release_id
+                 release_id: str | None = None, prompts_root: Path | None = None,
+                 pin: LivePin | None = None) -> None:
+        from market_agent.prompt_bundles import LivePin, resolve_live_pin
 
         if strict is None:
             from market_agent.security.environment import is_strict
@@ -338,19 +379,53 @@ class LivePromptSelector:
         self._rollout = rollout
         self._prompts_root = prompts_root
         self._canary_cache: dict[str, LivePromptBundle] = {}
-        active = (rollout.state().active if rollout is not None else None) or release_id \
-            or default_live_release_id(prompts_root=prompts_root)
-        self.active = self._load(active)
-        if rollout is not None and rollout.record(active) is None:
-            rollout.mark_active(active, self.active.bundle_digest, action="bootstrap")
+        if pin is None and release_id is not None:
+            pin = LivePin(release_id, None, "caller")
+        stored = rollout.state().active if rollout is not None else None
+        if stored is not None:
+            self.active = self._load(stored)
+            return
+        if rollout is None:
+            if pin is None or (self._strict and pin.bundle_digest is None):
+                pin = resolve_live_pin(strict=self._strict, prompts_root=prompts_root)
+            if self._strict:
+                self._require_reviewed(pin)
+            self.active = self._load(pin.release_id)
+            pin.check(self.active)
+            return
+        # Empty store: bootstrap to the reviewed pin only.
+        if self._strict:
+            pin = self._require_reviewed(pin)
+        elif pin is None:
+            pin = resolve_live_pin(strict=False, prompts_root=prompts_root)
+        self.active = self._load(pin.release_id)
+        pin.check(self.active)
+        rollout.mark_active(self.active.release_id, self.active.bundle_digest, action="bootstrap")
+
+    def _require_reviewed(self, pin: LivePin | None) -> LivePin:
+        """The reviewed pin of ``prompts/live/ACTIVE``; ``pin``, if given, must agree with it."""
+
+        from market_agent.prompt_bundles import PromptBundleError, load_live_active
+
+        reviewed = load_live_active(prompts_root=self._prompts_root).pin
+        if pin is not None and (pin.release_id != reviewed.release_id or (
+                pin.bundle_digest is not None and pin.bundle_digest != reviewed.bundle_digest)):
+            raise PromptBundleError(
+                f"live prompt pin {pin.release_id} ({pin.source}) disagrees with {reviewed.source} "
+                f"({reviewed.release_id} {reviewed.bundle_digest[:12]}); strict mode serves only the reviewed pin")
+        return reviewed
 
     @classmethod
-    def from_env(cls) -> LivePromptSelector:
+    def from_env(cls) -> LivePromptSelector | UnavailableLivePrompts:
         import os
 
+        from market_agent.prompt_bundles import env_live_pin
+
+        unavailable = _UNAVAILABLE_REASON.get()
+        if unavailable is not None:
+            return UnavailableLivePrompts(unavailable)
         path = os.getenv("LIVE_PROMPT_ROLLOUT_PATH", "").strip()
-        return cls(rollout=PromptRollout(path, track="live") if path else None,
-                   release_id=os.getenv("LIVE_PROMPT_RELEASE", "").strip() or None)
+        return cls(rollout=PromptRollout(path, track="live") if path else None, pin=env_live_pin())
 
     def _load(self, release_id: str) -> LivePromptBundle:
         from market_agent.prompt_bundles import PromptBundleError, load_live_bundle
@@ -379,23 +454,84 @@ class LivePromptSelector:
         return self._canary_cache[state.canary]
 
 
-def _live_gate(bundle_digest: str) -> tuple[bool, str]:
-    """Strict mode: a signed, release-eligible report bound to the live bundle digest."""
+@dataclass(frozen=True, slots=True)
+class _UnavailableBundle:
+    reason: str
+    release_id: str = "unavailable"
+    # No evaluation report can name this digest, so no fallback model is enabled.
+    bundle_digest: str = "0" * 64
+
+
+class UnavailableLivePrompts:
+    """Stand-in selector while the live prompt release cannot be loaded or verified.
+
+    The trader starts with it in its no-new-entries mode (M5): every prompt
+    request raises, so no model call is made, while exits, stops and the risk
+    session keep running.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = str(reason)
+        self.active = _UnavailableBundle(self.reason)
+
+    def bundle_for(self, routing_key: str | None) -> LivePromptBundle:
+        from market_agent.prompt_bundles import PromptBundleError
+
+        del routing_key
+        raise PromptBundleError(f"live prompt release unavailable: {self.reason}")
+
+
+def _live_gate(bundle_digest: str, release_id: str | None = None, *,
+               prompts_root: Path | None = None) -> tuple[bool, str]:
+    """Strict mode: what lets a live release enter canary or become active.
+
+    The live engine has no executed evaluation harness, so no evaluation
+    report binds a live bundle digest today. A live promotion therefore needs
+    a two-person approval of ``(release_id, bundle_digest)`` recorded in the
+    reviewed file ``prompts/live/ACTIVE``. A signed, release-eligible report
+    for the digest (``prompt_release_hash``) is also accepted, for when a
+    live evaluation harness exists.
+    """
 
     import os
 
     from market_agent.evaluation.gates import REPOSITORY_ROOT, find_passing_report, gate_bypass_allowed
+    from market_agent.prompt_bundles import PromptBundleError, load_live_active
     from market_agent.security.environment import environment_name
 
     environment = environment_name()
     if gate_bypass_allowed(environment):
         return True, f"gate bypass allowed in environment {environment!r}"
+    reason = "no release named"
+    if release_id is not None:
+        try:
+            approval = load_live_active(prompts_root=prompts_root).approval(release_id, bundle_digest)
+        except PromptBundleError as error:
+            approval, reason = None, str(error)
+        else:
+            reason = f"no two-person approval of {release_id} {bundle_digest[:12]} in prompts/live/ACTIVE"
+        if approval is not None:
+            return True, f"approved by {', '.join(approval.approvers)}"
     configured = os.getenv("MARKET_AGENT_PROMPT_GATE_REPORT_DIR", "").strip()
     report_dir = Path(configured) if configured else REPOSITORY_ROOT / "evals" / "reports"
     report = find_passing_report(report_dir, bundle_digest, environment=environment)
     if report is None:
-        return False, f"no passing release-eligible report for {bundle_digest[:12]} in {report_dir}"
+        return False, f"{reason}; no passing release-eligible report for {bundle_digest[:12]} in {report_dir}"
     return True, str(report)
+
+
+def verified_live_target(release_id: str, recorded_digest: str, *, prompts_root: Path | None = None) -> None:
+    """Refuse a live rollback target that is withdrawn or whose text changed since it was recorded."""
+
+    from market_agent.prompt_bundles import load_live_bundle
+
+    bundle = load_live_bundle(release_id, prompts_root=prompts_root)
+    if bundle.withdrawn:
+        raise RolloutError(f"rollback target {release_id} is withdrawn: {bundle.withdrawn_reason}")
+    if bundle.bundle_digest != recorded_digest:
+        raise RolloutError(
+            f"rollback target {release_id} digest {bundle.bundle_digest[:12]} does not match the "
+            f"recorded {recorded_digest[:12]}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -426,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     rollout = PromptRollout(path, track="live")
     try:
         if args.command == "rollback":
-            restored, rolled_back = rollout.rollback()
+            restored, rolled_back = rollout.rollback(verify=verified_live_target)
             print(json.dumps({"restored": restored, "rolled_back": rolled_back}))
             return 0
         if args.command != "status":
@@ -436,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
             if bundle.withdrawn:
                 raise RolloutError(f"{args.release_id} is withdrawn: {bundle.withdrawn_reason}")
             if args.command in {"canary", "promote"}:
-                allowed, reason = _live_gate(bundle.bundle_digest)
+                allowed, reason = _live_gate(bundle.bundle_digest, args.release_id)
                 if not allowed:
                     raise RolloutError(f"prompt release gate denied {args.command}: {reason}")
             rollout.transition(args.release_id, bundle.bundle_digest, args.command, fraction=args.fraction)

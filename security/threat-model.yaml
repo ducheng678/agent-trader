@@ -56,7 +56,8 @@ controls:
   C-PROMPT-RELEASE:
     description: Prompt releases verified against a digest manifest and activated only through the release gate
     implemented_by: [market_agent/workflow_prompt_config.py, market_agent/prompt_bundles.py,
-                     market_agent/support_prompts.py, prompts/MANIFEST.sha256]
+                     market_agent/support_prompts.py, market_agent/prompt_rollout.py,
+                     prompts/MANIFEST.sha256, prompts/live/ACTIVE]
   C-EVAL-GATE:
     description: Executed evaluation gate for prompt and model releases
     implemented_by: [market_agent/evaluation/gates.py]
@@ -407,6 +408,7 @@ threats:
       - "env:WORKFLOW_SPECIALIST_CONCURRENCY"
       - "env:WSJ_*"
       - "env:LIVE_PROMPT_RELEASE"
+      - "env:LIVE_PROMPT_RELEASE_DIGEST"
       - "env:LIVE_PROMPT_ROLLOUT_PATH"
       - "env:MODEL_POLICY_PATH"
       - "route:backend:POST /v1/prompt-releases*"
@@ -415,6 +417,7 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_workflow_prompt_release.py
       - pytest:market_agent_test_bundle/tests/test_prompt_activation_store.py
       - pytest:market_agent_test_bundle/tests/test_agt09_prompt_releases.py
+      - pytest:market_agent_test_bundle/tests/test_review5_prompt_releases.py
       - pytest:market_agent_test_bundle/tests/test_p5int_support_prompts.py
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
       - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_live_requires_explicit_network

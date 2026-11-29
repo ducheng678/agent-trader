@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 503,
+  "env": 504,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -933,6 +933,9 @@
    "watchers/irna_watcher.py"
   ],
   "env:LIVE_PROMPT_RELEASE": [
+   "market_agent/prompt_bundles.py"
+  ],
+  "env:LIVE_PROMPT_RELEASE_DIGEST": [
    "market_agent/prompt_bundles.py"
   ],
   "env:LIVE_PROMPT_ROLLOUT_PATH": [

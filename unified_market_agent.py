@@ -227,17 +227,71 @@ class EventFileWatcher(_BaseEventFileWatcher):
         return current_utc_iso()
 
 
+class _PromptReleaseHalt:
+    """In-process trading halt while the live prompt release is unavailable (M5).
+
+    Wraps the guard's file-backed ``HaltSwitch``: every risk-increasing order
+    is refused, while reduce-only exits, stops and cancels keep working as
+    under any halt. Nothing is written to the shared halt file, so other
+    processes are not affected; ``halt``/``resume`` go to the real switch.
+    """
+
+    def __init__(self, inner: Any, reason: str) -> None:
+        self.inner = inner
+        self.reason = reason
+
+    def status(self) -> Dict[str, Any]:
+        status = dict(self.inner.status())
+        if status.get("halted"):
+            return status
+        return {"halted": True, "reason": f"live prompt release unavailable: {self.reason}",
+                "source": "prompt_release"}
+
+    def is_halted(self) -> bool:
+        return True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+def _build_engine() -> Tuple[DiscretionaryLLMEngine, str]:
+    """The live engine, and ``""`` or the reason its prompt release could not be loaded.
+
+    A prompt load or verification failure (AGT-09: unpinned or mismatched
+    release, digest drift, withdrawn release) no longer stops the trader from
+    starting: the engine is built with no usable prompts and the trader runs
+    in its no-new-entries mode, so exits, stops and the risk session keep
+    working.
+    """
+
+    import sqlite3
+
+    from market_agent.prompt_bundles import PromptBundleError
+    from market_agent.prompt_rollout import RolloutError, unavailable_live_prompts
+
+    try:
+        return DiscretionaryLLMEngine(), ""
+    except (PromptBundleError, RolloutError, sqlite3.Error) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    with unavailable_live_prompts(reason):
+        return DiscretionaryLLMEngine(), reason
+
+
 class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopMixin, HelperResetMixin, MaterializationMixin, AgentRuntimeIOMixin, PassiveEventsMixin, RiskSessionMixin):
     def __init__(self, user_query: str):
         self.reader = HyperliquidRestReader()
         self.trade_symbol_context = self._load_trade_symbol_context()
         self.instrument_market_profiles = self._load_instrument_market_profiles()
         self.symbol = None
-        self.engine = DiscretionaryLLMEngine()
+        # M5: the executor (and with it the risk guard, reconciliation and the
+        # risk-session restore of the run loop) does not depend on the prompt
+        # release, so it is built first; a prompt failure degrades the engine
+        # instead of stopping the trader.
+        self.executor = HyperliquidExecutor(self.reader, "")
+        self.engine, self.prompt_release_unavailable = _build_engine()
         self.engine.symbol = ""
         self.engine.audit_callback = self._audit_event
         self.engine.chart_context_builder = self._build_chart_context_for_trade_symbol
-        self.executor = HyperliquidExecutor(self.reader, "")
         self.user_query_template = (user_query or "").strip()
         # From the security policy preset (SEC-13); MAX_PLANNED_LOSS_RATIO is an
         # override honoured only in the dev preset.
@@ -555,6 +609,41 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         self.user_fills_last_backfill_at: float = 0.0
         self.user_fills_last_fill_time_ms: int = 0
         self._ensure_user_fills_subscription()
+        if self.prompt_release_unavailable:
+            self._enter_prompt_release_degraded_mode(self.prompt_release_unavailable)
+
+    def _enter_prompt_release_degraded_mode(self, reason: str) -> None:
+        """No new entries: no model query is started and every risk-increasing order is refused."""
+
+        self.enable_active_query = False
+        self.enable_active_playbook = False
+        self.enable_passive_event_query = False
+        try:
+            guard = self.executor._get_risk_guard()
+        except Exception as exc:  # the policy refuses: risk increases are refused anyway
+            print(f"[prompt_release_degraded] risk guard unavailable: {type(exc).__name__}", file=sys.stderr, flush=True)
+        else:
+            if not isinstance(guard.halt_switch, _PromptReleaseHalt):
+                guard.halt_switch = _PromptReleaseHalt(guard.halt_switch, reason)
+        message = (f"[prompt_release_degraded] LIVE PROMPT RELEASE UNAVAILABLE, NO NEW ENTRIES: {reason}. "
+                   "Exits, stops and the risk session keep running. Fix the live prompt pin "
+                   "(docs/prompt-releases.md) and restart.")
+        print(message, file=sys.stderr, flush=True)
+        import logging
+
+        logging.getLogger("market_agent.prompt_release").critical(message)
+        try:
+            trader_metrics.metrics().registry.gauge(
+                "trader_live_prompt_release_unavailable",
+                "1 while the live prompt release failed to load or verify (trader makes no new entries)",
+            ).set(1.0)
+            trader_metrics.record_error("live_prompt_release")
+        except Exception:
+            pass
+        try:
+            self._audit_event("prompt_release_degraded", {"reason": reason})
+        except Exception:
+            pass
 
 
 def main() -> None:

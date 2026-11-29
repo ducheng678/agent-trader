@@ -326,13 +326,18 @@ class PromptReleaseManager:
         strict: bool | None = None,
     ) -> PromptReleaseManager:
         manifests = load_git_tracked_releases(prompts_root=prompts_root, git_root=git_root)
+        if strict is None:
+            from market_agent.security.environment import is_strict
+
+            strict = is_strict()
         bundles: dict[str, AgentPromptBundle] = {}
         for manifest in manifests:
-            # AGT-09: every base release ships its agent prompts; the files
-            # passed the git / MANIFEST.sha256 check in the loader above.
+            # AGT-09: every base release ships its agent prompts. In strict
+            # mode a bundle that does not match prompts/MANIFEST.sha256 is
+            # refused (the process does not start); relaxed mode warns.
             try:
                 bundles[manifest.release.release_id] = load_agent_bundle(
-                    manifest.release.release_id, prompts_root=prompts_root, strict=False)
+                    manifest.release.release_id, prompts_root=prompts_root, strict=strict)
             except PromptBundleError as error:
                 raise PromptConfigurationError(
                     f"prompt release {manifest.release.release_id} has no valid agent prompt bundle: {error}"
@@ -349,16 +354,31 @@ class PromptReleaseManager:
         )
 
     def current(self) -> PromptPin:
+        """The active release, after checking this host's prompt text against the recorded digest.
+
+        The activation (shared store or registry) records the text digest of
+        the base prefix and every agent prompt. A host whose prompt files give
+        another digest is refused in strict mode, whether or not it has a
+        local rollout record of the release.
+        """
+
+        return self._current(verify=True)
+
+    def _current(self, *, verify: bool) -> PromptPin:
         if self._activation_store is not None:
             state = self._read_shared_state()
             if state is None:
                 raise PromptConfigurationError("no active prompt release")
-            return self._pin_shared_pointer(state.active)
+            return self._pin_shared_pointer(state.active, verify_text=verify)
         with self._lock, self._connection() as connection:
             active, _ = self._state(connection)
+            recorded = self._recorded_text(connection)[0]
         if active is None:
             raise PromptConfigurationError("no active prompt release")
-        return self._pin(active)
+        pin = self._pin(active)
+        if verify:
+            self._verify_recorded_text(active, recorded)
+        return pin
 
     def pin(self, release_id: str | None = None) -> PromptPin:
         if release_id is None:
@@ -399,7 +419,11 @@ class PromptReleaseManager:
             if active == pin.release_id:
                 connection.commit()
                 return PromptActivation(active_release_id=pin.release_id, previous_release_id=active, action="activate_noop")
-            connection.execute("UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = ? WHERE registry_id = 1", (pin.release_id, active))
+            active_text, _ = self._recorded_text(connection)
+            connection.execute(
+                "UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = ?, "
+                "active_text_digest = ?, previous_text_digest = ? WHERE registry_id = 1",
+                (pin.release_id, active, self.text_digest(pin.release_id), active_text))
             self._record_activation(connection, PromptActivation(
                 active_release_id=pin.release_id, previous_release_id=active, action="activate"), pin)
             connection.commit()
@@ -420,8 +444,17 @@ class PromptReleaseManager:
                 connection.rollback()
                 raise PromptConfigurationError("no previous prompt release is available for rollback")
             pin = self._pin(previous)
+            _, previous_text = self._recorded_text(connection)
+            try:
+                self._verify_recorded_text(previous, previous_text)
+            except PromptConfigurationError:
+                connection.rollback()
+                raise
             self._require_gate(pin, "rollback")
-            connection.execute("UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = NULL WHERE registry_id = 1", (previous,))
+            connection.execute(
+                "UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = NULL, "
+                "active_text_digest = ?, previous_text_digest = NULL WHERE registry_id = 1",
+                (previous, self.text_digest(previous)))
             self._record_activation(connection, PromptActivation(
                 active_release_id=previous, previous_release_id=active, action="rollback"), pin)
             connection.commit()
@@ -523,6 +556,32 @@ class PromptReleaseManager:
         self._verify_text(active.release_id)
         return digest
 
+    def _verify_recorded_text(self, release_id: str, recorded: str | None) -> None:
+        """Compare this host's prompt text digest with the one the activation recorded.
+
+        ``recorded`` is ``None`` for an activation written before the digest
+        was stored; the local rollout record stands in, and strict mode
+        refuses when there is none.
+        """
+
+        if recorded is None:
+            record = self._rollout.record(release_id)
+            if record is None:
+                message = (f"prompt release {release_id}: the activation records no prompt text digest "
+                           "and this host has no rollout record of it; re-activate it to record one")
+                if self._strict:
+                    raise PromptConfigurationError(message + " (refused in strict mode)")
+                _warn_prompt(message)
+                return
+            recorded = record.text_digest
+        digest = self.text_digest(release_id)
+        if digest != recorded:
+            message = (f"prompt release {release_id} text digest {digest[:12]} on this host does not match "
+                       f"the activated digest {recorded[:12]}; ship changed prompts as a new release")
+            if self._strict:
+                raise PromptConfigurationError(message + " (refused in strict mode)")
+            _warn_prompt(message)
+
     def _verify_text(self, release_id: str) -> None:
         record = self._rollout.record(release_id)
         if record is None:
@@ -544,7 +603,7 @@ class PromptReleaseManager:
 
     def _active_release_id(self) -> str | None:
         try:
-            return self.current().release_id
+            return self._current(verify=False).release_id
         except PromptConfigurationError as error:
             if str(error) == "no active prompt release":
                 return None
@@ -625,6 +684,11 @@ class PromptReleaseManager:
         with self._connection() as connection:
             connection.execute("CREATE TABLE IF NOT EXISTS prompt_release_registry (registry_id INTEGER PRIMARY KEY CHECK (registry_id = 1), active_release_id TEXT, previous_release_id TEXT)")
             connection.execute("INSERT OR IGNORE INTO prompt_release_registry (registry_id, active_release_id, previous_release_id) VALUES (1, NULL, NULL)")
+            # AGT-09: the prompt text digest of the active and previous release.
+            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(prompt_release_registry)")}
+            for column in ("active_text_digest", "previous_text_digest"):
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE prompt_release_registry ADD COLUMN {column} TEXT")
             connection.execute("CREATE TABLE IF NOT EXISTS prompt_release_audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, active_release_id TEXT NOT NULL, previous_release_id TEXT, action TEXT NOT NULL, release_digest TEXT NOT NULL, manifest_hash TEXT NOT NULL, external_audit_delivered INTEGER NOT NULL DEFAULT 0 CHECK (external_audit_delivered IN (0,1)))")
 
     @contextmanager
@@ -644,6 +708,15 @@ class PromptReleaseManager:
             raise PromptConfigurationError("prompt release registry is malformed")
         return row[0], row[1]
 
+    @staticmethod
+    def _recorded_text(connection: sqlite3.Connection) -> tuple[str | None, str | None]:
+        row = connection.execute(
+            "SELECT active_text_digest, previous_text_digest FROM prompt_release_registry WHERE registry_id = 1"
+        ).fetchone()
+        if row is None or any(value is not None and type(value) is not str for value in row):
+            raise PromptConfigurationError("prompt release registry is malformed")
+        return row[0], row[1]
+
     def _pin(self, release_id: str) -> PromptPin:
         if type(release_id) is not str or not release_id:
             raise PromptConfigurationError("prompt release ID is invalid")
@@ -659,15 +732,15 @@ class PromptReleaseManager:
             release=release,
         )
 
-    @staticmethod
-    def _pointer(pin: PromptPin) -> PromptReleasePointer:
+    def _pointer(self, pin: PromptPin) -> PromptReleasePointer:
         return PromptReleasePointer(
             release_id=pin.release_id,
             release_digest=pin.release_digest,
             manifest_hash=pin.manifest_hash,
+            text_digest=self.text_digest(pin.release_id),
         )
 
-    def _pin_shared_pointer(self, pointer: PromptReleasePointer) -> PromptPin:
+    def _pin_shared_pointer(self, pointer: PromptReleasePointer, *, verify_text: bool = False) -> PromptPin:
         if type(pointer) is not PromptReleasePointer:
             raise PromptConfigurationError("shared prompt activation state is malformed")
         manifest = self._manifests.get(pointer.release_id)
@@ -678,6 +751,8 @@ class PromptReleaseManager:
             raise PromptConfigurationError("shared prompt release digest does not match local manifest")
         if pin.manifest_hash != pointer.manifest_hash:
             raise PromptConfigurationError("shared prompt manifest hash does not match local manifest")
+        if verify_text:
+            self._verify_recorded_text(pointer.release_id, pointer.text_digest)
         return pin
 
     def _read_shared_state(self) -> PromptActivationState | None:
@@ -747,7 +822,7 @@ class PromptReleaseManager:
             if state is None or state.previous is None:
                 raise PromptConfigurationError("no previous prompt release is available for rollback")
             self._pin_shared_pointer(state.active)
-            pin = self._pin_shared_pointer(state.previous)
+            pin = self._pin_shared_pointer(state.previous, verify_text=True)
             self._require_gate(pin, "rollback")
             try:
                 changed = self._activation_store.compare_and_swap(

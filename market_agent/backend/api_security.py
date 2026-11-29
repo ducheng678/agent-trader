@@ -64,6 +64,31 @@ ALL_SCOPES = "*"
 SERVICE_REPLAY_WINDOW_SECONDS = 300.0
 
 
+_PROMPT_RELEASE_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def prompt_capability_action(action: str, release_id: str, fraction: float | None = None) -> str:
+    """The action an admin capability must name for a prompt-release route.
+
+    ``prompt.<verb>:<release_id>``, and for a canary
+    ``prompt.canary:<release_id>:<fraction>`` with the fraction written as
+    ``repr(float(fraction))`` (``0.1``, ``0.25``). Mint the capability with
+    exactly this action; one minted for another release or fraction is
+    refused. ``prompt.rollback`` has no release in its path and stays unbound
+    (its target is the recorded previous release).
+    """
+
+    if type(release_id) is not str or not _PROMPT_RELEASE_ID.fullmatch(release_id):
+        raise ValueError("prompt release ID is invalid")
+    bound = f"{action}:{release_id}"
+    if fraction is not None:
+        value = float(fraction)
+        if not math.isfinite(value):
+            raise ValueError("canary fraction is invalid")
+        bound += f":{value!r}"
+    return bound
+
+
 def strict_environment(environment: str, env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether the backend runs strict (``is_strict``) for its configured ``environment``.
 

@@ -7,7 +7,12 @@
 A released bundle is never edited in place: copy it to a new release ID and
 revision, edit the copy, seal it, then run ``manifest_digest.py``. The new
 release reaches traffic only through shadow, canary and activation, each of
-which needs a passing evaluation report for its digest (``docs/prompt-releases.md``).
+which needs a passing evaluation report for its digest, or for the live
+track a two-person approval in ``prompts/live/ACTIVE`` (``docs/prompt-releases.md``).
+
+``--check`` also validates ``prompts/live/ACTIVE``: the pinned release exists,
+is not withdrawn and has the pinned bundle digest, and every approval names a
+release and digest that exist.
 """
 
 from __future__ import annotations
@@ -23,7 +28,10 @@ from market_agent.prompt_bundles import (  # noqa: E402
     AGENT_BUNDLE_DIRECTORY,
     LIVE_BUNDLE_DIRECTORY,
     PROMPTS_ROOT,
+    PromptBundleError,
     bundle_digest,
+    load_live_active,
+    load_live_bundle,
     parse_agent_bundle,
     parse_live_bundle,
 )
@@ -51,6 +59,27 @@ def _validate(path: Path, content: dict) -> None:
         parse_live_bundle(content)
 
 
+def _check_live_active() -> list[str]:
+    try:
+        active = load_live_active()
+    except PromptBundleError as error:
+        return [str(error)]
+    problems = []
+    for release_id, digest, what in ((active.release_id, active.bundle_digest, "pin"),
+                                     *((item.release_id, item.bundle_digest, "approval")
+                                       for item in active.approvals)):
+        try:
+            bundle = load_live_bundle(release_id, strict=True)
+        except PromptBundleError as error:
+            problems.append(f"prompts/live/ACTIVE {what} {release_id}: {error}")
+            continue
+        if bundle.bundle_digest != digest:
+            problems.append(f"prompts/live/ACTIVE {what} {release_id}: digest does not match the bundle")
+        if bundle.withdrawn:
+            problems.append(f"prompts/live/ACTIVE {what} {release_id}: release is withdrawn")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     if "--check" in argv:
         problems = []
@@ -63,10 +92,11 @@ def main(argv: list[str]) -> int:
                 _validate(path, content)
             except Exception as error:  # noqa: BLE001 - report every bundle
                 problems.append(f"{path.relative_to(ROOT)}: {error}")
+        problems.extend(_check_live_active())
         for problem in problems:
             print(problem, file=sys.stderr)
         if not problems:
-            print(f"{len(_bundles())} prompt bundle(s) sealed and valid")
+            print(f"{len(_bundles())} prompt bundle(s) sealed and valid; prompts/live/ACTIVE is consistent")
         return 1 if problems else 0
     for name in argv[1:]:
         path = Path(name).resolve()

@@ -11,3 +11,5 @@
 /market_agent/security/**     @ducheng678
 /market_agent/execution/**    @ducheng678
 /.github/**                   @ducheng678
+# The live prompt pin and its two-person promotion approvals (AGT-09).
+/prompts/live/ACTIVE          @ducheng678
