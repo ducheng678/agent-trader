@@ -1,0 +1,73 @@
+# agent-trader backup (REL-04): snapshot every durable store into one archive,
+# then restore the newest archive into a scratch directory and verify it
+# (hashes, SQLite integrity_check, order and signer journal chains).
+# Started by agent-trader-backup.timer. Exit status != 0 marks the unit failed
+# (alert on it: `systemctl --failed`, or OnFailure= to your pager unit).
+#
+# What it captures and how to restore: scripts/backup/backup.py and
+# scripts/backup/restore.py. The archives land in /var/lib/agent-trader-backup
+# (owner-only); copy them off the host (object storage with retention, or a
+# backup host pulling with rsync). Encrypt them: set
+# MARKET_AGENT_BACKUP_ENCRYPTION=age and MARKET_AGENT_BACKUP_RECIPIENT=age1...
+# (public key only on this host; keep the identity offline) in the env file.
+#
+# The verification step is not an exit-gate drill record. For the record
+# (section 12.1, "a restore from backup has been performed") an operator runs
+# the drill through the recorder service user:
+#   sudo -u agent-trader-recorder /opt/agent-trader/.venv/bin/python \
+#     scripts/backup/restore_drill.py --latest --operator <you> \
+#     --backup-root /var/lib/agent-trader-backup
+#
+# The signer journal (SIGNER_JOURNAL_PATH) is included when this user can read
+# it; otherwise the backup fails rather than silently skipping it.
+#
+# Without systemd, the same job from cron (daily at 02:17, as the trader's user):
+#   17 2 * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
+#     .venv/bin/python scripts/backup/backup.py --backup-root /var/lib/agent-trader-backup && \
+#     .venv/bin/python scripts/backup/restore_drill.py --latest --backup-root /var/lib/agent-trader-backup \
+#     || logger -p user.crit "agent-trader backup failed"
+
+[Unit]
+Description=agent-trader backup of every durable store, with a verified test restore
+Documentation=file:///opt/agent-trader/deploy/README.md
+
+[Service]
+Type=oneshot
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+Environment=MARKET_AGENT_BACKUP_ROOT=/var/lib/agent-trader-backup
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+StateDirectory=agent-trader-backup
+StateDirectoryMode=0700
+ExecStart=/opt/agent-trader/.venv/bin/python scripts/backup/backup.py --backup-root /var/lib/agent-trader-backup
+ExecStart=/opt/agent-trader/.venv/bin/python scripts/backup/restore_drill.py --latest \
+  --backup-root /var/lib/agent-trader-backup --evidence-dir /opt/agent-trader/runtime/drills/evidence
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

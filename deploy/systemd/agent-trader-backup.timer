@@ -1,0 +1,15 @@
+# Runs agent-trader-backup.service (backup + verified test restore) once a day.
+#   sudo install -m 0644 deploy/systemd/agent-trader-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-backup.timer
+
+[Unit]
+Description=agent-trader backup and verified test restore, daily
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+RandomizedDelaySec=10min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -7,7 +7,7 @@ import time
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
 from market_agent.constants import EVENT_TIME_KEYS
 from market_agent.ops import structured_logging, tracing
@@ -316,6 +316,23 @@ def _metrics_hook(name: str, *args: Any) -> None:
         logger.debug("metrics hook %s failed", name, exc_info=True)
 
 
+def _resolve_reader_signing(signing_key: Optional[bytes], require_signature: Optional[bool]) -> Tuple[Optional[bytes], bool]:
+    if signing_key is None or require_signature is None:
+        from market_agent.security.event_signing import load_signing_key
+        from market_agent.security.event_signing import require_signature as _signature_required
+
+        if require_signature is None:
+            require_signature = _signature_required()
+        if signing_key is None:
+            signing_key = load_signing_key()
+    if require_signature and signing_key is None:
+        raise RuntimeError(
+            "event signatures are required (EVENTS_REQUIRE_SIGNATURE or MARKET_AGENT_ENVIRONMENT) "
+            "but EVENTS_SIGNING_KEY_FILE is not set"
+        )
+    return signing_key, bool(require_signature)
+
+
 class EventFileWatcher:
     """Tails the watcher events JSONL file with a persisted consumer offset."""
 
@@ -342,21 +359,7 @@ class EventFileWatcher:
     ):
         # SEC-01: verify the watcher's HMAC on every line before anything else
         # reads it. A missing key while signatures are required fails start-up.
-        if signing_key is None or require_signature is None:
-            from market_agent.security.event_signing import load_signing_key
-            from market_agent.security.event_signing import require_signature as _signature_required
-
-            if require_signature is None:
-                require_signature = _signature_required()
-            if signing_key is None:
-                signing_key = load_signing_key()
-        if require_signature and signing_key is None:
-            raise RuntimeError(
-                "event signatures are required (EVENTS_REQUIRE_SIGNATURE or MARKET_AGENT_ENVIRONMENT) "
-                "but EVENTS_SIGNING_KEY_FILE is not set"
-            )
-        self.signing_key: Optional[bytes] = signing_key
-        self.require_signature = bool(require_signature)
+        self.signing_key, self.require_signature = _resolve_reader_signing(signing_key, require_signature)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.touch(exist_ok=True)
@@ -1028,4 +1031,323 @@ class EventFileWatcher:
 
     def current_utc_iso(self) -> str:
         return current_utc_iso()
+
+
+# ---------------------------------------------------------------------------
+# Consumer-group intake on the durable event bus (REL-01, EVENT_BUS_BACKEND=redis)
+#
+# Same public API and the same checks as EventFileWatcher: signature
+# verification (SEC-01), schema and size validation, (source, item_id)
+# dedup, in-flight tracking until mark_done(), the bounded poll (REL-07) and
+# the freshness check on the backlog.  What changes is where the state lives:
+# the consumer group's last-delivered id is the persisted offset and its
+# pending entries list is the in-flight record, both in Redis.  An event is
+# acknowledged only after mark_done(); one a crashed consumer left pending is
+# reclaimed by a live consumer of the same group and processed once (a shared
+# done-marker stops a second processing); a message delivered more than
+# EVENT_BUS_MAX_DELIVERIES times, or one that fails validation, goes to the
+# dead-letter stream.  Events still pending after a crash are therefore
+# processed by the next live consumer if they are fresh, or expired with a
+# log line and a counter if they are older than EVENTS_RESUME_MAX_AGE_SECONDS.
+# ---------------------------------------------------------------------------
+
+
+class BusEventConsumer(EventFileWatcher):
+    """Reads the Redis event stream through a consumer group (see the section comment above)."""
+
+    def __init__(
+        self,
+        bus: Any,
+        *,
+        group: str,
+        consumer: str,
+        start_from: str = "beginning",
+        max_recent: int = 200,
+        recent_window_hours: float = 72.0,
+        max_context_items: Optional[int] = None,
+        resume_max_age_seconds: Optional[float] = None,
+        max_text_chars: Optional[int] = None,
+        required_fields: Tuple[str, ...] = EVENT_REQUIRED_FIELDS,
+        dedup_capacity: int = DEFAULT_DEDUP_CAPACITY,
+        signing_key: Optional[bytes] = None,
+        require_signature: Optional[bool] = None,
+        max_events_per_poll: Optional[int] = None,
+        max_deliveries: int = 3,
+        claim_idle_ms: int = 300_000,
+        clock: Optional[Callable[[], str]] = None,
+        wall_time_ms: Optional[Callable[[], int]] = None,
+    ):
+        # Deliberately not EventFileWatcher.__init__: there is no file and no offset file.
+        self.signing_key, self.require_signature = _resolve_reader_signing(signing_key, require_signature)
+        self.bus = bus
+        self.group = str(group)
+        self.consumer = str(consumer)
+        self.max_deliveries = max(1, int(max_deliveries))
+        self.claim_idle_ms = max(0, int(claim_idle_ms))
+        self._clock = clock
+        self._wall_time_ms: Callable[[], int] = wall_time_ms or (lambda: int(time.time() * 1000))
+        self.path = Path(f"redis-stream:{getattr(bus, 'stream', '')}")
+        self.offset_path = self.path
+        self.dead_letter_path = Path(f"redis-stream:{getattr(bus, 'dead_letter_stream', '')}")
+        self._legacy_offset_path = None
+        self.max_recent = max_recent
+        self.recent_window_hours = max(0.0, float(recent_window_hours or 0.0))
+        self.max_context_items = int(max_context_items or max_recent or 0)
+        self.recent_events = deque(maxlen=max_recent)
+        self.resume_max_age_seconds = float(
+            resume_max_age_seconds
+            if resume_max_age_seconds is not None
+            else _env_float("EVENTS_RESUME_MAX_AGE_SECONDS", DEFAULT_RESUME_MAX_AGE_SECONDS)
+        )
+        self.max_line_bytes = _env_int("EVENTS_MAX_LINE_BYTES", DEFAULT_MAX_LINE_BYTES)
+        self.max_text_chars = int(
+            max_text_chars if max_text_chars is not None else _env_int("EVENTS_MAX_TEXT_CHARS", DEFAULT_MAX_TEXT_CHARS)
+        )
+        self.required_fields = tuple(required_fields)
+        self.max_events_per_poll = max(
+            1,
+            int(max_events_per_poll if max_events_per_poll is not None
+                else _env_int("EVENTS_MAX_PER_POLL", DEFAULT_MAX_EVENTS_PER_POLL)),
+        )
+        self.dedup_capacity = max(1, int(dedup_capacity))
+        self.persisted_dedup_keys = 0
+        self._lock = threading.RLock()
+        self._processed_keys = OrderedDict()
+        self._in_flight = OrderedDict()
+        self._message_ids: Dict[str, str] = {}
+        self._context_keys = {}
+        self._file_id = None
+        self._head_len = 0
+        self._head_sha = ""
+        self._backlog_end_offset = 0
+        self._dirty = False
+        self.stats = {
+            "delivered": 0, "expired": 0, "duplicates": 0, "dead_lettered": 0, "rotations": 0,
+            "partial_line_waits": 0, "invalid_in_preload": 0, "completed": 0, "dropped": 0,
+            "expired_in_flight": 0, "abandoned_on_shutdown": 0, "abandoned_in_flight_overflow": 0,
+            "skipped_start_from_end": 0, "skipped_start_from_end_bytes": 0, "bad_signature": 0,
+            "polls_capped": 0, "reclaimed": 0, "poison_dead_lettered": 0, "trimmed_before_processing": 0,
+            "acked": 0,
+        }
+        self.expired_in_flight_on_start = []
+        self.offset = 0
+        self.started_at_ms = int(self._wall_time_ms())
+        start_id = "$" if str(start_from or "").strip().lower() == "end" else "0"
+        created = bus.ensure_group(self.group, start_id=start_id)
+        self.resume_mode = ("start_from_end" if start_id == "$" else "start_from_beginning") if created else "resume"
+        self._load_recent_context()
+        print(
+            f"[events_consumer] backend=redis mode={self.resume_mode} stream={getattr(bus, 'stream', '')} "
+            f"group={self.group} consumer={self.consumer} max_deliveries={self.max_deliveries} "
+            f"claim_idle_ms={self.claim_idle_ms} resume_max_age_seconds={self.resume_max_age_seconds:.0f}"
+        )
+        _metrics_hook("set_dead_letter_depth", self._dead_letter_depth())
+
+    def current_utc_iso(self) -> str:
+        if self._clock is not None:
+            return str(self._clock())
+        return current_utc_iso()
+
+    # -- state lives in Redis ------------------------------------------------
+    def _commit(self) -> None:
+        self._dirty = False
+
+    def _dead_letter_depth(self) -> int:
+        try:
+            return int(self.bus.dead_letter_length())
+        except Exception:
+            return int(self.stats["dead_lettered"])
+
+    def _load_recent_context(self) -> None:
+        try:
+            messages = self.bus.recent(self.max_recent or 0)
+        except Exception as error:
+            self._log_warning("events_bus_recent_unavailable", error=type(error).__name__)
+            return
+        for message in messages:
+            if not message.data:
+                continue
+            obj, _reason = self._parse_line(message.data.strip())
+            if obj is None:
+                self.stats["invalid_in_preload"] += 1
+                continue
+            self._add_context(_event_dedup_key(obj), normalize_event_record(obj, seen_at=self.current_utc_iso()))
+
+    def _bus_dead_letter(self, message: Any, reason: str) -> None:
+        self.stats["dead_lettered"] += 1
+        if reason == "max_deliveries_exceeded":
+            self.stats["poison_dead_lettered"] += 1
+        self._log_warning(
+            "events_dead_lettered",
+            reason=reason,
+            message_id=message.message_id,
+            deliveries=message.deliveries,
+            dead_letter_stream=str(getattr(self.bus, "dead_letter_stream", "")),
+        )
+        self.bus.dead_letter(self.group, message, reason)
+
+    def _ack(self, message_ids: List[str]) -> None:
+        if message_ids:
+            self.stats["acked"] += int(self.bus.ack(self.group, message_ids) or 0)
+
+    def _is_backlog(self, message: Any) -> bool:
+        return bool(message.reclaimed) or (0 < int(message.timestamp_ms) < self.started_at_ms)
+
+    # -- public API --------------------------------------------------------
+    def poll(self) -> List[Dict[str, Any]]:
+        new_events: List[Dict[str, Any]] = []
+        expired: List[Dict[str, Any]] = []
+        with self._lock:
+            budget = self.max_events_per_poll
+            own = set(self._message_ids.values())
+            if own:
+                # Still being decided here: keep them from looking abandoned.
+                try:
+                    self.bus.refresh(self.group, self.consumer, sorted(own))
+                except Exception as error:
+                    self._log_warning("events_bus_refresh_failed", error=type(error).__name__, count=len(own))
+            messages = list(self.bus.claim_stale(self.group, self.consumer, min_idle_ms=self.claim_idle_ms,
+                                                 count=budget))
+            messages += list(self.bus.read_new(self.group, self.consumer, max(0, budget - len(messages))))
+            if len(messages) >= budget:
+                self.stats["polls_capped"] += 1  # REL-07: the rest waits in the stream
+            for message in messages:
+                if message.reclaimed:
+                    self.stats["reclaimed"] += 1
+                if message.data is None:
+                    # Trimmed by retention before anyone finished it: loud, never silent.
+                    self.stats["trimmed_before_processing"] += 1
+                    self._log_warning("events_bus_entry_trimmed_before_processing",
+                                      message_id=message.message_id, group=self.group)
+                    _metrics_hook("record_events_dropped", "trimmed_before_processing", 1)
+                    self._ack([message.message_id])
+                    continue
+                if message.message_id in own:
+                    continue  # our own in-flight entry, claimed back by us: not a new delivery
+                if message.deliveries > self.max_deliveries:
+                    self._bus_dead_letter(message, "max_deliveries_exceeded")
+                    continue
+                stripped = message.data.strip()
+                if len(stripped) > self.max_line_bytes:
+                    self._bus_dead_letter(message, "line_too_large")
+                    continue
+                obj, reason = self._parse_line(stripped)
+                if obj is None:
+                    self._bus_dead_letter(message, reason)
+                    continue
+                key = _event_dedup_key(obj)
+                if key in self._in_flight:
+                    self.stats["duplicates"] += 1
+                    continue
+                if key in self._processed_keys or self.bus.is_done(self.group, key):
+                    # Finished here or by another consumer, not yet acknowledged: never twice.
+                    self.stats["duplicates"] += 1
+                    self._ack([message.message_id])
+                    continue
+                normalized = normalize_event_record(obj, seen_at=self.current_utc_iso())
+                structured_logging.ensure_event_trace_id(normalized)
+                if self._is_backlog(message) and self.resume_max_age_seconds > 0:
+                    age = self._event_age_seconds(obj)
+                    if age is None or age > self.resume_max_age_seconds:
+                        self.stats["expired"] += 1
+                        self._remember_processed(key)
+                        self._add_context(key, normalized)
+                        self.bus.mark_done(self.group, key)
+                        self._ack([message.message_id])
+                        expired.append({
+                            "source": obj.get("source"),
+                            "item_id": obj.get("item_id"),
+                            "title": str(obj.get("title", "") or "")[:120],
+                            "seen_at": obj.get("seen_at"),
+                            "age_seconds": None if age is None else round(age, 1),
+                            "reclaimed": bool(message.reclaimed),
+                        })
+                        continue
+                self._remember_processed(key)
+                self._add_context(key, normalized)
+                self._message_ids[key] = message.message_id
+                self._track_in_flight(key, normalized)
+                tracing.record_event(normalized)  # OBS-02: the event span roots its trace
+                new_events.append(normalized)
+            self.stats["delivered"] += len(new_events)
+        _metrics_hook("set_dead_letter_depth", self._dead_letter_depth())
+        if expired:
+            _metrics_hook("record_events_dropped", "expired_on_resume", len(expired))
+            self._log_warning(
+                "events_expired_on_resume",
+                count=len(expired),
+                max_age_seconds=self.resume_max_age_seconds,
+                latest=expired[-3:],
+            )
+        return new_events
+
+    def _finish(self, keys: List[str]) -> None:
+        """Done-marker, then XACK (marker first: a crash in between can only cause an ack later)."""
+        ids: List[str] = []
+        for key in keys:
+            if not key:
+                continue
+            self.bus.mark_done(self.group, key)
+            message_id = self._message_ids.pop(key, "")
+            if message_id:
+                ids.append(message_id)
+        self._ack(ids)
+
+    def mark_done(self, events: Any, outcome: str = "completed") -> int:
+        with self._lock:
+            keys = [key for key in self._keys_of(events) if key in self._in_flight]
+            count = super().mark_done(keys, outcome)
+            self._finish(keys)
+        return count
+
+    def abandon_in_flight(self, reason: str = "shutdown") -> List[Dict[str, Any]]:
+        with self._lock:
+            abandoned = super().abandon_in_flight(reason)
+            # Same rule as the file intake: abandoned on a clean shutdown is never reprocessed.
+            self._finish([str(entry.get("key", "") or "") for entry in abandoned])
+        return abandoned
+
+    def _track_in_flight(self, key: str, normalized: Dict[str, Any]) -> None:
+        before = list(self._in_flight)
+        super()._track_in_flight(key, normalized)
+        overflowed = [old for old in before if old not in self._in_flight]
+        if overflowed:
+            self._finish(overflowed)
+
+
+def create_event_consumer(
+    path: Path,
+    start_from: str,
+    max_recent: int,
+    *,
+    file_consumer_class: Any = None,
+    consumer_name: str = "",
+    bus: Any = None,
+    env: Optional[Mapping[str, str]] = None,
+    clock: Optional[Callable[[], str]] = None,
+    **kwargs: Any,
+) -> Any:
+    """The trader's event intake for ``EVENT_BUS_BACKEND``: the JSONL tail (default) or the Redis consumer group."""
+    from market_agent.ingest import event_bus
+
+    source = os.environ if env is None else env
+    backend = "redis" if bus is not None else event_bus.resolve_backend(source)
+    if backend == "file":
+        cls = file_consumer_class or EventFileWatcher
+        return cls(path, start_from, max_recent, consumer_name=consumer_name, **kwargs)
+    settings = event_bus.consumer_settings_from_env(consumer_name, source)
+    resolved_bus = bus if bus is not None else event_bus.redis_bus_from_env(source)
+    for file_only in ("offset_path", "dead_letter_path", "max_line_bytes", "persisted_dedup_keys"):
+        kwargs.pop(file_only, None)
+    return BusEventConsumer(
+        resolved_bus,
+        group=settings.group,
+        consumer=settings.consumer,
+        start_from=start_from,
+        max_recent=max_recent,
+        max_deliveries=settings.max_deliveries,
+        claim_idle_ms=settings.claim_idle_ms,
+        clock=clock,
+        **kwargs,
+    )
 

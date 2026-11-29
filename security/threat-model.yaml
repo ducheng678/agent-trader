@@ -163,9 +163,12 @@ threats:
       - "watcher:white_house"
       - "watcher:wsj"
       - "env:*EVENTS*"
+      # REL-01 durable event bus (Redis Streams): stream, consumer group, retention, dead letters.
+      - "env:EVENT_BUS_*"
     controls: [C-EVENT-INTAKE, C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_rel_01_event_intake.py
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py
       - pytest:market_agent_test_bundle/tests/test_security_contracts.py::test_missing_or_malformed_verdicts_block
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py
     gaps: ["SEC-01 signed events and authenticated bus writes"]
@@ -345,10 +348,12 @@ threats:
   - id: T-TAM-03
     stride: tampering
     title: Edited audit or trade record hides what happened
-    surfaces: ["authority:audit", "authority:audit.read", "authority:audit.write", "env:*AUDIT*"]
+    surfaces: ["authority:audit", "authority:audit.read", "authority:audit.write", "env:*AUDIT*",
+               "env:SIGNER_JOURNAL_*"]
     controls: [C-AUDIT-TRAIL]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_audit.py
+      - pytest:market_agent_test_bundle/tests/test_p7_signer_journal_shipping.py
       - pytest:market_agent_test_bundle/tests/test_workflow_session.py::test_hash_chain_links_each_event_to_the_committed_predecessor
     gaps: ["SEC-06 signed order journal shipped off-host"]
     owner: trading-security

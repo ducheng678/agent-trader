@@ -212,10 +212,17 @@ class JsonlWriter:
     start-up instead of writing events the trader would dead-letter.
     """
 
-    def __init__(self, path: Path, *, signing_key: Optional[bytes] = None, env: Optional[dict] = None):
+    def __init__(self, path: Path, *, signing_key: Optional[bytes] = None, env: Optional[dict] = None,
+                 bus: Any = None):
+        from market_agent.ingest import event_bus
         from market_agent.security.event_signing import resolve_signing
 
         self.path = path
+        # REL-01: with EVENT_BUS_BACKEND=redis events go to the Redis stream
+        # (and, by default, to this file as an archive); otherwise to the file.
+        self._bus = bus
+        if self._bus is None and event_bus.resolve_backend(env) == "redis":
+            self._bus = event_bus.redis_bus_from_env(env, mirror_path=path)
         self._lock = register_fork_lock(threading.RLock())
         if signing_key is not None:
             self._signing_key: Optional[bytes] = signing_key
@@ -256,20 +263,16 @@ class JsonlWriter:
                 from market_agent.security.event_signing import sign_event
 
                 payload = sign_event(payload, self._signing_key)
-            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._bus is not None:
+                published = self._bus.publish(payload)
+                self._written_keys.add(key)
+                # None: another watcher process already published this event.
+                return published is not None
+            from market_agent.ingest.event_bus import append_line, encode_event
+
             # One O_APPEND write per complete line, then flush to disk, so a
             # reader never observes interleaved or half-written events.
-            fd = os.open(str(self.path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-            try:
-                view = memoryview(line)
-                view = view[os.write(fd, view):]
-                while view:  # short writes are rare; finish the same line
-                    view = view[os.write(fd, view):]
-                if EVENTS_FSYNC:
-                    os.fsync(fd)
-            finally:
-                os.close(fd)
+            append_line(self.path, encode_event(payload), fsync=EVENTS_FSYNC)
             self._written_keys.add(key)
             return True
 

@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 133,
   "egress": 26,
-  "env": 569,
+  "env": 594,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -746,6 +746,39 @@
   "env:EVENTS_SIGNING_KEY_FILE": [
    "market_agent/security/event_signing.py"
   ],
+  "env:EVENT_BUS_BACKEND": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_CLAIM_IDLE_MS": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_CONSUMER_ID": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_DEAD_LETTER_MAXLEN": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_DEDUP_TTL_SECONDS": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_FILE_MIRROR": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_MAX_DELIVERIES": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_GROUP": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_MAXLEN": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_STREAM": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_URL": [
+   "market_agent/ingest/event_bus.py"
+  ],
   "env:EXIT_GATE_RECORDER_KEY_FILE": [
    "market_agent/ops/exit_gate/drills.py"
   ],
@@ -1127,11 +1160,20 @@
   "env:MARKET_AGENT_AUDIT_DATABASE_PATH": [
    "market_agent/backend/settings.py"
   ],
+  "env:MARKET_AGENT_BACKUP_ENCRYPTION": [
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_IDENTITY_FILE": [
+   "scripts/backup/restore.py"
+  ],
   "env:MARKET_AGENT_BACKUP_KEEP": [
-   "scripts/backup/backup_sqlite.py"
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_RECIPIENT": [
+   "scripts/backup/backup.py"
   ],
   "env:MARKET_AGENT_BACKUP_ROOT": [
-   "scripts/backup/backup_sqlite.py"
+   "scripts/backup/backup.py"
   ],
   "env:MARKET_AGENT_CACHE_MAX_ENTRIES": [
    "market_agent/backend/settings.py"
@@ -1184,6 +1226,9 @@
   "env:MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT": [
    "deployment/host/bindings.py"
   ],
+  "env:MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND": [
+   "market_agent/workflow_session.py"
+  ],
   "env:MARKET_AGENT_HARNESS_EVENT_STORE_PATH": [
    "deployment/host/bindings.py"
   ],
@@ -1222,6 +1267,15 @@
   ],
   "env:MARKET_AGENT_ONLINE_EVAL_DRIFT_FILE": [
    "market_agent/evaluation/online/__init__.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_MAX_IDLE_SECONDS": [
+   "market_agent/postgres_pool.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_MAX_SIZE": [
+   "market_agent/postgres_pool.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_TIMEOUT_SECONDS": [
+   "market_agent/postgres_pool.py"
   ],
   "env:MARKET_AGENT_PROMPT_CACHE_NAMESPACE": [
    "market_agent/backend/settings.py"
@@ -1928,6 +1982,24 @@
   "env:SHADOW_WORKERS": [
    "market_agent/convergence/config.py"
   ],
+  "env:SIGNER_JOURNAL_ANCHOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_KEY_FILE": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_CURSOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_DIR": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_URL": [
+   "market_agent/execution/order_journal.py"
+  ],
   "env:SPGLOBAL_PMI_POLL_SECONDS": [
    "watchers/spglobal_pmi_watcher.py"
   ],
@@ -2091,7 +2163,7 @@
    "watchers/dedup.py"
   ],
   "env:WATCH_EVENTS_FSYNC": [
-   "watchers/common.py"
+   "market_agent/ingest/event_bus.py"
   ],
   "env:WATCH_EVENTS_PATH": [
    "unified_market_agent.py"
@@ -2152,6 +2224,9 @@
   ],
   "env:WEB_TRADE_MIN_TRADE_NOTIONAL_USD": [
    "web_trade/backend/web_trade/service.py"
+  ],
+  "env:WEB_TRADE_OPERATOR": [
+   "web_trade/backend/web_trade/api.py"
   ],
   "env:WEB_TRADE_PERP_DEX": [
    "web_trade/backend/web_trade/service.py"
