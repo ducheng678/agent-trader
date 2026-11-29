@@ -586,10 +586,22 @@ def main() -> None:
         print(exc, file=sys.stderr, flush=True)
         raise SystemExit(2)
     print(f"[runtime_config] {runtime_config.summary()}", flush=True)
+    # Convergence (blueprint 3.5): DECISION_SOURCE=legacy|shadow|governed. A
+    # governed request without a released policy convergence section refuses
+    # to start in strict mode.
+    from market_agent import convergence
+
+    try:
+        decision_source = convergence.resolve_decision_source()
+    except convergence.ConvergenceConfigError as exc:
+        print(exc, file=sys.stderr, flush=True)
+        raise SystemExit(2)
     instance_lock = SingleInstanceLock.for_trader().acquire()
+    convergence_handle = None
     try:
         trader_metrics.start_trader_status_server()
         agent = UnifiedMarketAgent(args.query)
+        convergence_handle = convergence.start_for_agent(agent, config=decision_source)
         shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
         agent.shutdown_requested = shutdown.requested
         shutdown.install()
@@ -604,6 +616,8 @@ def main() -> None:
             shutdown.restore()
             agent.shutdown()
     finally:
+        if convergence_handle is not None:
+            convergence_handle.stop()
         instance_lock.release()
 
 

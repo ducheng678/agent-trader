@@ -104,6 +104,12 @@ controls:
   C-SINGLE-INSTANCE:
     description: One trader per account and network (process lock); graceful shutdown
     implemented_by: [market_agent/execution/process_guard.py]
+  C-DECISION-SOURCE:
+    description: DECISION_SOURCE switch; shadow runs the governed workflow with no execution path; governed needs a released policy convergence section and trades at canary-scaled guard limits
+    implemented_by: [market_agent/convergence/config.py, market_agent/convergence/bridge.py, market_agent/execution/risk_guard.py]
+  C-LIVE-LLM-RESILIENCE:
+    description: Live-path provider error taxonomy, full-jitter retries, per-model breaker; cheaper fallback model for non-decision phases only
+    implemented_by: [market_agent/tool_calling.py]
   C-METRICS:
     description: Trader metrics and alert rules (halt, risk rejections, security verdicts, policy info)
     implemented_by: [market_agent/ops/trader_metrics.py, ops/alerts/agent-trader.rules.yml]
@@ -534,6 +540,7 @@ threats:
     surfaces:
       - "model:claude-opus-5-5"
       - "model:gpt-5.4"
+      - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
       - "model:gpt-5.6-sol"
       - "model:gpt-5.6-terra"
@@ -753,6 +760,7 @@ threats:
       - "watcher:wsj"
       - "model:claude-opus-5-5"
       - "model:gpt-5.4"
+      - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
       - "model:gpt-5.6-sol"
       - "model:gpt-5.6-terra"
@@ -889,6 +897,7 @@ threats:
       - "watcher:wsj"
       - "model:claude-opus-5-5"
       - "model:gpt-5.4"
+      - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
       - "model:gpt-5.6-sol"
       - "model:gpt-5.6-terra"
@@ -947,6 +956,7 @@ threats:
       - "order:WebTradeService.update_isolated_margin"
       - "model:claude-opus-5-5"
       - "model:gpt-5.4"
+      - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
       - "model:gpt-5.6-sol"
       - "model:gpt-5.6-terra"
@@ -1041,3 +1051,20 @@ threats:
       - pytest:funding_fee_avoidance/tests/test_executor.py
     owner: trading-security
     reviewed: 2026-11-28
+  - id: T-EOP-08
+    stride: elevation_of_privilege
+    title: The governed workflow places real orders without a person-approved release, or a degraded model decides
+    surfaces:
+      - "env:DECISION_SOURCE"
+      - "env:SHADOW_*"
+      - "model:gpt-5.4-mini"
+    controls: [C-DECISION-SOURCE, C-LIVE-LLM-RESILIENCE, C-SEC-POLICY, C-RISK-GUARD]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_shadow_never_places_an_order_and_journals_both_sides
+      - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_governed_refuses_to_start_in_strict_mode_without_the_policy_section
+      - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_shadow_worker_cannot_block_the_main_loop
+      - pytest:market_agent_test_bundle/tests/test_rel03_live_resilience.py::test_breaker_opens_on_a_timeout_storm_and_the_playbook_is_not_downgraded
+      - pytest:market_agent_test_bundle/tests/test_chaos_suite.py
+    gaps: ["governed mode translates only execute-now intents; observation scenarios become no-trade"]
+    owner: trading-security
+    reviewed: 2026-11-29

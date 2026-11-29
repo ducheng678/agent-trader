@@ -86,6 +86,16 @@
         "llm_calls_per_minute": {"type": "integer", "minimum": 0, "x-looser": "higher", "x-zero-disables": true}
       }
     },
+    "convergence": {
+      "description": "OPTIONAL. Present only in a person-approved release that lets the governed workflow trade (blueprint 3.5 step 3). canary_fraction must be > 0; it scales the pre-trade guard limits for governed intents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision_source", "canary_fraction"],
+      "properties": {
+        "decision_source": {"type": "string", "enum": ["legacy", "shadow", "governed"], "x-order": ["legacy", "shadow", "governed"]},
+        "canary_fraction": {"type": "number", "minimum": 0, "maximum": 1, "x-looser": "higher"}
+      }
+    },
     "watcher_fetch": {
       "type": "object",
       "additionalProperties": false,

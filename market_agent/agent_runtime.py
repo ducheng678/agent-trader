@@ -98,6 +98,17 @@ class DiscretionaryLLMEngine(
         self.passive_openai_request_timeout_seconds = max(1.0, float(os.getenv("OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60")) or 60.0))
         self.openai_max_attempts = max(1, int(os.getenv("OPENAI_MAX_ATTEMPTS", "3") or 3))
         self.openai_retry_delay_seconds = max(0.0, float(os.getenv("OPENAI_RETRY_DELAY_SECONDS", "2") or 2.0))
+        # REL-03: full-jitter backoff cap, per-model breaker, and the cheaper
+        # model that may serve non-decision phases (never the playbook).
+        self.openai_retry_max_delay_seconds = max(0.0, float(os.getenv("OPENAI_RETRY_MAX_DELAY_SECONDS", "30") or 30.0))
+        self.openai_breaker_failure_threshold = max(1, int(os.getenv("OPENAI_BREAKER_FAILURE_THRESHOLD", "5") or 5))
+        self.openai_breaker_cooldown_seconds = max(0.0, float(os.getenv("OPENAI_BREAKER_COOLDOWN_SECONDS", "60") or 60.0))
+        self.openai_fallback_model = str(os.getenv("OPENAI_FALLBACK_MODEL", "gpt-5.4-mini") or "").strip()
+        self.openai_fallback_phases = frozenset(
+            item.strip()
+            for item in str(os.getenv("OPENAI_FALLBACK_PHASES", "market_news_context") or "").split(",")
+            if item.strip()
+        )
         self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", "gpt-5.4")
         self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", "gpt-5.4")
         self.prompt_cache_enabled = str(os.getenv("OPENAI_PROMPT_CACHE_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}

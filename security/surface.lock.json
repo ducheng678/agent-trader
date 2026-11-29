@@ -7,8 +7,8 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 443,
-  "model": 6,
+  "env": 459,
+  "model": 7,
   "order": 13,
   "route": 32,
   "secret": 28,
@@ -635,6 +635,9 @@
   "env:CONSOLE_VERBOSE_JSON": [
    "unified_market_agent.py"
   ],
+  "env:DECISION_SOURCE": [
+   "market_agent/convergence/config.py"
+  ],
   "env:DOL_POLL_SECONDS": [
    "watchers/dol_watcher.py"
   ],
@@ -858,7 +861,7 @@
    "watchers/common.py"
   ],
   "env:HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS": [
-   "market_agent/exchange.py"
+   "market_agent/convergence/chaos.py"
   ],
   "env:HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS": [
    "market_agent/exchange.py"
@@ -1160,6 +1163,12 @@
   "env:OPENAI_ACTIVE_SEARCH_MODE": [
    "market_agent/agent_runtime.py"
   ],
+  "env:OPENAI_BREAKER_COOLDOWN_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_BREAKER_FAILURE_THRESHOLD": [
+   "market_agent/agent_runtime.py"
+  ],
   "env:OPENAI_CHART_IMAGE_DETAIL": [
    "market_agent/exchange.py"
   ],
@@ -1168,6 +1177,12 @@
   ],
   "env:OPENAI_CHART_IMAGE_WIDTH_PX": [
    "market_agent/exchange.py"
+  ],
+  "env:OPENAI_FALLBACK_MODEL": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_FALLBACK_PHASES": [
+   "market_agent/agent_runtime.py"
   ],
   "env:OPENAI_FORCE_ACTIVE_NEWS_CONTEXT": [
    "market_agent/agent_runtime.py"
@@ -1218,6 +1233,9 @@
    "market_agent/agent_runtime.py"
   ],
   "env:OPENAI_RETRY_DELAY_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_RETRY_MAX_DELAY_SECONDS": [
    "market_agent/agent_runtime.py"
   ],
   "env:OPENAI_SEARCH_MODE": [
@@ -1646,6 +1664,36 @@
   "env:SEC_FEEDS": [
    "watchers/sec_watcher.py"
   ],
+  "env:SHADOW_AUDIT_DIR": [
+   "market_agent/convergence/runner.py"
+  ],
+  "env:SHADOW_DAILY_BUDGET_USD": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_MAX_RUNS_PER_HOUR": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_OUTCOME_INTERVAL_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_QUEUE_SIZE": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUNNER_COOLDOWN_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUNNER_FAILURE_THRESHOLD": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUN_TIMEOUT_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_STORE_PATH": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_WORKERS": [
+   "market_agent/convergence/config.py"
+  ],
   "env:SPGLOBAL_PMI_POLL_SECONDS": [
    "watchers/spglobal_pmi_watcher.py"
   ],
@@ -1850,6 +1898,9 @@
   "model:gpt-5.4": [
    "market_agent/agent_runtime.py (OPENAI_ACTIVE_MODEL)",
    "market_agent/agent_runtime.py (OPENAI_PASSIVE_MODEL)"
+  ],
+  "model:gpt-5.4-mini": [
+   "market_agent/agent_runtime.py (OPENAI_FALLBACK_MODEL)"
   ],
   "model:gpt-5.6-luna": [
    "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_LUNA_MODEL_ID)",

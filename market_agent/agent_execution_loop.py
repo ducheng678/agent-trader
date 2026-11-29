@@ -569,8 +569,11 @@ class ExecutionLoopMixin:
         self._last_playbook_query_outcome = None
         outcome = "failure"
         trace_id = structured_logging.event_trace_id(event) if isinstance(event, dict) else None
+        self._shadow_live_context = None
+        self._shadow_legacy_playbook = None
         try:
-            with structured_logging.bind_trace_id(trace_id):
+            with structured_logging.bind_trace_id(trace_id) as bound_trace_id:
+                self._shadow_trace_id = bound_trace_id
                 self.query_new_playbook(
                     reason,
                     event,
@@ -584,6 +587,112 @@ class ExecutionLoopMixin:
                 time.monotonic() - (read_at if read_at is not None else started),
                 kind=kind,
             )
+            self._submit_shadow_decision(outcome, (time.monotonic() - started) * 1000.0)
+
+    # ---- convergence: decision-source switch and shadow hook (blueprint 3.5) ----
+
+    def _install_decision_source(
+        self,
+        source: str,
+        *,
+        shadow_bridge: Any = None,
+        governed_engine: Any = None,
+        governed_guard: Any = None,
+    ) -> None:
+        """Called once at start-up by :func:`market_agent.convergence.start_for_agent`.
+
+        ``shadow`` attaches the bridge (legacy keeps deciding and trading).
+        ``governed`` swaps in the governed engine and the canary-scaled guard,
+        and shrinks the stop-derived sizing budget by the same fraction.
+        """
+        self.decision_source = source
+        if source == "shadow":
+            self._shadow_bridge = shadow_bridge
+            return
+        if source == "governed":
+            if governed_engine is None or governed_guard is None:
+                raise RuntimeError("governed decision source needs an engine and a canary guard")
+            self._shadow_bridge = None
+            self.engine = governed_engine
+            executor = getattr(self, "executor", None)
+            if executor is not None:
+                executor.risk_guard = governed_guard
+            self.max_planned_loss_ratio = max(0.0, float(governed_guard.limits.max_planned_loss_ratio))
+            return
+        self._shadow_bridge = None
+
+    def _submit_shadow_gate_block(self, prefetched: Optional[Dict[str, Any]], outcome: str) -> None:
+        """A passive event the legacy judge considered and blocked before pricing: legacy = no trade."""
+        if getattr(self, "_shadow_bridge", None) is None or not isinstance(prefetched, dict):
+            return
+        event = prefetched.get("trigger_event")
+        self._submit_shadow_decision(
+            outcome,
+            0.0,
+            trace_id=structured_logging.event_trace_id(event) if isinstance(event, dict) else "",
+            reason="passive_event_trigger",
+            trigger_event=event if isinstance(event, dict) else None,
+            recent_events=list(prefetched.get("recent_events") or []),
+            trade_symbol_context=prefetched.get("trade_symbol_context"),
+            symbol=str(prefetched.get("trade_symbol", "") or ""),
+            captured_at=time.time(),
+            legacy_playbook=None,
+            legacy_outcome=outcome,
+        )
+
+    def _shadow_capture(self, **fields: Any) -> None:
+        """Remember the live context the legacy engine decided on (cheap; no copies of the tape)."""
+        if getattr(self, "_shadow_bridge", None) is None:
+            return
+        fields["captured_at"] = time.time()
+        self._shadow_live_context = fields
+
+    def _submit_shadow_decision(self, outcome: str, latency_ms: float, **override: Any) -> None:
+        """Hand the decision to the shadow worker. Never blocks and never raises."""
+        bridge = getattr(self, "_shadow_bridge", None)
+        if bridge is None:
+            return
+        try:
+            from market_agent.convergence.request_builder import LiveContext
+
+            captured = dict(override or getattr(self, "_shadow_live_context", None) or {})
+            if not captured:
+                return
+            debug = getattr(self.engine, "last_call_debug", None)
+            cost = None
+            if not override and isinstance(debug, dict):
+                cost = safe_float((debug.get("usage_cost") or {}).get("estimated_total_cost_usd"), None)
+            # Shallow copies: the worker reads these on another thread while the loop moves on.
+            trade_context = captured.get("trade_symbol_context")
+            trade_context = dict(trade_context) if isinstance(trade_context, dict) else None
+            trigger = captured.get("trigger_event")
+
+            def copies(items: Any) -> List[Dict[str, Any]]:
+                return [dict(item) for item in list(items or []) if isinstance(item, dict)]
+
+            bridge.submit(LiveContext(
+                trace_id=str(captured.get("trace_id") or getattr(self, "_shadow_trace_id", "") or ""),
+                reason=str(captured.get("reason") or ""),
+                symbol=canonicalize_execution_symbol((trade_context or {}).get("execution_symbol", ""))
+                or str(captured.get("symbol") or ""),
+                trigger_event=dict(trigger) if isinstance(trigger, dict) else None,
+                recent_events=copies(list(captured.get("recent_events") or [])[-50:]),
+                event_tape=copies(list(captured.get("event_tape") or [])[-200:]),
+                trade_symbol_context=trade_context,
+                user_query=str(captured.get("user_query") or ""),
+                has_live_position=bool(captured.get("has_live_position")),
+                captured_at=float(captured.get("captured_at") or time.time()),
+                legacy_playbook=override.get("legacy_playbook") if override else getattr(self, "_shadow_legacy_playbook", None),
+                legacy_outcome=str(override.get("legacy_outcome", outcome) if override else outcome),
+                legacy_latency_ms=None if override else latency_ms,
+                legacy_cost_usd=cost,
+            ))
+        except Exception as exc:  # the shadow must never disturb the live loop
+            print_line(f"[shadow_submit_failed] {type(exc).__name__}")
+        finally:
+            if not override:
+                self._shadow_live_context = None
+                self._shadow_legacy_playbook = None
 
     def _record_loop_position_mismatch(self, reason: str, rs: Any, exchange_size: float) -> None:
         recorder = getattr(self, "_record_position_mismatch", None)
@@ -1569,6 +1678,16 @@ class ExecutionLoopMixin:
         # Liveness: the model call below can take timeout x attempts; beat on
         # both sides so /healthz measures the loop, not one call (finding 4).
         trader_metrics.record_loop_heartbeat()
+        self._shadow_capture(
+            reason=reason,
+            trigger_event=trigger_event,
+            recent_events=passive_recent_events,
+            event_tape=event_tape,
+            trade_symbol_context=trade_symbol_context,
+            user_query=effective_query,
+            symbol=(query_symbol or self.symbol or ""),
+            has_live_position=had_open_position,
+        )
         playbook, mode = self.engine.get_playbook(
             user_query=effective_query,
             event_tape=event_tape,
@@ -1581,6 +1700,7 @@ class ExecutionLoopMixin:
             prefetched_passive_event_judge=prefetched_passive_event_judge if reason == "passive_event_trigger" else None,
         )
         trader_metrics.record_loop_heartbeat()
+        self._shadow_legacy_playbook = playbook
         playbook_trade_context = None
         if isinstance(self.engine.last_call_debug, dict):
             playbook_trade_context = self.engine.last_call_debug.get("trade_symbol_context")
@@ -1712,6 +1832,7 @@ class ExecutionLoopMixin:
             self._print_json_block("llm_cost_projection", engine_debug["cost_projection"])
         self._audit_event("llm_call_debug", engine_debug)
         self.current_playbook = playbook
+        self._shadow_legacy_playbook = playbook
         stamp_origin_trace(playbook)
         self.current_mode = mode
         self.current_playbook_reason = reason
@@ -2381,6 +2502,7 @@ class ExecutionLoopMixin:
                                 "batch_candidates": ready_prefetched_passive_event_judge.get("batch_candidates") or [],
                             },
                         )
+                        self._submit_shadow_gate_block(ready_prefetched_passive_event_judge, "passive_realtime_blocked_after_step1")
                         ready_prefetched_passive_event_judge = None
                     if ready_prefetched_passive_event_judge is not None:
                         passive_trade_gate = self._passive_prefetched_trade_gate_block(ready_prefetched_passive_event_judge)
@@ -2409,6 +2531,7 @@ class ExecutionLoopMixin:
                                     "batch_candidates": ready_prefetched_passive_event_judge.get("batch_candidates") or [],
                                 },
                             )
+                            self._submit_shadow_gate_block(ready_prefetched_passive_event_judge, "passive_trade_gate_blocked")
                             ready_prefetched_passive_event_judge = None
                     if ready_prefetched_passive_event_judge is None and queued_fresh_after_stale_events:
                         fresh_after_stale_events = [dict(item) for item in queued_fresh_after_stale_events if isinstance(item, dict)]
