@@ -292,8 +292,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module ownership, API contracts, conf
 Run locally after installing the root requirements:
 
 ```bash
-MARKET_AGENT_API_TOKEN=local-token python -m market_agent.backend
+MARKET_AGENT_ENVIRONMENT=development MARKET_AGENT_API_TOKEN=local-token python -m market_agent.backend
 ```
+
+The single `MARKET_AGENT_API_TOKEN` works only in an explicit development or
+test environment. Staging and production (strict mode) need
+`MARKET_AGENT_API_TOKENS_FILE` with per-principal scoped tokens; see
+[config/production.env.example](config/production.env.example) and
+[deploy/README.md](deploy/README.md).
 
 ### Governed Workflow API
 

@@ -24,6 +24,8 @@ WorkingDirectory=/opt/agent-trader
 # Non-secret configuration only. Do not put HL_SECRET_KEY or
 # HL_SECRET_KEY_FILE in this file: EnvironmentFile= overrides Environment=.
 EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
 Environment=PYTHONUNBUFFERED=1
 # Strict mode for every production-only control (market_agent/security/environment.py).
 # Set here, not in the EnvironmentFile, so no service can run without it.
@@ -66,7 +68,11 @@ SendSIGKILL=yes
 # Hardening
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data
+# /opt/agent-trader/safety holds the halt file and guard state
+# (TRADING_HALT_PATH, RISK_GUARD_STATE_PATH): owner agent-trader, group
+# agent-trader-sign, mode 2750, so the signer can read them and nothing else
+# of runtime/.
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data /opt/agent-trader/safety
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes

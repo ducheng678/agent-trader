@@ -16,8 +16,17 @@ User=agent-trader
 Group=agent-trader
 WorkingDirectory=/opt/agent-trader
 EnvironmentFile=/etc/agent-trader/agent-trader.env
-# API token, admin secret and Postgres DSN (with its password): owner-only file.
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
+# Admin capability secret, Postgres DSN (with its password) and the approval
+# webhook secret: owner-only file. The API tokens are per-principal digests in
+# MARKET_AGENT_API_TOKENS_FILE (agent-trader.env); the single
+# MARKET_AGENT_API_TOKEN is refused in strict mode.
 EnvironmentFile=/etc/agent-trader/backend.secrets.env
+# The API listens on loopback only; the TLS proxy (deploy/edge/Caddyfile) is
+# the only way in. EnvironmentFile= overrides Environment=, so agent-trader.env
+# must say 127.0.0.1 too (config/production.env.example does).
+Environment=MARKET_AGENT_API_HOST=127.0.0.1
 Environment=PYTHONUNBUFFERED=1
 # Strict mode for every production-only control (market_agent/security/environment.py).
 # Set here, not in the EnvironmentFile, so no service can run without it.
@@ -47,7 +56,7 @@ SendSIGKILL=yes
 
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data /opt/agent-trader/safety
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes

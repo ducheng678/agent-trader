@@ -449,6 +449,7 @@ threats:
     surfaces:
       - "dep:annotated-doc==*"
       - "dep:annotated-types==*"
+      - "dep:anthropic==*"
       - "dep:anyio==*"
       - "dep:beautifulsoup4==*"
       - "dep:bitarray==*"
@@ -464,6 +465,7 @@ threats:
       - "dep:cytoolz==*"
       - "dep:defusedxml==*"
       - "dep:distro==*"
+      - "dep:docstring-parser==*"
       - "dep:et-xmlfile==*"
       - "dep:eth-abi==*"
       - "dep:eth-account==*"

@@ -3,9 +3,24 @@
 #
 #   docker compose -f deploy/docker/compose.yaml -f deploy/stages/compose.staging.yaml up -d
 #
-# Relative paths resolve from deploy/docker/ (the first file's directory).
-# `environment:` here overrides the base file key by key; values mirror
-# config/stages/staging.env, which documents them.
+# Needs Docker Compose 2.24.4 or later (`!override`). Relative paths resolve
+# from deploy/docker/ (the first file's directory). `environment:` here
+# overrides the base file key by key; the values mirror
+# config/stages/staging.env, which documents them
+# (market_agent_test_bundle/tests/test_p7_deploy_compose.py checks they agree).
+#
+# Live trading on testnet is strict mode: the trader trades only through the
+# signer service (HL_SIGNER=remote, no key mounted in the trader), takes the
+# Redis lease, signs its journal and verifies signed events. Secret files, all
+# owner-only (chmod 600) in deploy/docker/secrets/ (git-ignored), owned by
+# uid 10001 unless noted:
+#   hl_api_wallet.key      testnet API-wallet key        owner 10002 (signer)
+#   signer_journal.key     >= 32 random bytes            owner 10002 (signer)
+#   order_journal.key      >= 32 random bytes
+#   events_signing.key     >= 32 random bytes
+#   security_drill.key     >= 32 random bytes
+#   api_tokens.json        per-principal token digests (deploy/README.md)
+#   backend.secrets.env    MARKET_AGENT_ADMIN_CAPABILITY_SECRET=..., OPENAI_API_KEY=...
 #
 # Roll back without a redeploy:
 #   docker compose exec backend python scripts/release/promote.py rollback <version> \
@@ -21,15 +36,133 @@ x-staging-env: &staging-env
   MARKET_AGENT_RELEASES_DIR: /app/deploy/releases
   MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS: "30"
   MARKET_AGENT_DRAIN_DEADLINE_SECONDS: "20"
+  TRADING_HALT_PATH: /app/safety/trading_halt.json
+  RISK_GUARD_STATE_PATH: /app/safety/risk_guard_state.json
+  HL_SIGNER: remote
+  HL_SIGNER_SOCKET: /run/agent-trader-signer/signer.sock
+  HL_REQUIRE_KEY_FILE: "true"
+  HL_SECRET_KEY_FILE: ""
+  HL_SIGNER_MAX_VALIDITY_SECONDS: "5"
+  HL_SIGNER_EXIT_VALIDITY_SECONDS: "60"
+  TRADER_LEASE_BACKEND: redis
+  TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+  TRADER_REQUIRE_LEASE: "true"
+  ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
+  ORDER_JOURNAL_KEY_FILE: /run/secrets/order_journal_key
+  ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
+  ORDER_JOURNAL_SHIP_DIR: /app/journal-ship
+  EVENTS_SIGNING_KEY_FILE: /run/secrets/events_signing_key
+  SECURITY_DRILL_KEY_FILE: /run/secrets/security_drill_key
+  SECURITY_DRILL_REGISTRY_PATH: /app/runtime/security/drills.json
+  SECURITY_DRILL_GATEWAY_LOG: /app/runtime/security/drill_gateway.jsonl
+  SECURITY_INCIDENT_DB: /app/runtime/security/incidents.sqlite3
+  MARKET_AGENT_API_TOKENS_FILE: /run/secrets/api_tokens
+  MARKET_AGENT_HARNESS_HOST_FACTORY: deployment.host:create_bindings
+  WORKFLOW_DEGRADATION_ENABLED: "true"
+  WORKFLOW_APPROVAL_BACKEND: postgres
+  WORKFLOW_APPROVAL_NOTIFIER: log
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+  OUTCOME_RECORDER_PATH: /app/runtime/outcomes/outcomes.jsonl
+  OUTCOME_MEMORY_DB_PATH: /app/runtime/workflow_memory.sqlite3
+  LLM_BUDGET_BACKEND: postgres
+  LLM_REQUEST_BUDGET_USD: "2.00"
+  LLM_DAILY_BUDGET_USD: "20"
+  LLM_TENANT_DAILY_BUDGETS: live=12,shadow=4
+  LLM_GLOBAL_MONTHLY_BUDGET_USD: "400"
+  LLM_LIVE_RESERVED_USD: "6"
+
+x-app-secrets: &app-secrets
+  - order_journal_key
+  - events_signing_key
+  - security_drill_key
 
 services:
+  signer:
+    extends:
+      file: ../docker/signer.compose.yaml
+      service: signer
+    environment:
+      MARKET_AGENT_ENVIRONMENT: staging
+      HYPERLIQUID_NETWORK: testnet
+      ENABLE_LIVE_TRADING: "true"
+      SECURITY_POLICY_PRESET: testnet
+      TRADER_LEASE_BACKEND: redis
+      TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+      TRADER_REQUIRE_LEASE: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+
   watchers:
     environment:
       <<: *staging-env
+    secrets: *app-secrets
+    volumes:
+      - safety:/app/safety
+
   trader:
     environment:
       <<: *staging-env
+    # No key in the trader: this list replaces the base file's, which mounts
+    # hl_api_wallet_key for development.
+    secrets: !override
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+    volumes:
+      - safety:/app/safety
+      - signer-socket:/run/agent-trader-signer
+      # `journal ship` (docker compose exec trader python -m
+      # market_agent.execution journal ship) copies the journal here.
+      - journal-ship:/app/journal-ship
+    depends_on:
+      signer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   backend:
     environment:
       <<: *staging-env
-      MARKET_AGENT_HARNESS_HOST_FACTORY: deployment.host:create_bindings
+      MARKET_AGENT_API_HOST: 0.0.0.0
+    env_file:
+      - path: ../../.env
+        required: false
+      - path: ./secrets/backend.secrets.env
+        required: true
+    secrets:
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+      - api_tokens
+    volumes:
+      - safety:/app/safety
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.119.0
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    read_only: true
+    volumes:
+      - ../../ops/otel/collector.yaml:/etc/otelcol/collector.yaml:ro
+    restart: unless-stopped
+
+volumes:
+  safety:
+  signer-socket:
+  signer-state:
+  journal-ship:
+
+secrets:
+  hl_api_wallet_key:
+    file: ${HL_SECRET_KEY_HOST_FILE:-./secrets/hl_api_wallet.key}
+  signer_journal_key:
+    file: ${SIGNER_JOURNAL_KEY_HOST_FILE:-./secrets/signer_journal.key}
+  order_journal_key:
+    file: ./secrets/order_journal.key
+  events_signing_key:
+    file: ./secrets/events_signing.key
+  security_drill_key:
+    file: ./secrets/security_drill.key
+  api_tokens:
+    file: ./secrets/api_tokens.json
