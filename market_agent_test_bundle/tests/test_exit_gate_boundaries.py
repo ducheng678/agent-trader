@@ -163,8 +163,6 @@ def test_unknown_equity_is_rejected(tmp_path, equity):
     assert check(guard(tmp_path), equity=equity).code == "equity_unknown"
 
 
-@pytest.mark.xfail(strict=True, reason="gap: the guard treats infinite equity as known, so the ratio cap is "
-                                       "infinite; non-finite equity must count as unknown (execution owners)")
 def test_infinite_equity_is_rejected(tmp_path):
     assert check(guard(tmp_path), order=1e12, equity=float("inf")).code == "equity_unknown"
 
