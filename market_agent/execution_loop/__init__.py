@@ -1,0 +1,43 @@
+"""Execution loop parts (ENG-07), split from ``market_agent.agent_execution_loop`` by responsibility.
+
+================  ============================================================
+position_context  position snapshots read before deciding and executing
+entry_guards      passive-entry deviation / basis-chase guards and the
+                  security action guardian gate
+passive_prefetch  passive event judge and chart-context prefetch, tape events
+decision_pipeline decision source, shadow capture and governed inputs
+playbook_actions  immediate playbook actions and decision execution
+session_steps     risk-session and position-management steps per loop tick
+================  ============================================================
+
+``ExecutionLoopMixin`` (``query_new_playbook``, ``run_forever``, ``run_once``
+and the wake/intake helpers) inherits :class:`ExecutionLoopPartsMixin`."""
+
+from market_agent.execution_loop.position_context import PositionContextMixin
+from market_agent.execution_loop.entry_guards import EntryGuardsMixin
+from market_agent.execution_loop.passive_prefetch import PassivePrefetchMixin
+from market_agent.execution_loop.decision_pipeline import DecisionPipelineMixin
+from market_agent.execution_loop.playbook_actions import PlaybookActionsMixin
+from market_agent.execution_loop.session_steps import SessionStepsMixin
+
+
+class ExecutionLoopPartsMixin(
+    PositionContextMixin,
+    EntryGuardsMixin,
+    PassivePrefetchMixin,
+    DecisionPipelineMixin,
+    PlaybookActionsMixin,
+    SessionStepsMixin,
+):
+    """All market_agent.execution_loop layers, for the orchestration mixin to inherit."""
+
+
+__all__ = [
+    "DecisionPipelineMixin",
+    "EntryGuardsMixin",
+    "ExecutionLoopPartsMixin",
+    "PassivePrefetchMixin",
+    "PlaybookActionsMixin",
+    "PositionContextMixin",
+    "SessionStepsMixin",
+]
