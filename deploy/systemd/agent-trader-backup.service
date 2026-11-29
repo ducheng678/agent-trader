@@ -37,6 +37,7 @@ User=agent-trader
 Group=agent-trader
 WorkingDirectory=/opt/agent-trader
 EnvironmentFile=/etc/agent-trader/agent-trader.env
+EnvironmentFile=-/etc/agent-trader/stage.env
 Environment=PYTHONUNBUFFERED=1
 Environment=LOG_FORMAT=json
 Environment=MARKET_AGENT_BACKUP_ROOT=/var/lib/agent-trader-backup
