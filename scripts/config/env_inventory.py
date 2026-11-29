@@ -558,6 +558,12 @@ PURPOSES: Dict[str, str] = {
     "RISK_MAX_DRAWDOWN_RATIO": "Halt new risk after this drawdown from peak equity. Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
     "RISK_MAX_RISK_ORDERS_PER_MINUTE": "Rate cap on risk-increasing orders. Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
     "RISK_SYMBOL_ALLOWLIST": "Comma-separated symbols the guard allows (empty = all). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_TOTAL_NOTIONAL_USD": "Max total notional across all symbols after an order, in USD (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_TOTAL_NOTIONAL_TO_EQUITY": "Max total notional across all symbols as a multiple of equity (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_ENTRY_DEVIATION_FROM_MARK": "Max |entry - mark| / mark for a risk-increasing order (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_MARK_AGE_SECONDS": "Max age of the mark price read the price band uses (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_EVENT_AGE_SECONDS": "Max age of the event behind an event-triggered decision (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
+    "RISK_MAX_PLANNED_LOSS_TO_EQUITY": "Guard ceiling on an order's planned loss to its stop as a fraction of equity; strict mode then requires a stop (0 disables). Override of security/policy; honoured only with SECURITY_POLICY_PRESET=dev.",
     "RISK_FLATTEN_ON_STOP_FAILURE": "Close the position and halt when a protective stop cannot be placed.",
     "RISK_ALLOW_UNSAFE_LIMITS": "Explicit override for runtime_config soft bounds (loss ratio > 5%, caps disabled while live).",
     "TRADING_HALT_PATH": "Halt file shared by every process; python -m market_agent.execution halt writes it.",
@@ -655,7 +661,9 @@ EXTRA_DOCUMENTED: Dict[str, Tuple[str, str, str]] = {
             "RISK_MAX_LEVERAGE", "RISK_MAX_POSITION_NOTIONAL_TO_EQUITY", "RISK_MAX_ORDER_NOTIONAL_USD",
             "RISK_MAX_POSITION_NOTIONAL_USD", "RISK_DAILY_LOSS_LIMIT_RATIO", "RISK_MAX_DRAWDOWN_RATIO",
             "RISK_MAX_RISK_ORDERS_PER_MINUTE", "RISK_SYMBOL_ALLOWLIST", "MAX_PLANNED_LOSS_RATIO",
-            "MAX_PLANNED_LOSS_FRACTION",
+            "MAX_PLANNED_LOSS_FRACTION", "RISK_MAX_TOTAL_NOTIONAL_USD", "RISK_MAX_TOTAL_NOTIONAL_TO_EQUITY",
+            "RISK_MAX_ENTRY_DEVIATION_FROM_MARK", "RISK_MAX_MARK_AGE_SECONDS", "RISK_MAX_EVENT_AGE_SECONDS",
+            "RISK_MAX_PLANNED_LOSS_TO_EQUITY",
         )
     },
 }

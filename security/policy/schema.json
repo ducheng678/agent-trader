@@ -15,6 +15,8 @@
         "max_leverage", "max_position_notional_to_equity", "max_order_notional_usd",
         "max_position_notional_usd", "daily_loss_limit_ratio", "max_drawdown_ratio",
         "max_risk_orders_per_minute", "symbol_allowlist", "max_planned_loss_ratio",
+        "max_total_notional_usd", "max_total_notional_to_equity", "max_entry_deviation_from_mark",
+        "max_mark_age_seconds", "max_event_age_seconds", "max_planned_loss_to_equity",
         "allow_env_overrides"
       ],
       "properties": {
@@ -31,6 +33,12 @@
           "x-looser": "allowlist"
         },
         "max_planned_loss_ratio": {"type": "number", "minimum": 0, "maximum": 0.5, "x-looser": "higher", "x-zero-disables": true},
+        "max_total_notional_usd": {"type": "number", "minimum": 0, "x-looser": "higher", "x-zero-disables": true},
+        "max_total_notional_to_equity": {"type": "number", "minimum": 0, "maximum": 50, "x-looser": "higher", "x-zero-disables": true},
+        "max_entry_deviation_from_mark": {"type": "number", "minimum": 0, "maximum": 0.5, "x-looser": "higher", "x-zero-disables": true},
+        "max_mark_age_seconds": {"type": "number", "minimum": 0, "maximum": 3600, "x-looser": "higher", "x-zero-disables": true},
+        "max_event_age_seconds": {"type": "number", "minimum": 0, "maximum": 86400, "x-looser": "higher", "x-zero-disables": true},
+        "max_planned_loss_to_equity": {"type": "number", "minimum": 0, "maximum": 0.5, "x-looser": "higher", "x-zero-disables": true},
         "allow_env_overrides": {"type": "boolean", "x-looser": true}
       }
     },

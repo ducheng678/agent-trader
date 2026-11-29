@@ -7,6 +7,19 @@ exits, cancels, closes) are never blocked, including while trading is halted.
 The guard fails closed: unknown equity, a malformed state file or an
 unreadable halt file all reject the order.
 
+SAFE-01 (P7) adds checks on facts only the gateway knows, bound with
+:func:`bound_order_inputs`: the total notional across every symbol, the entry
+price against a fresh mark, the age of that mark read, the age of the event
+behind an event-triggered decision, and the planned loss to the stop (a strict
+process refuses a risk increase with no stop unless it is a hedge leg). Each
+fails closed on an unknown input. Every check returns a :class:`RiskDecision`
+(blueprint 3.4) that keeps the :class:`GuardDecision` attributes.
+
+Release sign-off: a ``releases.json`` entry whose ``author`` or
+``second_approver`` still starts with ``UNSIGNED:`` is listed but not signed;
+:meth:`RiskLimits.from_env` refuses its limits in a strict process (and always
+for the live preset) until a person replaces the placeholder.
+
 Failover (SAFE-07): the halt file and ``risk_guard_state.json`` are per host.
 When a lease backend is configured, :class:`SharedSafetyState` keeps both in
 the lease's Redis as well and mirrors them to the local files, so a standby
@@ -16,6 +29,8 @@ the trader it replaces (see :meth:`SharedSafetyState.sync`).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import math
@@ -27,7 +42,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 _logger = logging.getLogger("market_agent.execution.risk_guard")
 
@@ -55,10 +70,27 @@ class RiskLimits:
     state_path: str = DEFAULT_STATE_PATH
 
     # Planned loss per trade (stop-derived sizing); carried here so every
-    # consumer reads the same policy. The guard itself does not use it.
+    # consumer reads the same policy. The sizing target, not a guard check.
     max_planned_loss_ratio: float = 0.01
     policy_preset: str = ""
     policy_hash: str = ""
+
+    # SAFE-01 checks (0 disables each; the code defaults are off so a guard
+    # built by hand checks only what it names, the policy presets turn them on).
+    # Total notional of every open position after this order, across symbols.
+    max_total_notional_usd: float = 0.0
+    max_total_notional_to_equity: float = 0.0
+    # |entry - mark| / mark, a fraction (0.02 = 2%).
+    max_entry_deviation_from_mark: float = 0.0
+    # Age of the mark price read the band is checked against.
+    max_mark_age_seconds: float = 0.0
+    # Age of the event behind an event-triggered decision.
+    max_event_age_seconds: float = 0.0
+    # Planned loss of this order to its stop, as a fraction of equity (the
+    # hard ceiling; ``max_planned_loss_ratio`` is the sizing target). While
+    # enabled, a strict process refuses a risk increase with no known stop
+    # unless it is an explicit hedge leg.
+    max_planned_loss_to_equity: float = 0.0
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "RiskLimits":
@@ -73,6 +105,14 @@ class RiskLimits:
 
         source = os.environ if env is None else env
         policy, values = risk_settings(source)
+        unsigned = unsigned_release_problem(policy.preset, policy.hash)
+        if unsigned:
+            from market_agent.security.environment import is_strict
+            from market_agent.security.policy import RELEASE_REQUIRED_PRESETS, PolicyError
+
+            if is_strict(source) or policy.preset in RELEASE_REQUIRED_PRESETS:
+                raise PolicyError(unsigned)
+            _logger.warning("%s (accepted only in a relaxed process)", unsigned)
         return cls(
             max_leverage=int(values["max_leverage"]),
             max_position_notional_to_equity=float(values["max_position_notional_to_equity"]),
@@ -87,15 +127,23 @@ class RiskLimits:
             max_planned_loss_ratio=float(values["max_planned_loss_ratio"]),
             policy_preset=policy.preset,
             policy_hash=policy.hash,
+            max_total_notional_usd=float(values["max_total_notional_usd"]),
+            max_total_notional_to_equity=float(values["max_total_notional_to_equity"]),
+            max_entry_deviation_from_mark=float(values["max_entry_deviation_from_mark"]),
+            max_mark_age_seconds=float(values["max_mark_age_seconds"]),
+            max_event_age_seconds=float(values["max_event_age_seconds"]),
+            max_planned_loss_to_equity=float(values["max_planned_loss_to_equity"]),
         )
 
     def scaled_for_canary(self, fraction: float) -> "RiskLimits":
         """These limits shrunk to a canary ``fraction`` in (0, 1] (blueprint 12, stage 3).
 
         Used only for intents from the governed workflow. Only the exposure
-        caps are scaled: leverage (floored at 1), position-to-equity, order
-        and position notional, the planned loss per trade and the count of
-        risk-increasing orders per minute (floored at 1). A cap that is 0
+        caps are scaled: leverage (floored at 1), position-to-equity, order,
+        position and total notional, total-to-equity, the planned loss per
+        trade (sizing target and guard ceiling) and the count of
+        risk-increasing orders per minute (floored at 1). The price band and
+        the mark and event ages are not exposure caps and stay as they are. A cap that is 0
         (disabled) stays disabled, so the ratio caps still bound the canary.
 
         The daily-loss and drawdown limits are NOT scaled: the guard measures
@@ -120,6 +168,9 @@ class RiskLimits:
             max_order_notional_usd=shrink(self.max_order_notional_usd),
             max_position_notional_usd=shrink(self.max_position_notional_usd),
             max_planned_loss_ratio=shrink(self.max_planned_loss_ratio),
+            max_total_notional_usd=shrink(self.max_total_notional_usd),
+            max_total_notional_to_equity=shrink(self.max_total_notional_to_equity),
+            max_planned_loss_to_equity=shrink(self.max_planned_loss_to_equity),
             max_risk_orders_per_minute=(
                 max(1, int(self.max_risk_orders_per_minute * value)) if self.max_risk_orders_per_minute > 0 else 0
             ),
@@ -143,6 +194,259 @@ class GuardDecision:
 
 
 _ALLOW = GuardDecision(True, "allowed", "Pre-trade guard passed.")
+
+
+# ---------------------------------------------------------------------------
+# RiskDecision (blueprint 3.4) and the order facts the SAFE-01 checks need
+
+RISK_DECISION_FORMAT = "risk-decision-v1"
+OUTCOME_ALLOW = "allow"
+OUTCOME_REJECT = "reject"
+# Risk increases are refused but reductions (exits, cancels, closes) are
+# allowed: a halt, or a daily-loss or drawdown limit that tripped the halt.
+OUTCOME_REDUCE_ONLY = "reduce_only_allowed"
+RISK_OUTCOMES = (OUTCOME_ALLOW, OUTCOME_REJECT, OUTCOME_REDUCE_ONLY)
+_REDUCE_ONLY_CODES = frozenset({"trading_halted", "daily_loss_limit", "max_drawdown"})
+# A mark read or event time this far in the future is malformed, not fresh.
+MAX_MARK_CLOCK_SKEW_SECONDS = 5.0
+MAX_EVENT_CLOCK_SKEW_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class LimitCheck:
+    """One limit the guard evaluated: its name, the limit, the observed value and the verdict."""
+
+    name: str
+    limit: Any
+    observed: Any
+    passed: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "limit": self.limit, "observed": self.observed, "passed": self.passed}
+
+
+@dataclass(frozen=True)
+class OrderInputs:
+    """Facts about one risk-increasing order that only its caller knows.
+
+    The gateway fills these from the exchange snapshot, a fresh mark read and
+    the order context (:mod:`market_agent.risk_engine.origin_trace`). ``None``
+    means unknown, and an enabled check fails closed on an unknown input.
+    """
+
+    intent_id: str = ""
+    side: str = ""
+    # The price the order is expected to fill at (mid for a market order,
+    # the limit price for a limit order).
+    entry_price: Optional[float] = None
+    mark_price: Optional[float] = None
+    # Epoch seconds of the read that returned ``mark_price``.
+    mark_read_at: Optional[float] = None
+    mark_error: str = ""
+    # Total notional of every open position, all symbols, after this order.
+    total_notional_usd: Optional[float] = None
+    positions_error: str = ""
+    stop_price: Optional[float] = None
+    hedge: bool = False
+    # Event-triggered decision: the event's epoch seconds (None: undated).
+    event_triggered: bool = False
+    event_time: Optional[float] = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "intent_id": self.intent_id, "side": self.side, "entry_price": self.entry_price,
+            "mark_price": self.mark_price, "mark_read_at": self.mark_read_at, "mark_error": self.mark_error,
+            "total_notional_usd": self.total_notional_usd, "positions_error": self.positions_error,
+            "stop_price": self.stop_price, "hedge": self.hedge,
+            "event_triggered": self.event_triggered, "event_time": self.event_time,
+        }
+
+
+_order_inputs: contextvars.ContextVar[Optional[OrderInputs]] = contextvars.ContextVar(
+    "market_agent_risk_order_inputs", default=None
+)
+
+
+@contextlib.contextmanager
+def bound_order_inputs(inputs: Optional[OrderInputs]) -> Iterator[Optional[OrderInputs]]:
+    """Make ``inputs`` the order facts of every ``check_risk_increase`` in the block.
+
+    A context variable rather than an argument, so a guard subclass that
+    overrides ``check_risk_increase`` with the original signature (the
+    governed-intent guard) still passes them through to the checks.
+    """
+    token = _order_inputs.set(inputs)
+    try:
+        yield inputs
+    finally:
+        _order_inputs.reset(token)
+
+
+@dataclass(frozen=True)
+class RiskDecision(GuardDecision):
+    """Blueprint 3.4 ``RiskDecision``, computed only by code.
+
+    ``allowed``, ``code`` and ``message`` keep the :class:`GuardDecision`
+    contract. ``outcome`` is ``allow``, ``reject`` or ``reduce_only_allowed``;
+    ``size`` is the order size as checked (base units, ``None`` when no entry
+    price was known); ``limits_checked`` lists every limit evaluated, in
+    order, up to the first that failed.
+    """
+
+    intent_id: str = ""
+    outcome: str = OUTCOME_ALLOW
+    symbol: str = ""
+    size: Optional[float] = None
+    notional_usd: float = 0.0
+    leverage: int = 0
+    limits_checked: tuple[LimitCheck, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    policy_version: str = ""
+    policy_hash: str = ""
+    timestamp: float = 0.0
+    format: str = RISK_DECISION_FORMAT
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "code": self.code,
+            "message": self.message,
+            "format": self.format,
+            "intent_id": self.intent_id,
+            "outcome": self.outcome,
+            "symbol": self.symbol,
+            "size": self.size,
+            "notional_usd": self.notional_usd,
+            "leverage": self.leverage,
+            "limits_checked": [item.as_dict() for item in self.limits_checked],
+            "reason_codes": list(self.reason_codes),
+            "policy_version": self.policy_version,
+            "policy_hash": self.policy_hash,
+            "timestamp": self.timestamp,
+        }
+
+    @classmethod
+    def from_guard_decision(
+        cls,
+        decision: GuardDecision,
+        *,
+        limits: Optional["RiskLimits"] = None,
+        symbol: str = "",
+        notional_usd: float = 0.0,
+        leverage: int = 0,
+        inputs: Optional[OrderInputs] = None,
+        timestamp: Optional[float] = None,
+    ) -> "RiskDecision":
+        """``decision`` as a RiskDecision (a guard subclass may still return a plain GuardDecision)."""
+        if isinstance(decision, RiskDecision):
+            return decision
+        return _risk_decision(
+            decision.allowed, decision.code, decision.message, limits=limits, symbol=symbol,
+            notional_usd=notional_usd, leverage=leverage, inputs=inputs, checks=(),
+            timestamp=time.time() if timestamp is None else timestamp,
+        )
+
+
+def _policy_version(limits: Optional["RiskLimits"]) -> str:
+    if limits is None or not limits.policy_preset:
+        return "unversioned"
+    return f"{limits.policy_preset}@{limits.policy_hash[:12]}" if limits.policy_hash else limits.policy_preset
+
+
+def _risk_decision(
+    allowed: bool,
+    code: str,
+    message: str,
+    *,
+    limits: Optional["RiskLimits"],
+    symbol: str,
+    notional_usd: float,
+    leverage: int,
+    inputs: Optional[OrderInputs],
+    checks: Sequence[LimitCheck],
+    timestamp: float,
+) -> RiskDecision:
+    entry = inputs.entry_price if inputs is not None else None
+    size = notional_usd / entry if entry is not None and entry > 0 else None
+    if allowed:
+        outcome = OUTCOME_ALLOW
+    elif code in _REDUCE_ONLY_CODES:
+        outcome = OUTCOME_REDUCE_ONLY
+    else:
+        outcome = OUTCOME_REJECT
+    return RiskDecision(
+        allowed, code, message,
+        intent_id=inputs.intent_id if inputs is not None else "",
+        outcome=outcome,
+        symbol=symbol,
+        size=size,
+        notional_usd=float(notional_usd),
+        leverage=int(leverage or 0),
+        limits_checked=tuple(checks),
+        reason_codes=() if allowed else (code,),
+        policy_version=_policy_version(limits),
+        policy_hash=limits.policy_hash if limits is not None else "",
+        timestamp=float(timestamp),
+    )
+
+
+def _finite(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _positive_or_none(value: Any) -> Optional[float]:
+    number = _finite(value)
+    return number if number is not None and number > 0 else None
+
+
+# ---------------------------------------------------------------------------
+# Release sign-off placeholders
+
+# A release field a person must still sign holds this prefix. The release is
+# listed (so the preset validates and the policy diff sees its direction) but
+# the guard refuses to load its limits in a strict process, and always for the
+# live preset, until a person replaces the placeholder with their name.
+UNSIGNED_PREFIX = "UNSIGNED:"
+_SIGNOFF_FIELDS = ("author", "second_approver")
+
+
+def is_unsigned(value: Any) -> bool:
+    return str(value or "").strip().upper().startswith(UNSIGNED_PREFIX)
+
+
+def unsigned_release_problem(preset: str, digest: str, policy_dir: Optional[Path] = None) -> str:
+    """Why the release of ``preset``/``digest`` is not signed yet ("" when it is, or is not listed).
+
+    Every listed release of that hash is considered; one whose sign-off
+    fields hold no placeholder is enough.
+    """
+    from market_agent.security.policy import PolicyError, load_releases
+
+    try:
+        releases = [item for item in load_releases(policy_dir)
+                    if item.get("preset") == preset and item.get("hash") == digest]
+    except PolicyError:
+        return ""  # the release check in the policy loader reports an unreadable releases.json
+    if not releases:
+        return ""
+    pending: list[str] = []
+    for item in releases:
+        unsigned = [name for name in _SIGNOFF_FIELDS if is_unsigned(item.get(name))]
+        if not unsigned:
+            return ""
+        pending.extend(unsigned)
+    names = ", ".join(sorted(set(pending)))
+    return (
+        f"policy preset {preset!r} release {digest[:12]} is not signed: {names} still hold an "
+        f"{UNSIGNED_PREFIX} placeholder in security/policy/releases.json; a person must sign it "
+        "before this process may increase risk"
+    )
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
@@ -544,9 +848,12 @@ class PreTradeGuard:
         *,
         clock: Callable[[], float] = time.time,
         halt_switch: Optional[HaltSwitch] = None,
+        strict: Optional[Callable[[], bool]] = None,
     ):
         self.limits = limits
         self._clock = clock
+        # Strict mode (security.environment.is_strict) when None; tests pass a callable.
+        self._strict_mode = strict
         self.halt_switch = halt_switch or HaltSwitch(limits.halt_path)
         self._state_path = Path(limits.state_path)
         self._order_times: list[float] = []
@@ -651,14 +958,22 @@ class PreTradeGuard:
         leverage: int,
         account_equity_usd: Any,
     ) -> GuardDecision:
+        """The :class:`RiskDecision` for one risk-increasing order (typed as its base class,
+        so guard subclasses that predate it keep a compatible override).
+
+        The order facts the SAFE-01 checks need are bound with
+        :func:`bound_order_inputs`; without them each enabled check of that
+        kind fails closed.
+        """
         # OBS-02: the risk decision is one span in the event's trace.
         from market_agent.ops import tracing
 
+        facts = _order_inputs.get()
         with tracing.risk_span(symbol=symbol, order_notional_usd=order_notional_usd, leverage=leverage) as span:
             decision = self._check_risk_increase(
                 symbol=symbol, order_notional_usd=order_notional_usd,
                 resulting_position_notional_usd=resulting_position_notional_usd, leverage=leverage,
-                account_equity_usd=account_equity_usd,
+                account_equity_usd=account_equity_usd, inputs=facts,
             )
             span.set_outcome("allowed" if decision.allowed else "rejected",
                              **{"market_agent.risk.code": decision.code})
@@ -672,52 +987,215 @@ class PreTradeGuard:
         resulting_position_notional_usd: float,
         leverage: int,
         account_equity_usd: Any,
-    ) -> GuardDecision:
+        inputs: Optional[OrderInputs] = None,
+    ) -> RiskDecision:
+        facts = inputs if inputs is not None else OrderInputs()
+        canonical = _canonical_symbol(symbol)
+        checks: list[LimitCheck] = []
+        order_notional = max(0.0, _finite(order_notional_usd) or 0.0)
+        now = self._clock()
+
+        def decide(allowed: bool, code: str, message: str) -> RiskDecision:
+            return _risk_decision(
+                allowed, code, message, limits=self.limits, symbol=canonical, notional_usd=order_notional,
+                leverage=int(leverage or 0), inputs=facts, checks=checks, timestamp=now,
+            )
+
+        def check(name: str, limit: Any, observed: Any, passed: bool) -> bool:
+            checks.append(LimitCheck(name, limit, observed, bool(passed)))
+            return bool(passed)
+
         with self._lock:
             halt = self.halt_switch.status()
-            if halt.get("halted"):
-                return GuardDecision(False, "trading_halted", f"Trading halted: {halt.get('reason', 'unspecified')}")
-            canonical = _canonical_symbol(symbol)
-            if self.limits.symbol_allowlist and canonical not in self.limits.symbol_allowlist:
-                return GuardDecision(False, "symbol_not_allowed", f"{canonical or '<empty>'} is not in the risk policy symbol allowlist.")
-            try:
-                equity = float(account_equity_usd)
-            except (TypeError, ValueError):
-                equity = 0.0
-            if not (math.isfinite(equity) and equity > 0.0):
-                return GuardDecision(False, "equity_unknown", "Account equity is unknown or non-positive.")
-            order_notional = max(0.0, float(order_notional_usd or 0.0))
-            position_notional = max(order_notional, float(resulting_position_notional_usd or 0.0))
-            if self.limits.max_leverage > 0 and int(leverage or 0) > self.limits.max_leverage:
-                return GuardDecision(False, "leverage_limit", f"Leverage {leverage} exceeds cap {self.limits.max_leverage}.")
-            if self.limits.max_order_notional_usd > 0 and order_notional > self.limits.max_order_notional_usd:
-                return GuardDecision(
+            if not check("trading_halt", False, bool(halt.get("halted")), not halt.get("halted")):
+                return decide(False, "trading_halted", f"Trading halted: {halt.get('reason', 'unspecified')}")
+            allowlist = self.limits.symbol_allowlist
+            if allowlist and not check("symbol_allowlist", sorted(allowlist), canonical, canonical in allowlist):
+                return decide(False, "symbol_not_allowed", f"{canonical or '<empty>'} is not in the risk policy symbol allowlist.")
+            equity = _positive_or_none(account_equity_usd)
+            if equity is None:
+                check("account_equity_known", "> 0", _finite(account_equity_usd), False)
+                return decide(False, "equity_unknown", "Account equity is unknown or non-positive.")
+            check("account_equity_known", "> 0", equity, True)
+            raw_position = _finite(resulting_position_notional_usd) if resulting_position_notional_usd is not None else 0.0
+            if (order_notional_usd is not None and _finite(order_notional_usd) is None) or raw_position is None:
+                check("order_notional_finite", "finite", repr(order_notional_usd), False)
+                return decide(False, "order_notional_invalid", "Order or position notional is not a finite number.")
+            position_notional = max(order_notional, raw_position)
+            limits = self.limits
+            if limits.max_leverage > 0 and not check(
+                "max_leverage", limits.max_leverage, int(leverage or 0), int(leverage or 0) <= limits.max_leverage
+            ):
+                return decide(False, "leverage_limit", f"Leverage {leverage} exceeds cap {limits.max_leverage}.")
+            if limits.max_order_notional_usd > 0 and not check(
+                "max_order_notional_usd", limits.max_order_notional_usd, order_notional,
+                order_notional <= limits.max_order_notional_usd,
+            ):
+                return decide(
                     False, "order_notional_limit",
-                    f"Order notional {order_notional:.2f} exceeds cap {self.limits.max_order_notional_usd:.2f}.",
+                    f"Order notional {order_notional:.2f} exceeds cap {limits.max_order_notional_usd:.2f}.",
                 )
-            if self.limits.max_position_notional_usd > 0 and position_notional > self.limits.max_position_notional_usd:
-                return GuardDecision(
+            if limits.max_position_notional_usd > 0 and not check(
+                "max_position_notional_usd", limits.max_position_notional_usd, position_notional,
+                position_notional <= limits.max_position_notional_usd,
+            ):
+                return decide(
                     False, "position_notional_limit",
-                    f"Position notional {position_notional:.2f} exceeds cap {self.limits.max_position_notional_usd:.2f}.",
+                    f"Position notional {position_notional:.2f} exceeds cap {limits.max_position_notional_usd:.2f}.",
                 )
-            ratio_cap = self.limits.max_position_notional_to_equity
-            if ratio_cap > 0 and position_notional > equity * ratio_cap:
-                return GuardDecision(
+            ratio_cap = limits.max_position_notional_to_equity
+            if ratio_cap > 0 and not check(
+                "max_position_notional_to_equity", ratio_cap, position_notional / equity,
+                position_notional <= equity * ratio_cap,
+            ):
+                return decide(
                     False, "position_to_equity_limit",
                     f"Position notional {position_notional:.2f} exceeds {ratio_cap:g}x equity {equity:.2f}.",
                 )
+            refusal = self._check_order_facts(facts, order_notional, position_notional, equity, now, check)
+            if refusal is not None:
+                return decide(False, refusal[0], refusal[1])
             equity_decision = self._check_equity(equity)
             if equity_decision is not None:
-                return equity_decision
-            now = self._clock()
+                check("daily_loss_and_drawdown", "within limits", equity_decision.code, False)
+                return decide(False, equity_decision.code, equity_decision.message)
+            check("daily_loss_and_drawdown", "within limits", "ok", True)
             self._order_times = [stamp for stamp in self._order_times if now - stamp < 60.0]
-            if self.limits.max_risk_orders_per_minute > 0 and len(self._order_times) >= self.limits.max_risk_orders_per_minute:
-                return GuardDecision(
+            if limits.max_risk_orders_per_minute > 0 and not check(
+                "max_risk_orders_per_minute", limits.max_risk_orders_per_minute, len(self._order_times) + 1,
+                len(self._order_times) < limits.max_risk_orders_per_minute,
+            ):
+                return decide(
                     False, "order_rate_limit",
-                    f"More than {self.limits.max_risk_orders_per_minute} risk-increasing orders in 60 s.",
+                    f"More than {limits.max_risk_orders_per_minute} risk-increasing orders in 60 s.",
                 )
             self._order_times.append(now)
-            return _ALLOW
+            return decide(True, _ALLOW.code, _ALLOW.message)
+
+    def _strict(self) -> bool:
+        if self._strict_mode is not None:
+            return bool(self._strict_mode())
+        from market_agent.security.environment import is_strict
+
+        return is_strict()
+
+    def _check_order_facts(
+        self,
+        facts: OrderInputs,
+        order_notional: float,
+        position_notional: float,
+        equity: float,
+        now: float,
+        check: Callable[[str, Any, Any, bool], bool],
+    ) -> Optional[tuple[str, str]]:
+        """The SAFE-01 checks on facts only the caller knows; ``(code, message)`` of the first refusal."""
+        limits = self.limits
+        # Total notional across every symbol after this order.
+        total_caps = limits.max_total_notional_usd > 0 or limits.max_total_notional_to_equity > 0
+        total = _finite(facts.total_notional_usd)
+        if total_caps:
+            if total is None or total < 0.0:
+                check("open_positions_known", "known", facts.positions_error or "unknown", False)
+                return "positions_unknown", (
+                    "Open positions across all symbols are unknown"
+                    f"{': ' + facts.positions_error if facts.positions_error else ''}; the total-notional cap fails closed."
+                )
+            check("open_positions_known", "known", total, True)
+            total = max(total, position_notional)
+            if limits.max_total_notional_usd > 0 and not check(
+                "max_total_notional_usd", limits.max_total_notional_usd, total, total <= limits.max_total_notional_usd
+            ):
+                return "total_notional_limit", (
+                    f"Total notional {total:.2f} across all symbols exceeds cap {limits.max_total_notional_usd:.2f}."
+                )
+            if limits.max_total_notional_to_equity > 0 and not check(
+                "max_total_notional_to_equity", limits.max_total_notional_to_equity, total / equity,
+                total <= equity * limits.max_total_notional_to_equity,
+            ):
+                return "total_to_equity_limit", (
+                    f"Total notional {total:.2f} across all symbols exceeds "
+                    f"{limits.max_total_notional_to_equity:g}x equity {equity:.2f}."
+                )
+        # Mark price: known, fresh, and the entry within the band around it.
+        mark = _positive_or_none(facts.mark_price)
+        entry = _positive_or_none(facts.entry_price)
+        mark_checks = limits.max_entry_deviation_from_mark > 0 or limits.max_mark_age_seconds > 0
+        if mark_checks and mark is None:
+            check("mark_price_known", "> 0", facts.mark_error or "unknown", False)
+            return "mark_unavailable", (
+                f"Mark price unavailable{': ' + facts.mark_error if facts.mark_error else ''}; risk increases fail closed."
+            )
+        if mark_checks:
+            check("mark_price_known", "> 0", mark, True)
+        if limits.max_mark_age_seconds > 0:
+            read_at = _finite(facts.mark_read_at)
+            age = now - read_at if read_at is not None else None
+            if not check("max_mark_age_seconds", limits.max_mark_age_seconds, age,
+                         age is not None and -MAX_MARK_CLOCK_SKEW_SECONDS <= age <= limits.max_mark_age_seconds):
+                if age is None:
+                    return "mark_age_unknown", "The time of the mark price read is unknown; risk increases fail closed."
+                if age < -MAX_MARK_CLOCK_SKEW_SECONDS:
+                    return "mark_time_invalid", f"The mark price read is {-age:.1f} s in the future."
+                return "mark_stale", f"Mark price is {age:.1f} s old (limit {limits.max_mark_age_seconds:g} s)."
+        if limits.max_entry_deviation_from_mark > 0 and mark is not None:
+            if entry is None:
+                check("entry_price_known", "> 0", None, False)
+                return "entry_price_unknown", "The order's entry price is unknown; the price band fails closed."
+            check("entry_price_known", "> 0", entry, True)
+            deviation = abs(entry - mark) / mark
+            if not check("max_entry_deviation_from_mark", limits.max_entry_deviation_from_mark, deviation,
+                         deviation <= limits.max_entry_deviation_from_mark):
+                return "entry_price_band", (
+                    f"Entry {entry:g} is {deviation:.2%} from mark {mark:g} "
+                    f"(band {limits.max_entry_deviation_from_mark:.2%})."
+                )
+        # Event age of an event-triggered decision.
+        if limits.max_event_age_seconds > 0 and facts.event_triggered:
+            event_time = _finite(facts.event_time)
+            event_age = now - event_time if event_time is not None and event_time > 0 else None
+            if not check("max_event_age_seconds", limits.max_event_age_seconds, event_age,
+                         event_age is not None
+                         and -MAX_EVENT_CLOCK_SKEW_SECONDS <= event_age <= limits.max_event_age_seconds):
+                if event_age is None:
+                    return "event_time_unknown", "The triggering event has no usable time; risk increases fail closed."
+                if event_age < -MAX_EVENT_CLOCK_SKEW_SECONDS:
+                    return "event_time_invalid", f"The triggering event is dated {-event_age:.0f} s in the future."
+                return "event_age_limit", (
+                    f"The triggering event is {event_age:.0f} s old (limit {limits.max_event_age_seconds:g} s)."
+                )
+        # Planned loss to the stop.
+        if limits.max_planned_loss_to_equity > 0:
+            stop = _positive_or_none(facts.stop_price)
+            if stop is None:
+                if facts.hedge:
+                    check("stop_known", "hedge leg", None, True)
+                elif self._strict():
+                    check("stop_known", "required", None, False)
+                    return "stop_required", (
+                        "A risk-increasing order needs a known stop (planned loss per trade) in strict mode."
+                    )
+                else:
+                    check("stop_known", "not required (relaxed)", None, True)
+                return None
+            price = entry if entry is not None else mark
+            if price is None:
+                check("planned_loss_entry_known", "> 0", None, False)
+                return "entry_price_unknown", "The order's entry price is unknown; the planned loss cannot be computed."
+            check("planned_loss_entry_known", "> 0", price, True)
+            side = str(facts.side or "").strip().lower()
+            wrong_side = (side == "long" and stop >= price) or (side == "short" and stop <= price) or side not in {
+                "long", "short"}
+            if not check("stop_on_loss_side", side or "unknown", stop, not wrong_side):
+                return "stop_invalid", f"Stop {stop:g} is not on the loss side of entry {price:g} for a {side or 'unknown'} order."
+            planned_loss = order_notional * abs(price - stop) / price
+            ratio = planned_loss / equity
+            if not check("max_planned_loss_to_equity", limits.max_planned_loss_to_equity, ratio,
+                         ratio <= limits.max_planned_loss_to_equity):
+                return "planned_loss_limit", (
+                    f"Planned loss {planned_loss:.2f} to the stop is {ratio:.2%} of equity "
+                    f"(limit {limits.max_planned_loss_to_equity:.2%})."
+                )
+        return None
 
 
 def verify_signer_is_not_account(signer_address: str, account_address: str, env: Optional[Mapping[str, str]] = None) -> None:

@@ -30,6 +30,23 @@ risk:
   symbol_allowlist: []
   # Planned loss per trade as a fraction of equity (stop-derived sizing).
   max_planned_loss_ratio: 0.01
+  # SAFE-01 guard checks (P7). Each fails closed when its input is unknown.
+  # Total notional of every open position, all symbols, after the order
+  # (positions read from the exchange). The USD cap is set per preset.
+  max_total_notional_usd: 0
+  max_total_notional_to_equity: 3.0
+  # Entry price (mid for a market order, limit price for a limit order)
+  # within this fraction of a fresh mark price.
+  max_entry_deviation_from_mark: 0.02
+  # Age of that mark price read, and of the event behind an event-triggered
+  # decision (publish time, else the time a watcher first saw it).
+  max_mark_age_seconds: 10
+  max_event_age_seconds: 600
+  # Planned loss of the order to its stop, as a fraction of equity: the hard
+  # ceiling above the 0.01 sizing target (room for price drift between
+  # sizing and send). While it is on, a strict process refuses a risk
+  # increase with no known stop unless it is an explicit hedge leg.
+  max_planned_loss_to_equity: 0.015
   # RISK_* / MAX_PLANNED_LOSS_RATIO environment overrides. Only the dev
   # preset may set this to true; the loader refuses it anywhere else.
   allow_env_overrides: false

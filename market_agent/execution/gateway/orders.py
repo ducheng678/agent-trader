@@ -100,7 +100,13 @@ class HyperliquidExecutor(
             if attempt_qty <= 0:
                 break
             attempted_qtys.append(attempt_qty)
-            cloid = self._next_risk_order_cloid()
+            cloid = self._next_risk_order_cloid(intent_attempt=len(attempted_qtys) - 1)
+            # A retried intent reuses its client order id: never place it twice.
+            existing = self._existing_intent_order(
+                cloid=cloid, requested_qty=requested_qty, attempt_qty=attempt_qty, attempted_qtys=attempted_qtys
+            )
+            if existing is not None:
+                return existing
             try:
                 exchange_result = self._exchange.market_open(
                     self.symbol, is_buy, attempt_qty, None, self.slippage, cloid=self._cloid_object(cloid)
@@ -190,7 +196,14 @@ class HyperliquidExecutor(
             attempted_qtys.append(attempt_qty)
             # The first attempt sends the id the caller already reported (and
             # the ``requested`` entry named); each retry gets its own.
-            cloid_raw, first_cloid = (first_cloid or self._next_risk_order_cloid()), ""
+            cloid_raw, first_cloid = (
+                first_cloid or self._next_risk_order_cloid(intent_attempt=len(attempted_qtys) - 1)
+            ), ""
+            existing = self._existing_intent_order(
+                cloid=cloid_raw, requested_qty=requested_qty, attempt_qty=attempt_qty, attempted_qtys=attempted_qtys
+            )
+            if existing is not None:
+                return existing
             exchange_result = self._exchange.order(
                 self.symbol,
                 is_buy,
@@ -287,6 +300,7 @@ class HyperliquidExecutor(
             side=side,
             order_notional_usd=requested_notional_usd,
             requested_leverage=int(requested_leverage or 0),
+            entry_price=mid,
         ):
             return result
         leverage_update = self.apply_requested_leverage(int(requested_leverage or 0))
@@ -380,6 +394,7 @@ class HyperliquidExecutor(
             side=side,
             order_notional_usd=requested_notional_usd,
             requested_leverage=int(requested_leverage or 0),
+            entry_price=rounded_limit_price,
         ):
             result["entry_order_pending"] = False
             return result
@@ -394,7 +409,7 @@ class HyperliquidExecutor(
             result["accepted"] = False
             result["entry_order_pending"] = False
             return result
-        cloid_raw = self._next_risk_order_cloid()
+        cloid_raw = self._next_risk_order_cloid(intent_attempt=0)
         result["cloid"] = cloid_raw
         if not self.enabled:
             result["message"] = "ENABLE_LIVE_TRADING=false, so entry limit order is dry-run only."
