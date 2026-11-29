@@ -29,13 +29,22 @@ The windows are `recent` (last 24 hours) and `baseline` (the 7 days before).
 
 ```
 python -m market_agent.evaluation.online review list --status pending
-python -m market_agent.evaluation.online review label <item> --label incorrect --reviewer <name> \
+python -m market_agent.evaluation.online review label <item> --label incorrect --token-file ~/.reviewer-token \
     --note "entered against a hawkish surprise" --expected-action no_trade
+python -m market_agent.evaluation.online review adjudicate <item> --expected-action no_trade --token-file ~/.reviewer-token
 python -m market_agent.evaluation.online review export --events events.jsonl
 ```
+
+Reviewers are authenticated: the CLI takes the reviewer from `--token-file` (a secret whose SHA-256 is in the
+reviewer's entry) or the effective OS user, mapped through the committed, code-owner-reviewed registry
+`evals/reviewers.json` (one entry per real person; shared accounts are refused). Labels are append-only: a later
+label or adjudication on an exported item invalidates the exported case (listed in `cases/invalidated.json` and
+each manifest's `invalidated_case_ids`) and the next export issues it under a new `-r<revision>` case ID.
 
 Review 10 to 20% of decisions each week (the queue samples 15% of decisions it did not select for another reason)
 plus every disagreement, large loss, no-trade on a big move, low-confidence trade, guardian veto and security verdict.
 `export` writes `cases/<suite>-recorded/{cases.jsonl,manifest.json}` (evaluation-case-v2, `source_kind: recorded`):
-single-annotated, or double-annotated when two reviewers agree. Only double-annotated cases count towards a release.
+single-annotated, double-annotated when two distinct registered reviewers agree, or adjudicated (a third registered
+reviewer agrees, or a registered reviewer who did not annotate records an adjudication). Only double-annotated and
+adjudicated cases count towards a release, and `export --split holdout` refuses every case that is not adjudicated.
 Copy confirmed failures into the offline set within a week.

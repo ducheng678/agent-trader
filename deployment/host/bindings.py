@@ -14,7 +14,13 @@ Environment (all optional except where noted):
 ``MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT``
     signed calibrator artifact (``make_confidence_artifact``). Without it no
     completion-candidate factory is bound and every run fails closed to
-    no-trade; a configured artifact that does not verify stops startup.
+    no-trade; a configured artifact that does not verify stops startup. A
+    signed ``outcomes`` artifact below the host-side calibration floors
+    (``deployment.host.confidence``) is refused and the reference artifact is
+    used instead.
+``MARKET_AGENT_CONFIDENCE_MIN_SAMPLES``
+    non-strict environments only: a lower host sample floor for outcome
+    calibration (default and strict: 200).
 ``MARKET_AGENT_HARNESS_EVENT_STORE_PATH``
     SQLite Harness event store (default ``runtime/harness_events.sqlite3``).
 """
@@ -50,7 +56,7 @@ from deployment.host.confidence import (
     ARTIFACT_ENV,
     ConfidenceArtifactError,
     ConfidenceGateBinder,
-    load_confidence_artifact,
+    load_confidence_artifact_or_reference,
 )
 from deployment.host.receipt_issuer import SignedReceiptIssuer
 from deployment.host.signers import ReceiptSigner, check_signer_trusted, signer_from_environment
@@ -100,7 +106,8 @@ def create_bindings(
     gate_factory: Callable[[HarnessPlan], ConfidenceGate] = _unbound_gate
     artifact_path = str(source.get("MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT", "") or "").strip()
     if artifact_path:
-        loaded = load_confidence_artifact(artifact_path, policy_version=plans.POLICY_VERSION)
+        loaded = load_confidence_artifact_or_reference(
+            artifact_path, policy_version=plans.POLICY_VERSION, signer=resolved_signer, env=source)
         binder = ConfidenceGateBinder(loaded, policy_version=plans.POLICY_VERSION)
         gate_factory = binder.gate_for
         completion_factory = CompletionCandidateFactory(binder=binder, event_store=store)

@@ -312,6 +312,8 @@ threats:
       - "env:*MEMORY*"
       # AGT-07 outcome log feeding market-verified lessons; AGT-08 knowledge corpus.
       - "env:OUTCOME_RECORDER_PATH"
+      # Review 5: the outcome promotion job's target memory store (structured lessons only).
+      - "env:OUTCOME_MEMORY_DB_PATH"
       - "env:*KNOWLEDGE*"
     controls: [C-MEMORY-PROMOTION, C-CAPABILITIES]
     tests:
@@ -319,6 +321,8 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_workflow_memory_candidate_pipeline.py
       - pytest:market_agent_test_bundle/tests/test_agt07_memory_loop.py
       - pytest:market_agent_test_bundle/tests/test_agt08_knowledge.py
+      - pytest:market_agent_test_bundle/tests/test_review5_memory_outcomes.py
+      - pytest:market_agent_test_bundle/tests/test_review5_memory_knowledge.py
     gaps: ["SEC-05 Memory Warden"]
     owner: trading-security
     reviewed: 2026-11-28
@@ -594,11 +598,14 @@ threats:
       - "secret:MARKET_AGENT_HARNESS_SIGNING_KEY_ID"
       - "env:MARKET_AGENT_HARNESS_*"
       - "env:MARKET_AGENT_EVAL_CALIBRATION_REPORT"
+      # Review 5: host-side sample floor override (refused in strict environments).
+      - "env:MARKET_AGENT_CONFIDENCE_MIN_SAMPLES"
     controls: [C-HARNESS-TRUST, C-KEY-CUSTODY, C-AUDIT-TRAIL]
     tests:
       - pytest:market_agent_test_bundle/tests/test_host_bindings.py
       - pytest:market_agent_test_bundle/tests/test_host_staging_run.py
       - pytest:market_agent_test_bundle/tests/test_eval10_calibration.py
+      - pytest:market_agent_test_bundle/tests/test_review5_eval_confidence.py
     gaps: ["Production key-service client for KmsReceiptSigner; shared (non-SQLite) Harness event store; the EVAL-10 outcome calibrator is signed into the artifact but the kernel gate does not consume its probability yet"]
     owner: trading-security
     reviewed: 2026-11-29
@@ -612,7 +619,8 @@ threats:
     controls: [C-EVAL-GATE, C-REDACTION]
     tests:
       - pytest:market_agent_test_bundle/tests/test_eval11_online.py
-    gaps: ["Drift file and review queue are local, unsigned files under runtime/; exported recorded cases are single-annotated until a second reviewer agrees, so only double-annotated ones can count towards a release"]
+      - pytest:market_agent_test_bundle/tests/test_review5_eval_review.py
+    gaps: ["Drift file and review queue are local, unsigned files under runtime/ (labels are append-only revisions with SQLite triggers, not signed); reviewers authenticate against the committed registry evals/reviewers.json, which is empty until real reviewers are added under code-owner review"]
     owner: trading-security
     reviewed: 2026-11-29
 

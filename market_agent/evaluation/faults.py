@@ -169,8 +169,13 @@ class WorkflowRun:
     audit: MemoryAudit
 
 
+# The fault suite's stand-in prompt release digest (no bundle). A replay rerun
+# never uses it: it passes the prompt manager of the bundle the trace recorded.
+PLACEHOLDER_PROMPT_DIGEST = "0" * 64
+
+
 def run_workflow(request: WorkflowRequest, *, model_client: ModelClient, plan: FaultPlan | None,
-                 start_epoch: float) -> WorkflowRun:
+                 start_epoch: float, prompt_release_manager: Any = None) -> WorkflowRun:
     clock = FakeClock(start_epoch)
     audit = MemoryAudit()
     transport = FaultInjectingTransport(model_client, plan)
@@ -184,7 +189,8 @@ def run_workflow(request: WorkflowRequest, *, model_client: ModelClient, plan: F
         settings=BackendSettings(environment="test"), driver_factory=driver_factory,
         audit_writer=cast(Any, audit),
         memory_repository=None, embedding_client=None, completion_hook=lambda *_args: None,
-        prompt_release_manager=SimpleNamespace(current=lambda: SimpleNamespace(release_digest="0" * 64)),
+        prompt_release_manager=prompt_release_manager if prompt_release_manager is not None else SimpleNamespace(
+            current=lambda: SimpleNamespace(release_digest=PLACEHOLDER_PROMPT_DIGEST)),
         clock=clock.now, workflow_factory=CoordinatedWorkflow)
     application = ProductionWorkflowApplication(lambda: dependencies)
     try:

@@ -1,0 +1,51 @@
+# agent-trader outcome promotion (AGT-07): writes the recorded trade outcomes
+# (realised log OUTCOME_RECORDER_PATH and governed shadow intents from the
+# convergence store) through the Memory Warden into governed memory as
+# market-verified outcomes and lesson candidates. Promotion of the lessons
+# stays with the backend's PromotionScheduler.
+# Started daily by agent-trader-outcomes.timer. Reads the outcome log and the
+# comparison store; places no order and needs no exchange or model key. Writes
+# are idempotent, so the overlapping --since window is safe.
+#
+# Without systemd, from cron (daily, as the trader's user):
+#   41 3 * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
+#     .venv/bin/python -m market_agent.outcomes promote --since 3d >> logs/outcomes-promote.jsonl 2>&1
+
+[Unit]
+Description=agent-trader outcome promotion into governed memory
+Documentation=file:///opt/agent-trader/docs/PRODUCTION_BLUEPRINT.md
+
+[Service]
+Type=oneshot
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY OPENAI_API_KEY ANTHROPIC_API_KEY
+ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.outcomes promote --since 3d
+TimeoutStartSec=600
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

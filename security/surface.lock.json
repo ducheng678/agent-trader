@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 503,
+  "env": 505,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -1022,6 +1022,9 @@
   "env:MARKET_AGENT_CODE_REVISION": [
    "market_agent/security/incident_pipeline.py"
   ],
+  "env:MARKET_AGENT_CONFIDENCE_MIN_SAMPLES": [
+   "deployment/host/confidence.py"
+  ],
   "env:MARKET_AGENT_DATABASE_PATH": [
    "market_agent/backend/settings.py"
   ],
@@ -1337,6 +1340,9 @@
   "env:ORDER_JOURNAL_SHIP_URL": [
    "market_agent/execution/order_journal.py"
   ],
+  "env:OUTCOME_MEMORY_DB_PATH": [
+   "market_agent/outcomes.py"
+  ],
   "env:OUTCOME_RECORDER_PATH": [
    "market_agent/outcomes.py"
   ],
@@ -1491,7 +1497,7 @@
    "unified_market_agent.py"
   ],
   "env:RISK_FLATTEN_ON_STOP_FAILURE": [
-   "market_agent/agent_risk_session.py"
+   "market_agent/risk_session/resting_orders.py"
   ],
   "env:RISK_GUARD_STATE_PATH": [
    "market_agent/execution/risk_guard.py"
@@ -1533,7 +1539,7 @@
    "unified_market_agent.py"
   ],
   "env:RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS": [
-   "market_agent/agent_risk_session.py"
+   "market_agent/risk_session/resting_orders.py"
   ],
   "env:RISK_TIME_DECAY_LOW_TP1_BARS": [
    "unified_market_agent.py"

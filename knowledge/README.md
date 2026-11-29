@@ -29,8 +29,13 @@ tags: [cpi, macro]
 Documents listed in `imported.json` carry the same fields there, so an
 incident runbook is indexed in place rather than copied.
 
-A document is retrievable at time `t` only when `as_of <= t < valid_until`
-(point in time). Documents and calendar rows with `status: example` are never
+A document is retrievable at time `t` only when `available_at <= t < valid_until`
+(point in time), where `available_at = max(as_of, first git commit)` is
+recorded in `index.json` at build time. `as_of` may not be earlier than the
+document's first commit minus 24 h unless the front matter says
+`historical: true` with a `historical_source` reference. After any change
+here run `python scripts/knowledge/check_as_of.py --write` (CI runs
+`--check`, which needs the full git history). Documents and calendar rows with `status: example` are never
 served to the live or governed workflow; they exist for tests and the offline
 evaluation.
 

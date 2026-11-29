@@ -29,7 +29,13 @@ The corpus lives under ``knowledge/`` at the repository root (override with
   the offline evaluation only), so an invented date is never served as real.
 
 Point in time: a document is visible at time ``t`` only when
-``as_of <= t < valid_until``.
+``available_at <= t < valid_until``, where ``available_at`` is
+``max(as_of, first git commit)`` from the build-time index
+``knowledge/index.json`` (:mod:`market_agent.knowledge.availability`), or
+``as_of`` for a document the index does not list. ``as_of`` is self-declared;
+the commit time is not, so a backdated document is never visible before it
+entered the repository. ``historical: true`` with a ``historical_source``
+exempts a document from the CI ``as_of`` check, not from this rule.
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
@@ -92,6 +98,8 @@ class KnowledgeDocument:
     path: str = ""
     example: bool = False
     metadata: Mapping[str, str] = field(default_factory=dict)
+    # Effective availability from the build-time index (None: as_of).
+    available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if not _ID_RE.fullmatch(self.doc_id):
@@ -104,9 +112,14 @@ class KnowledgeDocument:
             if not str(getattr(self, name) or "").strip():
                 raise KnowledgeCorpusError(f"{self.doc_id}: {name} is empty")
 
+    @property
+    def effective_available_at(self) -> datetime:
+        """``max(as_of, available_at)``: the earliest time the document may be served."""
+        return max(self.as_of, self.available_at) if self.available_at is not None else self.as_of
+
     def valid_at(self, at: datetime) -> bool:
-        """Point-in-time visibility: published by ``at`` and not yet expired."""
-        return self.as_of <= at < self.valid_until
+        """Point-in-time visibility: available by ``at`` and not yet expired."""
+        return self.effective_available_at <= at < self.valid_until
 
 
 def _parse_list(value: str) -> tuple[str, ...]:
@@ -268,4 +281,9 @@ def load_corpus(root: Optional[Path] = None, *, include_examples: bool = False,
     # ``status: example`` documents are illustrative; they never reach a
     # production prompt.
     documents = [item for item in loaded if include_examples or not item.example]
+    from market_agent.knowledge.availability import load_index
+
+    availability = load_index(folder)
+    documents = [replace(item, available_at=availability[item.doc_id]) if item.doc_id in availability else item
+                 for item in documents]
     return KnowledgeCorpus(documents=tuple(documents), root=str(folder))

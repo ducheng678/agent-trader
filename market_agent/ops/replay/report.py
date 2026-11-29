@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from market_agent.ops.replay.capture import load_capture
-from market_agent.ops.replay.rerun import RerunResult, rerun_decision
+from market_agent.ops.replay.rerun import RerunResult, rerun_decision, rerun_legacy_decision
 from market_agent.ops.replay.sources import Gathered, ReplaySources, gather
 from market_agent.ops.structured_logging import redact
 
@@ -53,6 +53,10 @@ def build_report(trace_id: str, sources: ReplaySources, *, rerun: bool = False,
                                              journal_entries=gathered.journal_entries, script=script,
                                              script_case=script_case)
         report["rerun"] = result.as_dict()
+        if capture.request is not None and capture.legacy_request is not None:
+            # Shadow traces carry both decisions: re-run the legacy one too.
+            report["legacy_rerun"] = rerun_legacy_decision(
+                capture, shadow_rows=gathered.shadow_rows, journal_entries=gathered.journal_entries).as_dict()
     redacted: dict[str, Any] = redact(report)
     return redacted
 
