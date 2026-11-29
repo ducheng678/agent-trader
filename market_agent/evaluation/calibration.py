@@ -72,6 +72,15 @@ _EPS = 1e-4
 _TRUST = {"high": 1.0, "medium": 0.5, "low": 0.0}
 
 
+# Gate thresholds on the calibrated P(outcome positive), signed into an
+# ``outcomes`` artifact (``calibration.thresholds``): a run may succeed at or
+# above ``success``; between ``recovery`` and ``success`` it gets one recovery
+# round; below ``recovery`` it ends without a trade.
+DEFAULT_GATE_THRESHOLDS = {"success": "0.60", "recovery": "0.50"}
+CALIBRATION_FEATURE_FIELDS = ("trigger_trust", "evidence_count", "snapshot_cross_check", "degradation_rung")
+_DEGRADATION_RUNGS = {"full": 0, "reduced": 1, "minimal": 2, "no_trade": 3}
+
+
 class CalibrationRefused(ValueError):
     """The calibrator may not be emitted (too few samples, or worse than the reference)."""
 
@@ -143,6 +152,39 @@ class OutcomeSample:
                 self.degradation_rung)
 
 
+def _get(value: Any, key: str) -> Any:
+    getter = getattr(value, "get", None)
+    return getter(key) if callable(getter) else None
+
+
+def decision_features(*, trigger_event: Any = None, evidence_references: Sequence[str] = (),
+                      trade_symbol_context: Any = None, route_history: Sequence[str] = (),
+                      snapshot_status: str | None = None) -> dict[str, Any]:
+    """The calibration-only features of one decision, as recorded (raw, not yet scaled).
+
+    The same function feeds the comparison store (future fits) and the
+    confidence gate (scoring), so a fitted calibrator sees at decision time
+    exactly what it was fitted on. ``snapshot_status`` overrides the status
+    the trade context carries (the host's own re-built snapshot).
+    """
+
+    trust = _get(trigger_event, "trust")
+    status = snapshot_status
+    if status is None:
+        status = _get(trade_symbol_context, "market_snapshot_status") or _get(trade_symbol_context, "cross_check")
+    rung = 0
+    for step in route_history or ():
+        text = str(step)
+        if text.startswith("degradation:"):
+            rung = max(rung, _DEGRADATION_RUNGS.get(text.split(":", 1)[1], 0))
+    return {
+        "trigger_trust": str(trust) if isinstance(trust, str) else _unit(trust),
+        "evidence_count": len({str(item) for item in evidence_references or ()}),
+        "snapshot_cross_check": None if status is None else str(status),
+        "degradation_rung": rung,
+    }
+
+
 def sample_from_mapping(record: Mapping[str, Any], *, source: str, decided_at: float,
                         r_multiple: float | None) -> OutcomeSample | None:
     """Build a sample from a decision record; ``None`` without a confidence or outcome."""
@@ -193,7 +235,10 @@ def samples_from_shadow_rows(rows: Iterable[Mapping[str, Any]], *, horizon: str 
             if not decisions.would_trade(decision):
                 continue
             r_value = shadow_r_multiples(decision, row)[horizon]
-            sample = sample_from_mapping(decision, source=f"shadow:{name}", decided_at=float(row["created_at"]),
+            # EVAL-10: the governed side's decision-time features (recorded by the shadow worker).
+            features = row.get("calibration_features") if name == "governed" else None
+            record = {**(features if isinstance(features, Mapping) else {}), **decision}
+            sample = sample_from_mapping(record, source=f"shadow:{name}", decided_at=float(row["created_at"]),
                                          r_multiple=r_value)
             if sample is not None:
                 samples.append(sample)
@@ -441,6 +486,11 @@ class CalibratedConfidence:
             return values[index - 1] + weight * (values[index] - values[index - 1])
         raise ValueError(f"unknown calibration method {method!r}")
 
+    def probability_for(self, raw_confidence: float, features: Mapping[str, Any]) -> float:
+        """P(outcome positive) from a :func:`decision_features` record."""
+        return self.probability(raw_confidence, **{name: features.get(name) for name in CALIBRATION_FEATURE_FIELDS
+                                                   if features.get(name) is not None})
+
     @classmethod
     def from_parameters(cls, parameters: Mapping[str, Any]) -> CalibratedConfidence:
         """From the ``parameters`` of an artifact already verified by ``load_confidence_artifact``."""
@@ -469,6 +519,8 @@ class CalibrationConfig:
     bins: int = DEFAULT_BINS
     horizon: str = "24h"
     inputs: list[str] = field(default_factory=list)
+    success_threshold: float = float(DEFAULT_GATE_THRESHOLDS["success"])
+    recovery_threshold: float = float(DEFAULT_GATE_THRESHOLDS["recovery"])
 
 
 def _iso(epoch: float) -> str:
@@ -493,6 +545,8 @@ def calibrate(samples: Sequence[OutcomeSample], config: CalibrationConfig | None
         raise ValueError(f"method must be one of {METHODS}")
     if not 0.05 <= config.holdout_fraction <= 0.5:
         raise ValueError("holdout_fraction must be between 0.05 and 0.5")
+    if not 0.0 <= config.recovery_threshold <= config.success_threshold <= 1.0:
+        raise ValueError("gate thresholds must satisfy 0 <= recovery <= success <= 1")
     ordered = sorted(samples, key=lambda s: (s.decided_at, s.source, s.raw_confidence, s.outcome))
     n = len(ordered)
     refusals: list[str] = []
@@ -511,6 +565,7 @@ def calibrate(samples: Sequence[OutcomeSample], config: CalibrationConfig | None
         "min_samples": config.min_samples, "holdout_fraction": config.holdout_fraction, "bins": config.bins,
         "data_window": {"start": _iso(ordered[0].decided_at), "end": _iso(ordered[-1].decided_at)} if ordered else None,
         "samples_sha256": samples_hash(ordered),
+        "thresholds": {"success": f"{config.success_threshold:.4f}", "recovery": f"{config.recovery_threshold:.4f}"},
         "model": None, "metrics": None, "reliability": None, "reference_reliability": None,
     }
     if len(train) < 2 or not holdout or len({s.outcome for s in train}) < 2:
@@ -565,6 +620,7 @@ def calibration_block(report: Mapping[str, Any]) -> dict[str, Any]:
         "train_count": report["train_count"], "holdout_count": report["holdout_count"],
         "min_samples": report["min_samples"], "samples_sha256": report["samples_sha256"],
         "sources": report["sources"], "metrics": report["metrics"], "reliability": report["reliability"],
+        "thresholds": dict(report.get("thresholds") or DEFAULT_GATE_THRESHOLDS),
     }
 
 
@@ -640,6 +696,10 @@ def _parser() -> argparse.ArgumentParser:
     fit.add_argument("--method", choices=METHODS, default="logistic")
     fit.add_argument("--min-samples", type=int, default=DEFAULT_MIN_SAMPLES)
     fit.add_argument("--holdout-fraction", type=float, default=DEFAULT_HOLDOUT_FRACTION)
+    fit.add_argument("--success-threshold", type=float, default=float(DEFAULT_GATE_THRESHOLDS["success"]),
+                     help="Gate: calibrated P(outcome positive) at or above which a run may succeed")
+    fit.add_argument("--recovery-threshold", type=float, default=float(DEFAULT_GATE_THRESHOLDS["recovery"]),
+                     help="Gate: P at or above which (below success) one recovery round is allowed")
     fit.add_argument("--report-out", required=True, help="Report JSON path (a .md is written beside it)")
     fit.add_argument("--artifact-out", help="Write a signed outcomes artifact here when not refused")
     fit.add_argument("--base-parameters", help="Reference parameter file (default deployment/host/confidence_parameters.json)")
@@ -662,6 +722,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         samples += load_outcome_jsonl(path)
     config = CalibrationConfig(method=args.method, min_samples=args.min_samples,
                                holdout_fraction=args.holdout_fraction, horizon=args.horizon,
+                               success_threshold=args.success_threshold,
+                               recovery_threshold=args.recovery_threshold,
                                inputs=[*args.shadow_store, *args.backtest_report, *args.outcomes])
     report = calibrate(samples, config)
     json_path, md_path = write_report(report, args.report_out)

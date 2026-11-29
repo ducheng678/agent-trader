@@ -28,6 +28,25 @@ from market_agent.ops.structured_logging import redact, redact_logger_handlers, 
 
 TaskHandler = Callable[[dict[str, Any]], Any]
 
+# OBS-05: the budget tenant (the submitting API principal) travels in the
+# persisted job payload under this reserved key, because contextvars do not
+# cross into the worker threads (or to another worker process). The queue
+# sets it from ``submit(tenant=...)``, never from a caller's payload, strips it
+# before the handler sees the payload and re-binds it around the handler.
+BUDGET_TENANT_KEY = "_budget_tenant"
+
+
+def job_budget_tenant(payload: dict[str, Any]) -> str:
+    value = payload.get(BUDGET_TENANT_KEY) if isinstance(payload, dict) else None
+    return value.strip()[:128] if isinstance(value, str) else ""
+
+
+def handler_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The job payload as the handler receives it (queue metadata removed)."""
+    result = dict(payload or {})
+    result.pop(BUDGET_TENANT_KEY, None)
+    return result
+
 
 @dataclass(frozen=True)
 class SanitizedTaskError:
@@ -225,8 +244,15 @@ class BackgroundTaskQueue:
         idempotency_key: str | None = None,
         request_id: str = "",
         max_attempts: int | None = None,
+        tenant: str | None = None,
     ) -> TaskSubmission:
         normalized_name = str(task_name or "").strip()
+        payload = handler_payload(payload)
+        from market_agent.ops import budget_ledger
+
+        budget_tenant = str(tenant or budget_ledger.current_tenant("") or "").strip()[:128]
+        if budget_tenant:
+            payload[BUDGET_TENANT_KEY] = budget_tenant
         with self._handlers_lock:
             handler = self._handlers.get(normalized_name)
         if handler is None:
@@ -551,7 +577,14 @@ class BackgroundTaskQueue:
                 started_at = time.perf_counter()
                 self._check_execution_fence(job)
                 try:
-                    result = handler(dict(job.payload))
+                    from market_agent.ops import budget_ledger
+
+                    budget_tenant = job_budget_tenant(job.payload)
+                    if budget_tenant:
+                        with budget_ledger.tenant_scope(budget_tenant):
+                            result = handler(handler_payload(job.payload))
+                    else:
+                        result = handler(handler_payload(job.payload))
                 except Exception as exc:
                     self._check_execution_fence(job)
                     if isinstance(exc, ExecutionLeaseLostError):

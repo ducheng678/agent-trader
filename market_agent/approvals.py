@@ -1050,8 +1050,13 @@ class ApprovalGateway:
         return rejected
 
     def approve(self, approval_id: str, *, principal: str, quote: MarketQuote | None = None,
-                note: str = "", nonce_id: str | None = None, strict: bool | None = None) -> ApprovalOutcome:
+                note: str = "", nonce_id: str | None = None, strict: bool | None = None,
+                tenant: str | None = None) -> ApprovalOutcome:
         """Approve after a fresh server-side re-check; record an approved intent (never execute).
+
+        ``tenant`` is the approver principal's budget tenant (default ``live``):
+        while its shared model budget (OBS-05) is exhausted the approval is
+        refused and the request stays pending until expiry.
 
         ``quote`` is a price typed by the approver. It is ignored whenever a
         server-side ``price_source`` is configured and always in strict mode;
@@ -1066,6 +1071,12 @@ class ApprovalGateway:
             raise ApprovalError("approval_expired", "approval arrived after expiry; the intent was cancelled")
         if record.status != APPROVAL_PENDING:
             raise ApprovalError("approval_not_pending", f"approval request is {record.status}")
+        from market_agent.ops import budget_ledger
+
+        blocked = budget_ledger.decision_block_reason(str(tenant or budget_ledger.LIVE_TENANT))
+        if blocked:
+            self._journal_safe(record, outcome="refused", reasons=(blocked,), **journal)
+            raise ApprovalError("budget_exhausted", f"approval refused: {blocked}")
         decision = record.intent
         market_quote = self._market_quote(record, quote, strict)
         journal["market_quote"] = market_quote

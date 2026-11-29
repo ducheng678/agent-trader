@@ -9,6 +9,7 @@ AGT-09 and AGT-10 of the [production blueprint](PRODUCTION_BLUEPRINT.md).
 | `prompts/<base>.json` | Base release manifest: the shared system prefix, task kinds, tiers, temperatures | Governed workflow |
 | `prompts/agents/<base>.json` | Agent prompts for that base release: every specialist, reflection and informational prompt | Governed workflow |
 | `prompts/live/<release>.json` | Live engine templates: playbook system prompt, passive event judge, passive technical pricing, phase guidance | Live trader |
+| `prompts/support/<release>.json` | Helper, security and evaluation prompts: news-context helper, injection adjudicator, Action Guardian reviewer, evaluation judge framing (`market_agent/support_prompts.py`) | Live trader, security layer, evaluation |
 | `prompts/MANIFEST.sha256` | SHA-256 of every file above | Integrity check where `.git` is absent, and in strict mode |
 
 Each bundle carries `bundle_digest`, the SHA-256 of its canonical JSON
@@ -25,6 +26,7 @@ Releases today:
 | --- | --- | --- |
 | workflow | `default-v1` (agents revision 1) | Bootstrap release. The agent text has not changed since the initial release, so there is no earlier release to roll back to; the first rollback target appears when the next base release ships. |
 | live | `live-r2` | Current text (since SEC-02). |
+| support | `support-v1` | Bootstrap release of the helper, security and evaluation prompts (moved from Python, unchanged text). |
 | live | `live-r1` | Initial-release text, kept as history and **withdrawn**: it told the model to treat the trigger event as the source of truth and had no data-only rule. It cannot be served or rolled back to. |
 
 ## Making a change
@@ -60,10 +62,11 @@ every call but loads a release's text once.
 Known limits: a shadow release is not run on live traffic automatically;
 evaluate it with `market_agent.evaluation_cli` and the convergence replay.
 The live engine has no executed evaluation harness yet, so in strict mode
-`live` releases cannot move past shadow until one exists. Prompts outside
-these bundles remain in code: the news-context helper prompt
-(`market_agent/retrieval_rag.py`) and the security and evaluation prompts
-(guardian reviewer, judge, red-team attacker, incident drafting).
+`live` releases cannot move past shadow until one exists. The news-context
+helper, the injection adjudicator, the Action Guardian reviewer and the
+evaluation judge framing moved verbatim to `prompts/support/support-v1.json`
+(the rendered prompts are byte-identical, pinned by a digest test). Prompts
+still in code: the red-team attacker and incident drafting.
 
 ## Model policy
 

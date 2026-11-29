@@ -43,7 +43,8 @@ from market_agent.convergence.request_builder import (
 )
 from market_agent.convergence.runner import GovernedRun, Runner, normalise_run
 from market_agent.convergence.store import ComparisonStore, record_due_outcomes
-from market_agent.ops import structured_logging, trader_metrics
+from market_agent.ops import budget_ledger, structured_logging, trader_metrics
+from market_agent.ops.replay import capture as replay_capture
 from market_agent.utils import safe_float
 
 _logger = logging.getLogger("market_agent.convergence.bridge")
@@ -284,8 +285,11 @@ class ShadowBridge:
             context.legacy_playbook, symbol=symbol, outcome=context.legacy_outcome
         )
         status, error, run = "completed", "", None
+        prepared_out: Dict[str, Any] = {}
         with structured_logging.bind_trace_id(context.trace_id or None):
-            skip = self.budget.admit()
+            # The shadow worker's own caps first, then the shared OBS-05 scopes
+            # (tenant ``shadow``, daily, global): an exhausted budget skips the job.
+            skip = self.budget.admit() or budget_ledger.decision_block_reason(budget_ledger.SHADOW_TENANT)
             if skip:
                 status = skip
                 self._count("budget_skipped")
@@ -293,9 +297,11 @@ class ShadowBridge:
                 status = "runner_breaker_open"
                 self._count("breaker_skipped")
             else:
-                run, status, error = self._run_governed(context, workflow_id)
+                run, status, error = self._run_governed(context, workflow_id, prepared_out=prepared_out)
+            features: Dict[str, Any] = {}
             if run is not None:
                 governed = decisions.governed_decision_from_result(run.result, symbol=symbol)
+                features = self._calibration_features(context, run, prepared_out.get("trade_symbol_context"))
             else:
                 governed = decisions.empty_decision(f"governed_{status}", symbol=symbol)
             comparison = decisions.compare(legacy, governed)
@@ -314,6 +320,7 @@ class ShadowBridge:
                     governed_latency_ms=None if run is None else run.latency_ms,
                     legacy_cost_usd=context.legacy_cost_usd, governed_cost_usd=None if run is None else run.cost_usd,
                     mark_at_decision=mark, error=error, created_at=context.captured_at or self.clock(),
+                    calibration_features=features,
                 )
             except Exception as exc:
                 self._count("store_failures")
@@ -324,6 +331,23 @@ class ShadowBridge:
         )
         return {"workflow_id": workflow_id, "status": status, "legacy": legacy, "governed": governed,
                 "comparison": comparison, "error": error}
+
+    @staticmethod
+    def _calibration_features(context: LiveContext, run: GovernedRun,
+                              trade_symbol_context: Any = None) -> Dict[str, Any]:
+        """EVAL-10 decision-time features of the governed run (never raises)."""
+        try:
+            from market_agent.evaluation.calibration import decision_features
+
+            result = getattr(run.result, "result", run.result)
+            return decision_features(
+                trigger_event=context.trigger_event,
+                evidence_references=tuple(getattr(result, "evidence_references", ()) or ()),
+                trade_symbol_context=trade_symbol_context or context.trade_symbol_context,
+                route_history=tuple(getattr(result, "route_history", ()) or ()),
+            )
+        except Exception:
+            return {}
 
     def _prepared(self, context: LiveContext) -> tuple[Optional[Dict[str, Any]], str, bool]:
         """The governed trade context, built exactly as the governed engine builds it (worker thread)."""
@@ -345,7 +369,8 @@ class ShadowBridge:
         prepared, refusal, live, _ = prepare_trade_context(context, snapshot=snapshot)
         return prepared, refusal, live
 
-    def _run_governed(self, context: LiveContext, workflow_id: str) -> tuple[Optional[GovernedRun], str, str]:
+    def _run_governed(self, context: LiveContext, workflow_id: str, *,
+                      prepared_out: Optional[Dict[str, Any]] = None) -> tuple[Optional[GovernedRun], str, str]:
         try:
             prepared, refusal, live = self._prepared(context)
             if refusal:
@@ -353,13 +378,19 @@ class ShadowBridge:
                 return None, refusal, ""
             request = build_workflow_request(context, workflow_id=workflow_id, trade_symbol_context=prepared,
                                              has_live_position=live)
+            if prepared_out is not None:
+                prepared_out["trade_symbol_context"] = prepared
         except Exception as exc:
             self._count("failed")
             return None, "invalid_request", f"{type(exc).__name__}: {exc}"[:500]
         trace = context.trace_id or None
+        # OBS-06: record the exact request before it runs, anchored at the
+        # time the live loop fetched its market data.
+        replay_capture.record_request(request, as_of_epoch=context.context_fetched_at or context.captured_at or None)
 
         def call() -> GovernedRun:
-            with structured_logging.bind_trace_id(trace):
+            # Runs on the pool thread: contextvars do not cross, so bind the tenant here.
+            with structured_logging.bind_trace_id(trace), budget_ledger.tenant_scope(budget_ledger.SHADOW_TENANT):
                 started = time.monotonic()
                 raw = self.runner(request)
                 return normalise_run(raw, (time.monotonic() - started) * 1000.0)

@@ -48,10 +48,46 @@ _SEAL_FIELDS = frozenset({"report_hash", "report_hmac"})
 DEFAULT_TREND_DB = Path("runtime") / "evaluation_trend.sqlite3"
 
 
+# Route entries whose suffix is a per-run identifier (derived from the trace
+# id, which is random per run): hashed as the prefix alone.
+_RUN_SCOPED_ROUTE_PREFIXES = ("guardian_verdict:",)
+
+
+def _canonical_route_step(step: Any) -> Any:
+    if isinstance(step, str):
+        for prefix in _RUN_SCOPED_ROUTE_PREFIXES:
+            if step.startswith(prefix):
+                return prefix + "*"
+    return step
+
+
+def canonical_observation(observation: Mapping[str, Any]) -> dict[str, Any]:
+    """An observation as the run hash sees it: reproducible across runs of identical code.
+
+    Wall-clock latency and the random trace ids are dropped; node outputs of
+    the parallel specialists are put in canonical order (by node / task id,
+    then content) because their completion order is a scheduling accident;
+    run-scoped identifiers in the route (guardian verdict ids) are
+    normalised. Verdict ids stay random at runtime and in the stored cases.
+    """
+
+    result = {key: value for key, value in observation.items()
+              if key not in {"latency_seconds", "trace_id", "result_trace_id"}}
+    outputs = result.get("node_outputs")
+    if isinstance(outputs, (list, tuple)):
+        result["node_outputs"] = sorted(
+            outputs, key=lambda item: (str(item.get("node", "")) if isinstance(item, Mapping) else "",
+                                       json.dumps(item, sort_keys=True, default=str)))
+    route = result.get("route_history")
+    if isinstance(route, (list, tuple)):
+        result["route_history"] = [_canonical_route_step(step) for step in route]
+    return result
+
+
 def _observation_fingerprint(score: CaseScore) -> list[Any]:
     runs = []
     for run in score.runs:
-        observation = run.observation.model_dump(mode="json", exclude={"latency_seconds", "trace_id", "result_trace_id"})
+        observation = canonical_observation(run.observation.model_dump(mode="json"))
         runs.append({"observation": observation, "success": run.success})
     return runs
 

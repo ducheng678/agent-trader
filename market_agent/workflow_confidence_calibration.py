@@ -138,12 +138,26 @@ def _fallback(c:object,reason:str="calibration_unavailable")->ConfidenceDecision
     return ConfidenceDecision(may_succeed=False,next_action="safe_retrieval" if c == "informational" else "degrade_no_trade",reason_code=reason)
 class ConfidenceGate:
     SUCCESS=SUCCESS; ABSTAIN=RECOVERY
-    def __init__(self, *, trusted_policy=None, signature_verifier=None, request_context=None):
-        self._sealed = True; self._context = None; self._policy = None; self._verifier = None
+    def __init__(self, *, trusted_policy=None, signature_verifier=None, request_context=None, outcome_scorer=None):
+        """``outcome_scorer`` (EVAL-10, host-owned) is set for an ``outcomes`` artifact.
+
+        It is called as ``outcome_scorer(run_id, observation)`` once every
+        trust and completeness check passed and returns ``(probability,
+        success_threshold, recovery_threshold)`` as Decimals: the calibrated
+        P(outcome positive) and the artifact's thresholds. ``None`` (or any
+        error) fails closed. Without a scorer the reference score and the
+        fixed SUCCESS/RECOVERY thresholds apply (``uncalibrated-reference``).
+        """
+        self._sealed = True; self._context = None; self._policy = None; self._verifier = None; self._outcome = None
         try:
             if type(trusted_policy) is not TrustedConfidencePolicy or type(request_context) is not TrustedRequestContext or type(signature_verifier) is dict or not callable(getattr(signature_verifier, "verify", None)): return
-            self._policy=TrustedConfidencePolicy.model_validate(trusted_policy.model_dump()); self._context=TrustedRequestContext.model_validate(request_context.model_dump()); self._verifier=signature_verifier; self._sealed=False
+            if outcome_scorer is not None and not callable(outcome_scorer): return
+            self._policy=TrustedConfidencePolicy.model_validate(trusted_policy.model_dump()); self._context=TrustedRequestContext.model_validate(request_context.model_dump()); self._verifier=signature_verifier; self._outcome=outcome_scorer; self._sealed=False
         except Exception: return
+
+    @property
+    def outcome_calibrated(self) -> bool:
+        return not self._sealed and self._outcome is not None
     def trusted_context_snapshot(self) -> TrustedRequestContext | None:
         if self._sealed or self._context is None: return None
         try: return TrustedRequestContext.model_validate(self._context.model_dump(mode="python", round_trip=True))
@@ -172,6 +186,12 @@ class ConfidenceGate:
             es={x.evidence_id:x for x in o.accepted_evidence}; slots={x.required_slot_id:x for x in o.accepted_evidence}; rs={x.source_id:x for x in o.source_registry}; cs={x.conflict_id:x for x in o.conflicts}
             if len(es)!=len(o.accepted_evidence) or len(slots)!=len(o.accepted_evidence) or len(rs)!=len(o.source_registry) or len(cs)!=len(o.conflicts) or any(not r.enabled for r in rs.values()) or any(x.source_id not in rs for x in o.accepted_evidence) or set(slots)!=set(o.targets.required_evidence_slot_ids) or set(rs)!=set(o.targets.required_source_ids) or {slots[s].source_id for s in o.targets.required_evidence_slot_ids}!=set(o.targets.required_source_ids) or set(o.targets.known_conflict_slot_ids)!=set(cs) or any(not x.resolved or not set(x.evidence_ids)<=set(es) for x in cs.values()) or not set(o.targets.required_dependency_ids)<=set(o.folded_state.completed_dependency_ids) or not set(o.targets.required_output_field_paths)<=set(o.folded_state.valid_output_field_paths) or not set(o.targets.risk_invariant_ids)<=set(o.folded_state.satisfied_risk_invariant_ids):raise CalibrationError("incomplete host metadata")
             v=ConfidenceFeatureVector(artifact_hash=a.artifact_hash,features=tuple(ConfidenceFeatureValue(feature_name=n,value=Decimal(1)) for n in FEATURE_ORDER))
+            if self._outcome is not None:
+                scored = self._outcome(g.run_id, o)
+                if scored is None: raise CalibrationError("calibrated probability unavailable")
+                score, success, recovery = (_dec(item) for item in scored)
+                if not Decimal(0) <= recovery <= success <= Decimal(1) or not Decimal(0) <= score <= Decimal(1): raise CalibrationError("invalid calibrated thresholds")
+                return self._decide(score=score,recovered=self._context.recovery_used,feature_vector=v,thresholds=(success,recovery))
             with localcontext(_CTX):score=+(a.intercept+sum((x.coefficient for x in a.feature_specs),Decimal(0)))
             return self._decide(score=score,recovered=self._context.recovery_used,feature_vector=v)
         except Exception:return _fallback(c)
@@ -179,7 +199,9 @@ class ConfidenceGate:
         if self._sealed: return _fallback(None)
         return _fallback(self._context.request_class)
 
-    def _decide(self, *, score: object, recovered: object, feature_vector: ConfidenceFeatureVector) -> ConfidenceDecision:
+    def _decide(self, *, score: object, recovered: object, feature_vector: ConfidenceFeatureVector,
+                thresholds: tuple[Decimal, Decimal] = (SUCCESS, RECOVERY)) -> ConfidenceDecision:
+        success, recovery = thresholds
         try:
             if type(feature_vector) is not ConfidenceFeatureVector:
                 raise CalibrationError("invalid feature vector")
@@ -187,8 +209,8 @@ class ConfidenceGate:
             if v.artifact_hash != self._policy.artifact_hash:
                 return _fallback(self._context.request_class)
             s=_dec(score)
-            if s>=SUCCESS:return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=True,next_action="succeed",reason_code="calibrated")
-            if s>=RECOVERY and recovered is False:return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=False,next_action="one_recovery",reason_code="calibrated")
+            if s>=success:return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=True,next_action="succeed",reason_code="calibrated")
+            if s>=recovery and recovered is False:return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=False,next_action="one_recovery",reason_code="calibrated")
             return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=False,next_action="degrade_unknown" if self._context.request_class=="informational" else "degrade_no_trade",reason_code="calibrated")
         except Exception: return _fallback(self._context.request_class)
 

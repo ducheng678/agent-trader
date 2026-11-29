@@ -26,6 +26,12 @@ the existing success threshold, so a run succeeds only when every hard gate
 and every required evidence, source and risk target is met, and fails closed
 otherwise.
 
+Gate decision: with ``uncalibrated-reference`` the kernel score is compared
+with the fixed SUCCESS/RECOVERY thresholds. With ``outcomes`` the gate uses
+the calibrated P(outcome positive) of the run (raw decision confidence plus
+the decision-time features the completion-candidate factory binds) against
+the artifact's signed ``calibration.thresholds``.
+
 Outcome-calibrated artifacts (EVAL-10, ``calibration_basis: "outcomes"``,
 built by :mod:`market_agent.evaluation.calibration`) carry the same kernel
 coefficients plus a ``calibration`` section in the signed parameters: the
@@ -122,6 +128,30 @@ def validate_outcome_calibration(parameters: Mapping[str, Any]) -> None:
         raise ValueError("calibration holdout metrics are missing")
     if brier > reference:
         raise ValueError("calibration holdout Brier is worse than the uncalibrated reference")
+    outcome_thresholds(parameters)
+
+
+def outcome_thresholds(parameters: Mapping[str, Any]) -> tuple[Decimal, Decimal]:
+    """``(success, recovery)`` on the calibrated probability from an ``outcomes`` parameter file.
+
+    Read from the signed ``calibration.thresholds`` (an artifact made before
+    thresholds were signed uses the calibration module's defaults).
+    """
+    from market_agent.evaluation.calibration import DEFAULT_GATE_THRESHOLDS
+
+    block = parameters.get("calibration") or {}
+    raw = block.get("thresholds") if isinstance(block, dict) else None
+    raw = DEFAULT_GATE_THRESHOLDS if raw is None else raw
+    if not isinstance(raw, dict):
+        raise ValueError("calibration thresholds must be an object")
+    try:
+        success = Decimal(str(raw["success"])).quantize(Decimal("0.0001"))
+        recovery = Decimal(str(raw["recovery"])).quantize(Decimal("0.0001"))
+    except Exception as error:
+        raise ValueError("calibration thresholds must name decimal success and recovery") from error
+    if not Decimal(0) <= recovery <= success <= Decimal(1):
+        raise ValueError("calibration thresholds must satisfy 0 <= recovery <= success <= 1")
+    return success, recovery
 
 
 def artifact_from_json(value: object) -> ConfidenceCalibratorArtifact:
@@ -209,6 +239,20 @@ class ConfidenceGateBinder:
         self._capacity = capacity
         self._lock = Lock()
         self._bindings: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        # EVAL-10: per-run (raw confidence, decision-time features) bound with
+        # the snapshot hashes, and the calibrator of an ``outcomes`` artifact.
+        self._calibration_inputs: dict[str, tuple[float, Mapping[str, Any]]] = {}
+        self._calibrator: Any = None
+        self._thresholds: tuple[Decimal, Decimal] | None = None
+        if loaded.calibration_basis == OUTCOMES_BASIS:
+            from market_agent.evaluation.calibration import CalibratedConfidence
+
+            self._calibrator = CalibratedConfidence.from_parameters(loaded.parameters)
+            self._thresholds = outcome_thresholds(loaded.parameters)
+
+    @property
+    def calibration_basis(self) -> str:
+        return self._loaded.calibration_basis
 
     @property
     def artifact(self) -> ConfidenceCalibratorArtifact:
@@ -218,12 +262,36 @@ class ConfidenceGateBinder:
     def domain_for(plan: HarnessPlan) -> str:
         return DOMAIN_BY_MODE[plan.mode.value]
 
-    def bind(self, run_id: str, accepted_hash: str, provenance_hash: str) -> None:
+    def bind(self, run_id: str, accepted_hash: str, provenance_hash: str, *,
+             raw_confidence: float | None = None, features: Mapping[str, Any] | None = None) -> None:
         with self._lock:
             self._bindings[run_id] = (accepted_hash, provenance_hash)
             self._bindings.move_to_end(run_id)
+            if raw_confidence is not None:
+                self._calibration_inputs[run_id] = (float(raw_confidence), dict(features or {}))
+            else:
+                self._calibration_inputs.pop(run_id, None)
             while len(self._bindings) > self._capacity:
-                self._bindings.popitem(last=False)
+                evicted, _ = self._bindings.popitem(last=False)
+                self._calibration_inputs.pop(evicted, None)
+
+    def calibrated_probability(self, run_id: str) -> float | None:
+        """The calibrated P(outcome positive) bound for ``run_id`` (``None`` without one)."""
+        if self._calibrator is None:
+            return None
+        with self._lock:
+            inputs = self._calibration_inputs.get(run_id)
+        if inputs is None:
+            return None
+        raw, features = inputs
+        return float(self._calibrator.probability_for(raw, features))
+
+    def _outcome_score(self, run_id: str, _observation: Any) -> tuple[Decimal, Decimal, Decimal] | None:
+        probability = self.calibrated_probability(run_id)
+        if probability is None or self._thresholds is None or not 0.0 <= probability <= 1.0:
+            return None
+        success, recovery = self._thresholds
+        return Decimal(f"{probability:.12f}"), success, recovery
 
     def gate_for(self, plan: HarnessPlan) -> ConfidenceGate:
         with self._lock:
@@ -269,4 +337,8 @@ class ConfidenceGateBinder:
             trusted_policy=policy,
             signature_verifier=self._loaded.verifier,
             request_context=context,
+            # EVAL-10: an ``outcomes`` artifact gates on the calibrated
+            # probability with its signed thresholds; the reference keeps the
+            # kernel score and fixed thresholds.
+            outcome_scorer=self._outcome_score if self._calibrator is not None else None,
         )

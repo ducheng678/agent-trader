@@ -65,9 +65,10 @@ from market_agent.symbols import (
 from market_agent.utils import safe_float
 
 from market_agent.model_routing import bump_reasoning_effort_one_level
-from market_agent.security.framing import DATA_ONLY_RULE, frame_untrusted
+from market_agent.security.framing import frame_untrusted
 from market_agent.security import memory_warden
 from market_agent.security.ingest_sentinel import default_sentinel
+from market_agent.support_prompts import news_context_prompt
 
 # Blueprint 6.4: citations of web-search output are kept only from these
 # domains (and their subdomains). The active policy's
@@ -422,26 +423,8 @@ class RetrievalRAGMixin:
             getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE)
             or DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE
         )
-        prompt = (
-            "You are the market-news helper for a trading system. "
-            f"{DATA_ONLY_RULE}"
-            "recent_events and prior_materially_new_events are supplied inside those data blocks. "
-            "Use recent_events as the event tape. trade_symbol is the only trading instrument this helper serves. Use diagnostic_instrument_universe only for diagnostic_instruments. "
-            "Use prior_materially_new_events only as background for already-known facts. "
-            "From recent_events, keep only thoroughly materially new first fact-level events after comparing within recent_events and against prior_materially_new_events, discarding follow-ups, lagged confirmations, recaps, commentary, explainers, opinions, interview-only items, and market-wrap items. "
-            "Keep first-hand factual developments relevant to trade_symbol in the retained event set. "
-            "Combine materially_new_first_events with web_search to produce current_move_logic_mainline for trade_symbol. "
-            "Then choose diagnostic_instruments only from diagnostic_instrument_universe to help diagnose, confirm, contradict, or conditionally reframe that mainline. "
-            "If web_search conflicts with materially_new_first_events, use web_search as the controlling source for current_move_logic_mainline and explicitly reconcile the mainline to the current verifiable facts, but do not add web_search-only events to materially_new_first_events. "
-            "Do not let recent_events that are not materially new for trade_symbol override trade_symbol's mainline. "
-            "diagnostic_instruments are instruments whose reaction to the same news flow or regime change helps diagnose how the market interprets trade_symbol's move; they are not close substitutes, same-complex defaults, or high-correlation peers. "
-            "Pick diagnostic_instruments only from diagnostic_instrument_universe, ranking by interpretive value rather than raw correlation, with diverse and orthogonal information about risk sentiment, growth, inflation/rates, USD/liquidity, safe-haven demand, or sector cost pressure. "
-            "Same-direction, opposite-direction, and conditional relationships are all useful, but return only symbols, not explanations. "
-            "Return 3 diagnostic_instruments when possible, using fewer only if distinct cross-asset signals are unavailable. "
-            "Avoid redundant selections that express the same signal, and do not select same-complex instruments unless they are essential for interpreting a sector cost-pressure or beneficiary/loser dynamic. "
-            "Do not return trade_symbol, its base asset, obvious aliases or equivalents of trade_symbol, futures codes, free-text drivers, logistics phrases, commentary, or citations as diagnostic_instruments. "
-            "Return only market_mainline_context and materially_new_first_events."
-        )
+        # Text: prompts/support/<release>.json (news_context.system), byte-identical to the former inline prompt.
+        prompt = news_context_prompt()
         prior_materially_new_events: List[Dict[str, Any]] = []
         prior_trigger_threshold = max(0, int(getattr(self, "helper_prior_materially_new_trigger_threshold", 30) or 0))
         prior_max_items = max(0, int(getattr(self, "helper_prior_materially_new_max_items", 5) or 0))

@@ -55,7 +55,8 @@ controls:
     implemented_by: [market_agent/workflow_memory_promotion.py, market_agent/workflow_memory_retrieval.py]
   C-PROMPT-RELEASE:
     description: Prompt releases verified against a digest manifest and activated only through the release gate
-    implemented_by: [market_agent/workflow_prompt_config.py, prompts/MANIFEST.sha256]
+    implemented_by: [market_agent/workflow_prompt_config.py, market_agent/prompt_bundles.py,
+                     market_agent/support_prompts.py, prompts/MANIFEST.sha256]
   C-EVAL-GATE:
     description: Executed evaluation gate for prompt and model releases
     implemented_by: [market_agent/evaluation/gates.py]
@@ -81,8 +82,8 @@ controls:
     description: Bearer-token authentication on the web trade API; validated request contracts on the backend API
     implemented_by: [web_trade/backend/web_trade/api.py, market_agent/backend/api_contracts.py]
   C-BUDGET:
-    description: Per-node model, attempt, token, tool-call and cost caps; daily budget
-    implemented_by: [market_agent/workflow_model_routing.py, market_agent/workflow_budget.py]
+    description: Per-node model, attempt, token, tool-call and cost caps; shared request, tenant, daily and global budgets (OBS-05) on the live, governed, shadow, approval and backend task-queue paths
+    implemented_by: [market_agent/workflow_model_routing.py, market_agent/workflow_budget.py, market_agent/ops/budget_ledger.py]
   C-LOOP-GUARD:
     description: Loop guard and circuit breaker around model calls
     implemented_by: [market_agent/workflow_loop_guard.py, market_agent/workflow_circuit_breaker.py]
@@ -414,6 +415,7 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_workflow_prompt_release.py
       - pytest:market_agent_test_bundle/tests/test_prompt_activation_store.py
       - pytest:market_agent_test_bundle/tests/test_agt09_prompt_releases.py
+      - pytest:market_agent_test_bundle/tests/test_p5int_support_prompts.py
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
       - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_live_requires_explicit_network
       - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_loss_ratio_above_five_percent_needs_override
@@ -822,6 +824,7 @@ threats:
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
       - pytest:market_agent_test_bundle/tests/test_obs05_budgets.py
+      - pytest:market_agent_test_bundle/tests/test_p5int_budget_wiring.py
       - pytest:market_agent_test_bundle/tests/test_workflow_loop_guard.py
       - pytest:market_agent_test_bundle/tests/test_workflow_circuit_breaker.py
     gaps: ["SEC-08 watcher and model rate limits (policy rate_limits is data only)"]

@@ -82,6 +82,7 @@ from market_agent.workflow_production_application import (
 from market_agent.knowledge.context import NO_SUPPORT_SOURCE as KNOWLEDGE_NO_SUPPORT_SOURCE
 from market_agent.knowledge.context import knowledge_chunks_for
 from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
+from market_agent.evaluation.calibration import decision_features
 from market_agent.workflow_session import HarnessEventStore
 
 from deployment.host import plans
@@ -260,7 +261,16 @@ class CompletionCandidateFactory:
 
         observation = self._observation(plan, view, request, cited_records)
         accepted_hash, provenance_hash = confidence_snapshot_hashes(observation)
-        self._binder.bind(plan.run_id, accepted_hash, provenance_hash)
+        # EVAL-10: the raw confidence and decision-time features an
+        # ``outcomes`` artifact's calibrator scores (the same features the
+        # shadow worker records for future fits).
+        features = decision_features(
+            trigger_event=request.trigger_event, evidence_references=cited,
+            trade_symbol_context=request.trade_symbol_context, route_history=route,
+            snapshot_status=None if snapshot is None else str(snapshot.status),
+        )
+        self._binder.bind(plan.run_id, accepted_hash, provenance_hash,
+                          raw_confidence=float(decision.decision_confidence), features=features)
         return {"confidence_observation": observation, "confidence_artifact": self._binder.artifact}
 
     def _observation(self, plan: HarnessPlan, view: HarnessSessionView, request: WorkflowRequest,

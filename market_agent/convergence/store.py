@@ -49,7 +49,14 @@ _COLUMNS = (
     "mark_4h REAL", "mark_4h_at REAL",
     "mark_24h REAL", "mark_24h_at REAL",
     "outcome_status TEXT NOT NULL DEFAULT 'pending'",
+    # EVAL-10: the governed decision's calibration-only features (trigger
+    # trust, evidence count, snapshot cross-check status, degradation rung),
+    # JSON, for future calibration fits. Added after the first release.
+    "calibration_features_json TEXT NOT NULL DEFAULT '{}'",
 )
+# Columns added after the table first shipped: ``ALTER TABLE ... ADD COLUMN``
+# on an existing store (additive; old rows read back the default).
+_ADDED_COLUMNS = ("calibration_features_json TEXT NOT NULL DEFAULT '{}'",)
 
 
 class ComparisonStore:
@@ -67,6 +74,10 @@ class ComparisonStore:
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS shadow_decisions_created ON shadow_decisions(created_at)"
             )
+            existing = {row[1] for row in self._connection.execute("PRAGMA table_info(shadow_decisions)")}
+            for column in _ADDED_COLUMNS:
+                if column.split()[0] not in existing:
+                    self._connection.execute(f"ALTER TABLE shadow_decisions ADD COLUMN {column}")
 
     def close(self) -> None:
         with self._lock:
@@ -91,6 +102,7 @@ class ComparisonStore:
         mark_at_decision: Optional[float],
         error: str = "",
         created_at: Optional[float] = None,
+        calibration_features: Optional[Mapping[str, Any]] = None,
     ) -> None:
         row = {
             "workflow_id": workflow_id,
@@ -118,6 +130,7 @@ class ComparisonStore:
             "error": str(error or "")[:500],
             "mark_at_decision": mark_at_decision,
             "outcome_status": "pending" if mark_at_decision else "no_mark",
+            "calibration_features_json": json.dumps(dict(calibration_features or {}), sort_keys=True, default=str),
         }
         names = ", ".join(row)
         marks = ", ".join(f":{name}" for name in row)
@@ -136,6 +149,7 @@ class ComparisonStore:
         for row in result:
             row["legacy"] = json.loads(row.pop("legacy_json") or "{}")
             row["governed"] = json.loads(row.pop("governed_json") or "{}")
+            row["calibration_features"] = json.loads(row.pop("calibration_features_json", None) or "{}")
         return result
 
     def due_outcomes(self, now: float) -> List[Dict[str, Any]]:

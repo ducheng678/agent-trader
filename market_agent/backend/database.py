@@ -57,7 +57,9 @@ def _json_load(value: Any) -> Any:
 
 
 def _payload_fingerprint(payload: dict[str, Any]) -> str:
-    return hashlib.sha256(_json_dump(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    # The budget tenant is queue metadata (OBS-05), not part of the task's identity.
+    material = {key: value for key, value in dict(payload or {}).items() if key != "_budget_tenant"}
+    return hashlib.sha256(_json_dump(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _normalize_idempotency_key(value: str | None) -> str | None:

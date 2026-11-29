@@ -37,6 +37,7 @@ from market_agent.workflow_agent_driver import (
     AgentDriver, CacheRequest, CacheUsageObservationError as _EmbeddingObservationError,
 )
 from market_agent.prompt_bundles import default_agent_bundle
+from market_agent.ops import budget_ledger
 from market_agent.providers.policy import model_policy as active_model_policy
 from market_agent.workflow_agents.common import output_schemas, prompt_release_registry
 from market_agent.workflow_audit import AuditEvent, AuditPayload, AuditStore, AuditWriter
@@ -1043,6 +1044,13 @@ def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> t
     return tuple(disabled)
 
 
+def governed_client_for_tenant(client: Any, tenant: str) -> Any:
+    """``client`` (from :func:`budget_ledger.wrap_governed_model_client`) charged to ``tenant``."""
+    if isinstance(client, budget_ledger.BudgetedModelClient):
+        return budget_ledger.BudgetedModelClient(client.inner, tenant=tenant)
+    return budget_ledger.BudgetedModelClient(client, tenant=tenant)
+
+
 def _production_dependencies(
     *,
     settings: BackendSettings,
@@ -1074,7 +1082,12 @@ def _production_dependencies(
         disabled_downgrades=_ungated_fallback_tiers(settings, prompt_manager),
     )
     clock = _SystemClock()
-    model_client = OpenAIModelClient(
+    # OBS-05/OBS-06: shared-scope admission and spend recording around the
+    # provider client, plus response capture when DECISION_REPLAY_CAPTURE_PATH
+    # is set. The tier -> model-ID map (AGT-10 model policy) and the fallback
+    # tiers stay inside: every tier attempt the driver makes is admitted and
+    # recorded on its own, so a fallback cannot bypass the budget.
+    model_client = budget_ledger.wrap_governed_model_client(OpenAIModelClient(
         api_key=api_key,
         clock=clock.now,
         prompt_cache_prefix=settings.prompt_cache_namespace,
@@ -1083,7 +1096,7 @@ def _production_dependencies(
             DriverModelTier.TERRA: settings.workflow_terra_model_id,
             DriverModelTier.LUNA: settings.workflow_luna_model_id,
         },
-    )
+    ))
     embedding_client = OpenAIEmbeddingClient(
         api_key=api_key,
         model_id=settings.embedding_model_id,
@@ -1103,6 +1116,10 @@ def _production_dependencies(
         *, cancellation_check: Callable[[], bool] = lambda: False,
     ) -> AgentDriver:
         owner_fence = current_execution_fence()
+        # The budget tenant is bound by the host (API principal, ``shadow``)
+        # on the thread that builds the driver; graph workers may run on
+        # other threads, so it is captured here rather than read per call.
+        run_model_client = governed_client_for_tenant(model_client, budget_ledger.current_tenant(tenant_id))
         embedding_allowance_lock = threading.Lock()
         embedding_attempts_remaining = 1 if semantic_cache is not None else 0
 
@@ -1163,7 +1180,7 @@ def _production_dependencies(
             return CacheRequest(metadata=metadata, vector=vector, embedding_cost_usd=cost)
 
         return AgentDriver(
-            model_client=model_client,
+            model_client=run_model_client,
             audit_observer=audit_writer,
             clock=clock,
             random=random.SystemRandom(),

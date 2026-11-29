@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute ``bundle_digest`` of prompt bundles under prompts/agents and prompts/live.
+"""Recompute ``bundle_digest`` of prompt bundles under prompts/agents, prompts/live and prompts/support.
 
     python scripts/prompts/seal_bundle.py prompts/live/live-r3.json   # seal one
     python scripts/prompts/seal_bundle.py --check                     # CI: all sealed
@@ -27,11 +27,13 @@ from market_agent.prompt_bundles import (  # noqa: E402
     parse_agent_bundle,
     parse_live_bundle,
 )
+from market_agent.support_prompts import SUPPORT_BUNDLE_DIRECTORY, parse_support_bundle  # noqa: E402
 
 
 def _bundles() -> list[Path]:
     return sorted([*(PROMPTS_ROOT / AGENT_BUNDLE_DIRECTORY).glob("*.json"),
-                   *(PROMPTS_ROOT / LIVE_BUNDLE_DIRECTORY).glob("*.json")])
+                   *(PROMPTS_ROOT / LIVE_BUNDLE_DIRECTORY).glob("*.json"),
+                   *(PROMPTS_ROOT / SUPPORT_BUNDLE_DIRECTORY).glob("*.json")])
 
 
 def render(content: dict) -> str:
@@ -43,6 +45,8 @@ def render(content: dict) -> str:
 def _validate(path: Path, content: dict) -> None:
     if path.parent.name == AGENT_BUNDLE_DIRECTORY:
         parse_agent_bundle(content)
+    elif path.parent.name == SUPPORT_BUNDLE_DIRECTORY:
+        parse_support_bundle(content)
     else:
         parse_live_bundle(content)
 

@@ -62,6 +62,7 @@ from market_agent.backend.errors import (
 )
 from market_agent.backend.observability import current_request_id, request_context
 from market_agent.workflow_tracing import TraceContext, TraceId
+from market_agent.ops import budget_ledger
 from market_agent.ops.structured_logging import redact, redact_logger_handlers, redact_text
 from market_agent.workflow_capabilities import CapabilityDeniedError, InMemoryNonceStore
 from market_agent.workflow_contracts import WorkflowRequest, WorkflowResult
@@ -547,7 +548,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         task_name: str,
         body: TaskSubmissionRequest,
         idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
-        _: Principal = Depends(require_scope("tasks:write")),
+        principal: Principal = Depends(require_scope("tasks:write")),
     ) -> TaskAcceptedResponse:
         if task_name == "execute_harness_workflow":
             raise AuthorizationError(
@@ -561,12 +562,15 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                     "legacy generate_playbook API is disabled; use /v1/workflows"
                 )
             task_payload["trace_id"] = get_request_trace(request).trace_id
-        submission = resolved_container.task_queue.submit(
-            task_name,
-            task_payload,
-            idempotency_key=idempotency_key,
-            request_id=get_request_trace(request).trace_id,
-        )
+        # OBS-05: the principal is the budget tenant; the queue carries it to the worker thread.
+        with budget_ledger.tenant_scope(principal.name):
+            submission = resolved_container.task_queue.submit(
+                task_name,
+                task_payload,
+                idempotency_key=idempotency_key,
+                request_id=get_request_trace(request).trace_id,
+                tenant=principal.name,
+            )
         return TaskAcceptedResponse(
             job_id=submission.job.job_id,
             status=submission.job.status,
@@ -578,7 +582,7 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         request: Request,
         body: WorkflowSubmissionRequest,
         idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
-        _: Principal = Depends(require_scope("workflows:write")),
+        principal: Principal = Depends(require_scope("workflows:write")),
     ) -> WorkflowAcceptedResponse:
         kernel = require_harness()
         require_harness_workflow()
@@ -619,12 +623,14 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                 "trace_id": trace_id,
             })
         try:
-            submission = resolved_container.task_queue.submit(
-                "execute_harness_workflow",
-                workflow_request.model_dump(mode="json"),
-                idempotency_key=run_id,
-                request_id=trace_id,
-            )
+            with budget_ledger.tenant_scope(principal.name):
+                submission = resolved_container.task_queue.submit(
+                    "execute_harness_workflow",
+                    workflow_request.model_dump(mode="json"),
+                    idempotency_key=run_id,
+                    request_id=trace_id,
+                    tenant=principal.name,
+                )
         except Exception:
             if created:
                 # Do not leave an admitted run permanently stranded when the
@@ -807,8 +813,10 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         nonce_id = approval_nonce_id(request)
 
         def decide() -> dict[str, Any]:
-            outcome = gateway.approve(approval_id, principal=principal.name, quote=quote, note=body.get("note", ""),
-                                      nonce_id=nonce_id, strict=strict)
+            with budget_ledger.tenant_scope(principal.name):
+                outcome = gateway.approve(approval_id, principal=principal.name, quote=quote,
+                                          note=body.get("note", ""), nonce_id=nonce_id, strict=strict,
+                                          tenant=principal.name)
             security.audit.write("approval_approved", principal=principal.name, action="approval.approve",
                                  trace_id=trace_id)
             return redact(outcome.record.public())
