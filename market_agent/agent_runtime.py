@@ -69,9 +69,24 @@ from market_agent.memory_state import MemoryStateMixin
 from market_agent.model_routing import ModelRoutingMixin, normalize_reasoning_effort
 from market_agent.passive_workflow import PassiveWorkflowMixin
 from market_agent.prompt_context import PromptContextMixin
+from market_agent.prompt_rollout import LivePromptSelector
+from market_agent.providers.fallback import FallbackGate
+from market_agent.providers.policy import model_policy
 from market_agent.retrieval_rag import RetrievalRAGMixin
 from market_agent.structured_outputs import StructuredOutputMixin, validate_playbook
 from market_agent.tool_calling import ToolCallingMixin
+
+def gate_live_fallback_model(model: str, prompt_digest: str) -> str:
+    """The fallback model if the evaluation gate allows it for this prompt release, else ``""``."""
+
+    if not model:
+        return ""
+    decision = FallbackGate().check(prompt_digest, model)
+    if not decision.allowed:
+        print_line(f"[openai_fallback_disabled] model={model} reason={decision.reason}")
+        return ""
+    return model
+
 
 class DiscretionaryLLMEngine(
     ModelRoutingMixin,
@@ -94,6 +109,11 @@ class DiscretionaryLLMEngine(
             raise RuntimeError("Missing LangChain dependencies. Install: pip install -r requirements.txt") from exc
         self.client = LangChainResponsesRuntime(api_key=api_key)
         self.llm_workflow = LLMWorkflow()
+        # AGT-09: the prompt release this engine serves (active, or canary per
+        # trace). Strict mode refuses to start when its text does not match
+        # prompts/MANIFEST.sha256 or the digest recorded at its rollout.
+        self.live_prompt_selector = LivePromptSelector.from_env()
+        policy = model_policy()
         self.active_openai_request_timeout_seconds = max(1.0, float(os.getenv("OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "180")) or 180.0))
         self.passive_openai_request_timeout_seconds = max(1.0, float(os.getenv("OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60")) or 60.0))
         self.openai_max_attempts = max(1, int(os.getenv("OPENAI_MAX_ATTEMPTS", "3") or 3))
@@ -103,14 +123,20 @@ class DiscretionaryLLMEngine(
         self.openai_retry_max_delay_seconds = max(0.0, float(os.getenv("OPENAI_RETRY_MAX_DELAY_SECONDS", "30") or 30.0))
         self.openai_breaker_failure_threshold = max(1, int(os.getenv("OPENAI_BREAKER_FAILURE_THRESHOLD", "5") or 5))
         self.openai_breaker_cooldown_seconds = max(0.0, float(os.getenv("OPENAI_BREAKER_COOLDOWN_SECONDS", "60") or 60.0))
-        self.openai_fallback_model = str(os.getenv("OPENAI_FALLBACK_MODEL", "gpt-5.4-mini") or "").strip()
+        # AGT-10: defaults come from config/model_policy.json; a fallback model
+        # serves only with an evaluation report for (prompt digest, model) in
+        # strict mode.
+        self.openai_fallback_model = gate_live_fallback_model(
+            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
+            self.live_prompt_selector.active.bundle_digest,
+        )
         self.openai_fallback_phases = frozenset(
             item.strip()
             for item in str(os.getenv("OPENAI_FALLBACK_PHASES", "market_news_context") or "").split(",")
             if item.strip()
         )
-        self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", "gpt-5.4")
-        self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", "gpt-5.4")
+        self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
+        self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
         self.prompt_cache_enabled = str(os.getenv("OPENAI_PROMPT_CACHE_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
         self.prompt_cache_key_prefix = str(os.getenv("OPENAI_PROMPT_CACHE_KEY_PREFIX", "market-agent") or "market-agent").strip()
         self.symbol = ""

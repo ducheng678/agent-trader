@@ -29,6 +29,7 @@ from market_agent.backend.api_contracts import (
     WorkflowEventListResponse,
     WorkflowEventResponse,
     PromptReleaseActivationResponse,
+    PromptRolloutResponse,
     PromptReleaseResponse,
     WorkflowStatusResponse,
     WorkflowSubmissionRequest,
@@ -490,6 +491,40 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         current = prompt_release_response(manager)
         return PromptReleaseActivationResponse(**current.model_dump(), action=activation.action,
                                                previous_release_id=activation.previous_release_id)
+
+    def prompt_rollout_response(manager: Any) -> PromptRolloutResponse:
+        state = manager.rollout.state()
+        return PromptRolloutResponse(track=state.track, active=state.active, previous=state.previous,
+                                     shadow=state.shadow, canary=state.canary,
+                                     canary_fraction=state.canary_fraction)
+
+    @app.get("/v1/prompt-releases/rollout", response_model=PromptRolloutResponse, tags=["prompts"])
+    def prompt_rollout_state(_: Principal = Depends(require_scope("prompts:read"))) -> PromptRolloutResponse:
+        return prompt_rollout_response(require_prompt_manager())
+
+    @app.post("/v1/prompt-releases/{release_id}:shadow", response_model=PromptRolloutResponse, tags=["prompts"])
+    def shadow_prompt_release(request: Request, release_id: str,
+                              principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
+        require_admin_capability(request, "prompt.shadow", principal)
+        manager = require_prompt_manager()
+        manager.begin_shadow(release_id)
+        return prompt_rollout_response(manager)
+
+    @app.post("/v1/prompt-releases/{release_id}:canary", response_model=PromptRolloutResponse, tags=["prompts"])
+    def canary_prompt_release(request: Request, release_id: str, fraction: float,
+                              principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
+        require_admin_capability(request, "prompt.canary", principal)
+        manager = require_prompt_manager()
+        manager.begin_canary(release_id, fraction)
+        return prompt_rollout_response(manager)
+
+    @app.post("/v1/prompt-releases/{release_id}:abort", response_model=PromptRolloutResponse, tags=["prompts"])
+    def abort_prompt_rollout(request: Request, release_id: str,
+                             principal: Principal = Depends(require_scope("prompts:admin"))) -> PromptRolloutResponse:
+        require_admin_capability(request, "prompt.abort", principal)
+        manager = require_prompt_manager()
+        manager.abort_rollout(release_id)
+        return prompt_rollout_response(manager)
 
     @app.post("/v1/prompt-releases:rollback", response_model=PromptReleaseActivationResponse, tags=["prompts"])
     def rollback_prompt_release(request: Request,

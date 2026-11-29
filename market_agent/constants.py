@@ -35,13 +35,7 @@ MANAGEMENT_QUERY_OMIT_MARKET_SPEC_FIELDS = {
     "margin_used",
 }
 
-DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M = {
-    "gpt-5.4": {"input": 1.25, "cached_input": 0.125, "output": 10.00},
-    "gpt-5.4-mini": {"input": 0.25, "cached_input": 0.025, "output": 2.00},
-    "gpt-5-mini": {"input": 0.25, "cached_input": 0.025, "output": 2.00},
-    "gpt-5": {"input": 1.25, "cached_input": 0.125, "output": 10.00},
-}
-DEFAULT_OPENAI_WEB_SEARCH_TOOL_PRICE_USD_PER_1K = 10.00
+# Model and tool prices live in config/model_policy.json (AGT-10).
 
 DEFAULT_CHART_IMAGE_LAYOUT_WIDTH_PX = 680
 DEFAULT_CHART_IMAGE_LAYOUT_HEIGHT_PX = 320

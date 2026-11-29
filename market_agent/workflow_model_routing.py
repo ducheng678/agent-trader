@@ -5,6 +5,8 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Mapping
 
+from market_agent.providers.policy import model_policy
+
 
 class UnknownWorkflowNodeError(ValueError):
     pass
@@ -12,13 +14,22 @@ class UnknownWorkflowNodeError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ModelRouteTier:
+    """One routing tier. The model ID and effort come from ``config/model_policy.json`` (AGT-10).
+
+    ``effort`` is the policy's effort for the model, or ``None`` where the
+    policy sends none. The OpenAI tiers carry ``None``: the old table held
+    low/medium/high but no caller ever sent it, effort support for these IDs
+    is unverified, and sending it would change decisions without an
+    evaluation. A provider adapter sends a non-null effort.
+    """
+
     model: str
-    effort: str
+    effort: str | None = None
 
     def __post_init__(self) -> None:
-        if self.model not in {"gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"}:
+        if self.model not in set(model_policy().workflow_tiers.values()):
             raise ValueError("unknown workflow model")
-        if self.effort not in {"low", "medium", "high"}:
+        if self.effort is not None and self.effort not in {"low", "medium", "high"}:
             raise ValueError("invalid workflow effort")
 
 
@@ -85,9 +96,16 @@ def _policy(
     )
 
 
-LUNA = ModelRouteTier("gpt-5.6-luna", "low")
-TERRA = ModelRouteTier("gpt-5.6-terra", "medium")
-SOL = ModelRouteTier("gpt-5.6-sol", "high")
+def _tier(name: str) -> ModelRouteTier:
+    policy = model_policy()
+    model_id = policy.workflow_model_id(name)
+    effort = policy.model(model_id).effort
+    return ModelRouteTier(model_id, effort if effort in {"low", "medium", "high"} else None)
+
+
+LUNA = _tier("luna")
+TERRA = _tier("terra")
+SOL = _tier("sol")
 
 
 _POLICIES: Mapping[str, AgentExecutionPolicy] = MappingProxyType(

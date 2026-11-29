@@ -218,6 +218,13 @@ def pinned_models() -> List[Tuple[str, str]]:
     from market_agent.workflow_model_routing import policies
 
     found: List[Tuple[str, str]] = []
+    # AGT-10: config/model_policy.json is the single source of model IDs.
+    try:
+        policy_file = ROOT / "config" / "model_policy.json"
+        for model_id in json.loads(policy_file.read_text(encoding="utf-8")).get("models", {}):
+            found.append((model_id, "config/model_policy.json"))
+    except (OSError, ValueError):
+        pass
     for policy in policies().values():
         for tier in policy.tiers:
             found.append((tier.model, "market_agent/workflow_model_routing.py"))

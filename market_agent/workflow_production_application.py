@@ -36,6 +36,8 @@ from market_agent.workflow_agent_contracts import ModelTier as DriverModelTier
 from market_agent.workflow_agent_driver import (
     AgentDriver, CacheRequest, CacheUsageObservationError as _EmbeddingObservationError,
 )
+from market_agent.prompt_bundles import default_agent_bundle
+from market_agent.providers.policy import model_policy as active_model_policy
 from market_agent.workflow_agents.common import output_schemas, prompt_release_registry
 from market_agent.workflow_audit import AuditEvent, AuditPayload, AuditStore, AuditWriter
 from market_agent.workflow_capabilities import CapabilityGrant, CapabilityIssuer, CapabilityScope
@@ -493,6 +495,8 @@ class ProductionWorkflowApplication:
             ),
             "semantic_embedding_attempt_limit": dependencies.semantic_embedding_attempt_limit,
             "pricing_version": WORKFLOW_PRICING_VERSION,
+            # AGT-10: the versioned model policy file is part of what is evaluated.
+            "model_policy_digest": active_model_policy().digest,
         }
         return EvaluationBinding(
             code_revision=self._evaluation_code_revision,
@@ -577,7 +581,7 @@ class ProductionWorkflowApplication:
         admitted_trace = request.trace_id
         bound_tenant = _bind_tenant(tenant_id, dependencies.settings.tenant_id)
         prompt_pin, prompt_release_digest = _capture_workflow_prompt_pin(
-            dependencies.prompt_release_manager
+            dependencies.prompt_release_manager, request.workflow_id,
         )
         _trace_component(dependencies.trace_observability, request, "agent_started", "started", "coordinator")
         self._remember_prompt_binding(request, prompt_pin, prompt_release_digest)
@@ -969,26 +973,74 @@ class ProductionWorkflowApplication:
         return _generic_playbook(result, request), _render_report(result, mode, tenant)
 
 
-def _capture_workflow_prompt_pin(manager: Any) -> tuple[WorkflowPromptPin | None, str]:
-    """Freeze the active base release and every executable prompt component."""
+def _agent_bundle_for(release_id: str) -> Any:
+    """The release's own agent bundle when it ships one (the evaluation gate
+    computes digests from a bare pin), otherwise the bootstrap bundle."""
 
-    current = manager.current()
+    from market_agent.prompt_bundles import AGENT_BUNDLE_DIRECTORY, PROMPTS_ROOT, load_agent_bundle
+
+    if (PROMPTS_ROOT / AGENT_BUNDLE_DIRECTORY / f"{release_id}.json").is_file():
+        return load_agent_bundle(release_id)
+    return default_agent_bundle()
+
+
+def _capture_workflow_prompt_pin(manager: Any, routing_key: str | None = None) -> tuple[WorkflowPromptPin | None, str]:
+    """Freeze the selected base release and every executable prompt component.
+
+    AGT-09: the release is the canary for its share of ``routing_key`` values
+    (the workflow ID), otherwise the active one, and the agent prompts come
+    from that release's bundle in ``prompts/agents/``, so activation and
+    rollback switch the agent prompts together with the base release.
+    """
+
+    select = getattr(manager, "select", None)
+    current = select(routing_key) if routing_key and callable(select) else manager.current()
     if not isinstance(current, PromptPin):
         # Lightweight test/legacy compositions expose only a release digest.
         digest = getattr(current, "release_digest", None)
         if type(digest) is not str:
             raise RuntimeError("active prompt release is unavailable")
         return None, digest
+    components_for = getattr(manager, "components", None)
+    bundle = components_for(current.release_id) if callable(components_for) else _agent_bundle_for(current.release_id)
     schemas = {item.schema_id: item.digest for item in output_schemas()}
-    components = [
-        (release, schemas[release.release_id])
-        for release in prompt_release_registry().releases
-    ]
-    reflection_schema = reflection_output_schema()
-    components.append((reflection_release(), reflection_schema.digest))
-    components.append((informational_release(), informational_output_schema().digest))
-    pin = WorkflowPromptPin.capture(current, tuple(components))
+    schemas[reflection_output_schema().schema_id] = reflection_output_schema().digest
+    schemas[informational_output_schema().schema_id] = informational_output_schema().digest
+    expected = {release.release_id for release in prompt_release_registry().releases}
+    expected |= {reflection_release().release_id, informational_release().release_id}
+    if {release.release_id for release in bundle.releases} != expected:
+        raise RuntimeError("the prompt release's agent bundle does not cover every workflow agent")
+    components = tuple((release, schemas[release.release_id]) for release in bundle.releases)
+    pin = WorkflowPromptPin.capture(current, components)
     return pin, pin.release_digest
+
+
+def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> tuple[DriverModelTier, ...]:
+    """AGT-10: downgrade tiers whose model lacks an evaluation report for the active prompt digest.
+
+    In strict mode a fallback tier serves only with a signed, release-eligible
+    report for (workflow prompt digest, that tier's model ID); see
+    :mod:`market_agent.providers.fallback`. Outside strict mode every tier
+    stays available.
+    """
+
+    from market_agent.providers.fallback import FallbackGate
+
+    gate = FallbackGate()
+    if not gate.strict:
+        return ()
+    _pin, digest = _capture_workflow_prompt_pin(prompt_manager)
+    model_ids = {
+        DriverModelTier.SOL: settings.workflow_sol_model_id,
+        DriverModelTier.TERRA: settings.workflow_terra_model_id,
+        DriverModelTier.LUNA: settings.workflow_luna_model_id,
+    }
+    disabled = []
+    for name in active_model_policy().workflow_fallback_tiers:
+        tier = DriverModelTier(name)
+        if not gate.allowed(digest, (model_ids[tier],))[0].allowed:
+            disabled.append(tier)
+    return tuple(disabled)
 
 
 def _production_dependencies(
@@ -1019,6 +1071,7 @@ def _production_dependencies(
     fallback = FallbackPolicy(
         (DriverModelTier.SOL, DriverModelTier.TERRA, DriverModelTier.LUNA),
         knowledge_base=local_knowledge_base or LocalKnowledgeBase(),
+        disabled_downgrades=_ungated_fallback_tiers(settings, prompt_manager),
     )
     clock = _SystemClock()
     model_client = OpenAIModelClient(

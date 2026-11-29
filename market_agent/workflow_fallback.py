@@ -39,9 +39,13 @@ class FallbackPolicy:
     """Return only the next lower tier, local knowledge, or the fixed abstention."""
 
     def __init__(
-        self, permitted_tiers: Iterable[ModelTier], *, knowledge_base: LocalKnowledgeBase | None = None
+        self, permitted_tiers: Iterable[ModelTier], *, knowledge_base: LocalKnowledgeBase | None = None,
+        disabled_downgrades: Iterable[ModelTier] = (),
     ) -> None:
         self._tiers = tuple(permitted_tiers)
+        # AGT-10: tiers whose model has no evaluation report for the active
+        # prompt digest never serve as a downgrade target (strict mode).
+        self._disabled = frozenset(ModelTier(item) for item in disabled_downgrades)
         if len(set(self._tiers)) != len(self._tiers):
             raise ValueError("fallback model tiers cannot repeat")
         expected_order = tuple(tier for tier in (ModelTier.SOL, ModelTier.TERRA, ModelTier.LUNA) if tier in self._tiers)
@@ -60,8 +64,9 @@ class FallbackPolicy:
         if current not in self._tiers:
             return Abstain()
         current_index = self._tiers.index(current)
-        if current_index + 1 < len(self._tiers):
-            return Downgrade(self._tiers[current_index + 1])
+        for candidate in self._tiers[current_index + 1:]:
+            if candidate not in self._disabled:
+                return Downgrade(candidate)
         if self._knowledge_base is not None:
             return UseLocalKnowledge()
         return Abstain()

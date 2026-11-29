@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
 
+from market_agent.providers.policy import model_policy
+
 
 class ProviderResponseError(RuntimeError):
     """The provider answered with a failed response (``response.error``), typed by its code.
@@ -228,6 +230,12 @@ class LangChainResponsesRuntime:
 
     def create(self, *, timeout: float, **create_kwargs: Any) -> LangChainResponse:
         model_name = str(create_kwargs["model"])
+        # AGT-10: this runtime speaks the OpenAI Responses API only. A model the
+        # policy assigns to another provider goes through market_agent.providers.
+        entry = model_policy().models.get(model_name)
+        if entry is not None and entry.provider != "openai":
+            raise ValueError(f"model {model_name} belongs to provider {entry.provider}; "
+                             "the live Responses runtime serves OpenAI models only")
         model_options: Dict[str, Any] = {
             "api_key": self.api_key,
             "use_responses_api": True,

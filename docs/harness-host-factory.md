@@ -50,7 +50,7 @@ working host from repository code only.
 | Signer | `deployment/host/signers.py` | `ReceiptSigner` protocol (RSA-2048 PKCS#1 v1.5 / SHA-256). `FileKeyReceiptSigner` reads `MARKET_AGENT_HARNESS_SIGNING_KEY_FILE` (owner-only, the `key_custody` rule) with `MARKET_AGENT_HARNESS_SIGNING_KEY_ID`. `KmsReceiptSigner` delegates to a `KmsSigningClient` (`sign_digest`, `public_key_pem`) and re-verifies each signature. In a strict environment (`security.environment.is_strict`) startup fails unless the signer's public key is trusted; a relaxed development environment self-trusts it with a warning. |
 | Receipt issuer | `deployment/host/receipt_issuer.py` | Folds snapshots from the event store and signs `canonical_authority_signing_bytes`. |
 | Confidence | `deployment/host/confidence.py`, `make_confidence_artifact.py`, `confidence_parameters.json` | Signed artifact made from an explicit parameter file. It is **not a calibration**: `calibration_basis: "uncalibrated-reference"`, bound into `dataset_hash` and therefore the signature. Coefficients sum to the existing 0.85 success threshold (thresholds unchanged), so a run succeeds only when every evidence, source, output and risk target is met. The per-run gate keeps its evidence and risk hard gates closed until the completion factory binds that run's evidence hashes. |
-| Completion candidates | `deployment/host/completion.py` | Re-checks independently: identity and request digest; a known long/short playbook whose route passed risk and assembly; any guardian verdict allowed it; every cited evidence ID exists in the request's screened context (rebuilt with the production context builder and Ingest Sentinel), is not withheld, has its own timestamp, is not later than the run's creation time and not older than `WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS`; the deterministic risk gate accepts the playbook against the request's market-data freshness. Otherwise `derive` returns `None` and the kernel gets `{}` (DEGRADED, no trade). |
+| Completion candidates | `deployment/host/completion.py` | Re-checks independently: identity and request digest; a known long/short playbook whose route passed risk and assembly; any guardian verdict allowed it; every cited evidence ID exists in the request's screened context (rebuilt with the production context builder and Ingest Sentinel), is not withheld, has its own timestamp, is not later than the run's creation time and not older than `WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS`; cited market snapshot records are rebuilt from the request and a `conflict` snapshot supports no playbook; the deterministic risk gate accepts the playbook against the request's market-data freshness and the snapshot mark. Otherwise `derive` returns `None` and the kernel gets `{}` (DEGRADED, no trade). |
 | Event store | `bindings.py` | `SQLiteHarnessEventStore` at `MARKET_AGENT_HARNESS_EVENT_STORE_PATH`. |
 
 Key material and artifact for development or staging:
@@ -99,6 +99,8 @@ terminal receipt, the second `degraded` / no trade.
    key service.
 4. **Event store.** The reference host uses SQLite; a standby or second worker
    needs a shared, durable Harness event store.
-5. **Evidence.** The factory trusts only the request's screened context; once
-   market data tools exist (AGT-02) it must also verify their `data_source`
-   and `as_of` records.
+5. **Evidence.** The factory trusts only the request's screened context and
+   the AGT-02 market snapshot it rebuilds from the request (a `conflict`
+   snapshot supports no playbook; entry is checked against the snapshot mark).
+   A production host whose market data comes from another source must rebuild
+   and check that source's `data_source` and `as_of` records the same way.

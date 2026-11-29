@@ -46,6 +46,12 @@ jobs:
       # (the Docker image); it must list exactly the git-tracked manifests.
       - name: Prompt manifest digest matches the git-tracked manifests
         run: python scripts/prompts/manifest_digest.py --check
+      # AGT-09: every agent and live prompt bundle is sealed and valid.
+      - name: Prompt bundles are sealed
+        run: python scripts/prompts/seal_bundle.py --check
+      # AGT-11: documentation never links to a file that does not exist.
+      - name: Documentation links resolve
+        run: python scripts/docs/check_links.py
 
   alert-rules:
     name: alert rules (promtool)

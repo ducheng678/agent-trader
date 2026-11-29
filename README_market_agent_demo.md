@@ -1,50 +1,66 @@
-# Event-driven OpenAI + Hyperliquid demo
+# Event-driven trader: quick start
 
-This demo reads the `events.jsonl` file produced by your existing watcher stack, sends each new event to the OpenAI Responses API, gets back a structured trading decision, and optionally places an order on Hyperliquid.
+The event-driven trader is `unified_market_agent.py`. It tails the
+`events.jsonl` file written by the watcher stack, asks the model for a
+playbook through the live engine (`market_agent/agent_runtime.py`), and,
+only when live trading is switched on, places orders on Hyperliquid through
+the pre-trade risk guard. An earlier standalone demo script
+(`event_driven_hyperliquid_demo.py`, with `watch_free_sources_modular_v2.py`
+and `.env.market_agent.example`) no longer exists; this page describes the
+code that replaced it.
 
 ## What it does
 
-- Watches `data/free_sources_watch/events.jsonl` by default.
-- Uses `gpt-5.4` by default.
-- Supports three modes:
-  - `off`: never uses web search.
-  - `hybrid`: fast pass first, then uses web search only when needed.
-  - `always`: every decision is verified with web search.
-- Defaults to `ENABLE_LIVE_TRADING=false`, so it only prints decisions until you are comfortable.
+- Reads `data/free_sources_watch/events.jsonl` by default (`EVENTS_JSONL_PATH`).
+- Passive trigger events and the news-context event tape pass the Ingest
+  Sentinel (`market_agent/security/ingest_sentinel.py`) before they reach a
+  prompt, and enter it inside a data-only block (`market_agent/security/framing.py`).
+- The decision model comes from `config/model_policy.json` (`live.active_model`
+  and `live.passive_model`, currently `gpt-5.4`); `OPENAI_ACTIVE_MODEL` and
+  `OPENAI_PASSIVE_MODEL` override it. The prompt text is the versioned release
+  in `prompts/live/`.
+- Web search mode (`OPENAI_SEARCH_MODE`, per path `OPENAI_ACTIVE_SEARCH_MODE` /
+  `OPENAI_PASSIVE_SEARCH_MODE`) is one of `off`, `context_only` (default) or
+  `always`.
+- `ENABLE_LIVE_TRADING=false` is the default: decisions are printed, not traded.
 
 ## Install
 
-```bash
-pip install openai python-dotenv pydantic hyperliquid-python-sdk eth-account
-```
-
-## Run order
-
-First terminal:
+Python 3.11, from the repository root:
 
 ```bash
-python watch_free_sources_modular_v2.py
+python -m venv .venv && source .venv/bin/activate
+python -m pip install --require-hashes -r requirements.lock
+cp .env.example .env   # every variable the code reads, with its default
 ```
 
-Second terminal:
+## Run
+
+First terminal (watchers):
 
 ```bash
-cp .env.market_agent.example .env
-python event_driven_hyperliquid_demo.py
+python watch_free_sources_modular.py
 ```
 
-## Recommended production choice
+Second terminal (trader):
 
-For trading, use `OPENAI_SEARCH_MODE=hybrid`.
+```bash
+python unified_market_agent.py
+```
 
-Why:
-- `off` is fastest, but it cannot cross-check ambiguous or second-hand headlines.
-- `always` is safer than `off`, but it adds latency to every event.
-- `hybrid` gives you a fast first reaction and only spends extra time when the event is ambiguous, low-confidence, or from a less-trusted source.
+For supervised deployment (Docker compose or systemd units with restart and
+health checks) see [deploy/README.md](deploy/README.md).
 
-## Important
+## Before trading real money
 
-- Keep `ENABLE_LIVE_TRADING=false` until you have verified the whole pipeline.
-- Start with Hyperliquid `testnet` first.
-- The model should decide direction and confidence; hard risk caps should still live in code.
-- This demo uses market orders via the Hyperliquid SDK convenience method.
+- Keep `ENABLE_LIVE_TRADING=false` until the whole pipeline has run dry.
+- Live trading requires `HYPERLIQUID_NETWORK` set explicitly; start on `testnet`.
+- Hard limits live in code, not in the prompt: the pre-trade guard
+  (`market_agent/execution/risk_guard.py`, `RISK_*` variables) checks every
+  exposure-increasing order, and `python -m market_agent.execution halt|resume|status|cancel-all|flatten`
+  is the kill switch.
+- The trader uses market orders with a client order ID, and records each one
+  in the order journal (`market_agent/execution/order_journal.py`).
+
+The production plan, including shadow and canary for the governed workflow,
+is in [docs/PRODUCTION_BLUEPRINT.md](docs/PRODUCTION_BLUEPRINT.md).

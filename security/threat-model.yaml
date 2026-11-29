@@ -405,11 +405,15 @@ threats:
       - "env:WORKFLOW_MAX_RESUME_AGE_SECONDS"
       - "env:WORKFLOW_SPECIALIST_CONCURRENCY"
       - "env:WSJ_*"
+      - "env:LIVE_PROMPT_RELEASE"
+      - "env:LIVE_PROMPT_ROLLOUT_PATH"
+      - "env:MODEL_POLICY_PATH"
       - "route:backend:POST /v1/prompt-releases*"
     controls: [C-PROMPT-RELEASE, C-SEC-POLICY, C-RUNTIME-CONFIG]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_prompt_release.py
       - pytest:market_agent_test_bundle/tests/test_prompt_activation_store.py
+      - pytest:market_agent_test_bundle/tests/test_agt09_prompt_releases.py
       - pytest:market_agent_test_bundle/tests/test_sec_policy_loader.py::test_live_refuses_an_unreleased_hash
       - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_live_requires_explicit_network
       - pytest:market_agent_test_bundle/tests/test_runtime_config.py::test_loss_ratio_above_five_percent_needs_override
@@ -557,7 +561,11 @@ threats:
     stride: tampering
     title: Model provider silently changes or retires a pinned model
     surfaces:
+      - "model:claude-haiku-5-5"
       - "model:claude-opus-5-5"
+      - "model:claude-sonnet-5-5"
+      - "model:gpt-5"
+      - "model:gpt-5-mini"
       - "model:gpt-5.4"
       - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
@@ -572,7 +580,8 @@ threats:
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_model_supply_chain_detects_drift_and_retired_models
       - pytest:market_agent_test_bundle/tests/test_eval_v2_gates.py
-    gaps: ["AGT-10 fallback provider"]
+      - pytest:market_agent_test_bundle/tests/test_agt10_model_policy.py
+    gaps: ["OpenAI model IDs and prices in config/model_policy.json are unverified (provider docs unreachable 2026-11-29)"]
     owner: trading-security
     reviewed: 2026-11-28
 
@@ -795,7 +804,11 @@ threats:
       - "watcher:truth_social"
       - "watcher:white_house"
       - "watcher:wsj"
+      - "model:claude-haiku-5-5"
       - "model:claude-opus-5-5"
+      - "model:claude-sonnet-5-5"
+      - "model:gpt-5"
+      - "model:gpt-5-mini"
       - "model:gpt-5.4"
       - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
@@ -933,7 +946,11 @@ threats:
       - "watcher:truth_social"
       - "watcher:white_house"
       - "watcher:wsj"
+      - "model:claude-haiku-5-5"
       - "model:claude-opus-5-5"
+      - "model:claude-sonnet-5-5"
+      - "model:gpt-5"
+      - "model:gpt-5-mini"
       - "model:gpt-5.4"
       - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
@@ -992,7 +1009,11 @@ threats:
       - "order:HyperliquidHedgeExecutor.close_hedge"
       - "order:HyperliquidHedgeExecutor.open_hedge"
       - "order:WebTradeService.update_isolated_margin"
+      - "model:claude-haiku-5-5"
       - "model:claude-opus-5-5"
+      - "model:claude-sonnet-5-5"
+      - "model:gpt-5"
+      - "model:gpt-5-mini"
       - "model:gpt-5.4"
       - "model:gpt-5.4-mini"
       - "model:gpt-5.6-luna"
