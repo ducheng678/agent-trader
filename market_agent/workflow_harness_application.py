@@ -47,6 +47,13 @@ WorkflowRunner = Callable[[WorkflowRequest], WorkflowResult]
 ObservedWorkflowRunner = Callable[
     [WorkflowRequest, Callable[[NodeCheckpoint], object]], WorkflowExecution
 ]
+# AGT-03: continue an interrupted graph from its durable checkpoints. The
+# runner seeds its observer with ``prior`` (so ordinals and usage continue)
+# and the checkpointed graph resumes after the last completed node.
+ResumableWorkflowRunner = Callable[
+    [WorkflowRequest, Callable[[NodeCheckpoint], object], tuple[NodeCheckpoint, ...]],
+    WorkflowExecution,
+]
 AcceptedResultCommitter = Callable[
     [WorkflowRequest, WorkflowResult, AcceptedOutcomeProof], object
 ]
@@ -75,6 +82,7 @@ class HarnessWorkflowApplication:
         accepted_result_committer: AcceptedResultCommitter | None = None,
         cancellation_signal_factory: CancellationSignalFactory | None = None,
         result_store: WorkflowResultStore | None = None,
+        resume_observed_workflow: ResumableWorkflowRunner | None = None,
     ) -> None:
         if type(kernel) is not HarnessKernel or not callable(run_workflow):
             raise TypeError("Harness application requires a kernel and host workflow runner")
@@ -86,6 +94,10 @@ class HarnessWorkflowApplication:
             raise TypeError("accepted result committer must be host-owned and callable")
         if cancellation_signal_factory is not None and not callable(cancellation_signal_factory):
             raise TypeError("cancellation signal factory must be host-owned and callable")
+        if resume_observed_workflow is not None and (
+            run_observed_workflow is None or not callable(resume_observed_workflow)
+        ):
+            raise TypeError("resumable workflow runner requires a host-owned observed runner")
         self._kernel = kernel
         self._run_workflow = run_workflow
         self._run_observed_workflow = run_observed_workflow
@@ -93,6 +105,7 @@ class HarnessWorkflowApplication:
         self._accepted_result_committer = accepted_result_committer
         self._cancellation_signal_factory = cancellation_signal_factory
         self._result_store = result_store
+        self._resume_observed_workflow = resume_observed_workflow
 
     @property
     def kernel(self) -> HarnessKernel:
@@ -183,22 +196,29 @@ class HarnessWorkflowApplication:
                 elif observed_runner is not None:
                     history_reader = getattr(self._kernel, "checkpoint_history", None)
                     durable = tuple(history_reader(handle.run_id)) if callable(history_reader) else ()
-                    if durable:
+                    resume_runner = getattr(self, "_resume_observed_workflow", None)
+
+                    def record_checkpoint(checkpoint: NodeCheckpoint) -> object:
+                        check_execution_fence()
+                        permit = self._kernel.record_checkpoint(handle.run_id, checkpoint)
+                        check_execution_fence()
+                        return permit
+
+                    if durable and resume_runner is None:
+                        # Without a resumable graph the interrupted run degrades.
                         checkpoints = durable
                         workflow_usage = durable[-1].usage
                         error = "ObservedExecutionInterrupted"
                         candidate = None
                     else:
-                        def record_checkpoint(checkpoint: NodeCheckpoint) -> object:
-                            check_execution_fence()
-                            permit = self._kernel.record_checkpoint(handle.run_id, checkpoint)
-                            check_execution_fence()
-                            return permit
-
                         check_execution_fence()
                         observed = WorkflowExecution.model_validate(
-                            observed_runner(request, record_checkpoint)
+                            resume_runner(request, record_checkpoint, durable)
+                            if durable and resume_runner is not None
+                            else observed_runner(request, record_checkpoint)
                         )
+                        if durable and observed.checkpoints[: len(durable)] != durable:
+                            raise ValueError("resumed execution does not extend the durable checkpoints")
                         check_execution_fence()
                         candidate = observed.result
                         workflow_usage = observed.usage

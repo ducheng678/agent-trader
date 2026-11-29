@@ -7,6 +7,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
@@ -52,6 +53,7 @@ from market_agent.backend.errors import (
     AuthenticationError,
     AuthorizationError,
     BackendError,
+    ConflictError,
     ConfigurationError,
     DependencyUnavailableError,
     NotFoundError,
@@ -679,6 +681,106 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             items=[TraceEventResponse(sequence=item.sequence, event=item.event) for item in page.items],
             next_cursor=page.next_cursor, oldest_available_sequence=page.oldest_available_sequence,
             has_more=page.has_more, truncated=page.truncated)
+
+    # -- AGT-04 approvals of exceptional governed-workflow intents ------------
+    def require_approvals() -> Any:
+        gateway = getattr(resolved_container, "approval_gateway", None)
+        if gateway is None:
+            from market_agent.approvals import default_approval_gateway
+
+            try:
+                gateway = default_approval_gateway()
+            except Exception:
+                raise DependencyUnavailableError("approval store configuration is invalid") from None
+        if gateway is None:
+            raise DependencyUnavailableError("approval store is not configured")
+        source = getattr(resolved_container, "approval_price_source", None)
+        if source is not None:
+            from market_agent.approvals import with_price_source
+
+            gateway = with_price_source(gateway, source)
+        return gateway
+
+    def approval_call(action: Any) -> dict[str, Any]:
+        from market_agent.approvals import ApprovalError, ApprovalNotFound
+
+        try:
+            return action()
+        except ApprovalNotFound:
+            raise NotFoundError("approval request was not found") from None
+        except ApprovalError as error:
+            raise ConflictError(f"approval refused: {error.code}", {"reason": error.code}) from None
+
+    def approval_body(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict) or set(raw) - {"note", "market_price", "market_as_of"}:
+            raise ValidationError("approval body accepts only note, market_price and market_as_of")
+        note = raw.get("note", "")
+        if not isinstance(note, str) or len(note) > 500:
+            raise ValidationError("approval note must be a string of at most 500 characters")
+        return raw
+
+    @app.get("/v1/approvals", tags=["approvals"])
+    def list_approvals(status: str = Query(default="pending", pattern="^(pending|approved|rejected|expired|cancelled|all)$"),
+                       limit: int = Query(default=100, ge=1, le=500),
+                       _: Principal = Depends(require_scope("workflows:read"))) -> dict[str, Any]:
+        gateway = require_approvals()
+        gateway.expire_due()
+        items = gateway.store.list(status=None if status == "all" else status, limit=limit)
+        return {"items": [redact(item.public()) for item in items]}
+
+    @app.get("/v1/approvals/{approval_id}", tags=["approvals"])
+    def get_approval(approval_id: str, _: Principal = Depends(require_scope("workflows:read"))) -> dict[str, Any]:
+        gateway = require_approvals()
+        return approval_call(lambda: redact(gateway.get(approval_id).public()))
+
+    @app.post("/v1/approvals/{approval_id}:approve", tags=["approvals"])
+    async def approve_approval(request: Request, approval_id: str,
+                               principal: Principal = Depends(require_scope("workflows:admin"))) -> dict[str, Any]:
+        from market_agent.approvals import MarketQuote
+
+        require_admin_capability(request, "approval.approve", principal)
+        try:
+            body = approval_body(await request.json() if await request.body() else {})
+        except ValueError:
+            raise ValidationError("approval body must be a JSON object") from None
+        gateway = require_approvals()
+        quote = None
+        if "market_price" in body or "market_as_of" in body:
+            try:
+                as_of = body.get("market_as_of")
+                as_of_epoch = (float(as_of) if isinstance(as_of, (int, float)) and not isinstance(as_of, bool)
+                               else datetime.fromisoformat(str(as_of).replace("Z", "+00:00")).timestamp())
+                quote = MarketQuote(price=float(body["market_price"]), as_of=as_of_epoch)
+            except (KeyError, TypeError, ValueError):
+                raise ValidationError("market_price and market_as_of must be a positive price and a timestamp") from None
+        trace_id = get_request_trace(request).trace_id
+
+        def decide() -> dict[str, Any]:
+            outcome = gateway.approve(approval_id, principal=principal.name, quote=quote, note=body.get("note", ""))
+            security.audit.write("approval_approved", principal=principal.name, action="approval.approve",
+                                 trace_id=trace_id)
+            return redact(outcome.record.public())
+
+        return approval_call(decide)
+
+    @app.post("/v1/approvals/{approval_id}:reject", tags=["approvals"])
+    async def reject_approval(request: Request, approval_id: str,
+                              principal: Principal = Depends(require_scope("workflows:admin"))) -> dict[str, Any]:
+        require_admin_capability(request, "approval.reject", principal)
+        try:
+            body = approval_body(await request.json() if await request.body() else {})
+        except ValueError:
+            raise ValidationError("approval body must be a JSON object") from None
+        gateway = require_approvals()
+        trace_id = get_request_trace(request).trace_id
+
+        def decide() -> dict[str, Any]:
+            record = gateway.reject(approval_id, principal=principal.name, note=body.get("note", ""))
+            security.audit.write("approval_rejected", principal=principal.name, action="approval.reject",
+                                 trace_id=trace_id)
+            return redact(record.public())
+
+        return approval_call(decide)
 
     # Outermost: refuse oversized bodies before any route or dependency runs.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=int(getattr(resolved_container.settings, "api_max_body_bytes", 1048576)))

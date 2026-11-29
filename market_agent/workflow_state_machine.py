@@ -100,6 +100,28 @@ RUN_EDGES: Mapping[RunState | None, frozenset[RunState]] = MappingProxyType(
         ),
     }
 )
+# AGT-04: the WAITING_APPROVAL concept for exceptional actions. A governed
+# run that needs a person ends terminal-safe (``needs_approval``, no trade)
+# and the wait moves to the durable approval record (market_agent/approvals.py)
+# instead of holding a Harness run lease open. Its lifecycle is this table:
+# a pending request is approved or rejected by a person, cancelled by the
+# market re-check, or expired by timeout (a timeout never executes).
+APPROVAL_PENDING = "pending"
+APPROVAL_TERMINAL_STATES = frozenset({"approved", "rejected", "expired", "cancelled"})
+APPROVAL_EDGES: Mapping[str | None, frozenset[str]] = MappingProxyType(
+    {
+        None: frozenset({APPROVAL_PENDING}),
+        APPROVAL_PENDING: APPROVAL_TERMINAL_STATES,
+    }
+)
+
+
+def approval_transition_allowed(current: str | None, target: str) -> bool:
+    """Fail-closed check of one approval-request transition."""
+
+    return target in APPROVAL_EDGES.get(current, frozenset())
+
+
 WORK_ITEM_EDGES: Mapping[WorkItemState | None, frozenset[WorkItemState]] = (
     MappingProxyType(
         {

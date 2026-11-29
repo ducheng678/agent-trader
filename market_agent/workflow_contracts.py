@@ -162,6 +162,9 @@ class TerminalMode(str, Enum):
     NO_TRADE = "no_trade"
     UNKNOWN = "unknown"
     INFORMATIONAL = "informational"
+    # AGT-04: terminal-safe. No trade happens; the intent waits in the durable
+    # approval store and only a timely human approval can produce a playbook.
+    NEEDS_APPROVAL = "needs_approval"
 
 
 class SummaryCompleteness(str, Enum):
@@ -584,8 +587,10 @@ class WorkflowResult(KnowledgeBoundContract):
             raise ValueError("playbook results require a playbook payload")
         if self.terminal_mode is TerminalMode.INFORMATIONAL and self.informational_answer is None:
             raise ValueError("informational results require an informational answer")
-        if self.terminal_mode in {TerminalMode.NO_TRADE, TerminalMode.UNKNOWN} and self.final_action is not Action.NO_TRADE:
+        if self.terminal_mode in {TerminalMode.NO_TRADE, TerminalMode.UNKNOWN, TerminalMode.NEEDS_APPROVAL} and self.final_action is not Action.NO_TRADE:
             raise ValueError("safe terminal results require no_trade")
+        if self.terminal_mode is TerminalMode.NEEDS_APPROVAL and self.playbook_payload is not None:
+            raise ValueError("results waiting for approval cannot carry an executable playbook")
         if self.terminal_mode is TerminalMode.UNKNOWN and self.knowledge_status is not KnowledgeStatus.INSUFFICIENT:
             raise ValueError("unknown results require insufficient knowledge")
         if self.knowledge_status is KnowledgeStatus.INSUFFICIENT and self.terminal_mode not in {TerminalMode.NO_TRADE, TerminalMode.UNKNOWN}:

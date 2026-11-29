@@ -62,6 +62,12 @@ controls:
   C-RUNTIME-CONFIG:
     description: Live runtime configuration validation (network explicit, key file, limits)
     implemented_by: [market_agent/runtime_config.py]
+  C-HUMAN-APPROVAL:
+    description: Escalated or exceptional governed intents end terminal-safe (needs_approval, no trade); a durable request is decided only by an admin-scoped principal with a single-use nonce, before expiry and after a fresh market re-check; a timeout cancels
+    implemented_by: [market_agent/approvals.py, market_agent/workflow_playbook_assembler.py, market_agent/workflow_graph.py, market_agent/backend/api.py]
+  C-DEGRADATION-LADDER:
+    description: Governed-workflow degradation ladder (full, reduced, minimal, no-trade) with automatic triggers and quiet-window recovery; the risk gate, Guardian, freshness and trigger checks run at every rung
+    implemented_by: [market_agent/workflow_degradation.py, market_agent/workflow_graph.py]
   C-KEY-CUSTODY:
     description: Signing key from an owner-only file; agent wallet required instead of the account key
     implemented_by: [market_agent/execution/key_custody.py, market_agent/execution/risk_guard.py]
@@ -375,7 +381,10 @@ threats:
       - "env:WATCHTOWER_*"
       - "env:WEB_POLL_SECONDS"
       - "env:WHITEHOUSE_URLS"
+      - "env:WORKFLOW_DEGRADATION_*"
+      - "env:WORKFLOW_GRAPH_CHECKPOINT_*"
       - "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS"
+      - "env:WORKFLOW_SPECIALIST_CONCURRENCY"
       - "env:WSJ_*"
       - "route:backend:POST /v1/prompt-releases*"
     controls: [C-PROMPT-RELEASE, C-SEC-POLICY, C-RUNTIME-CONFIG]
@@ -1024,3 +1033,22 @@ threats:
       - pytest:funding_fee_avoidance/tests/test_executor.py
     owner: trading-security
     reviewed: 2026-11-28
+  - id: T-EOP-08
+    stride: elevation_of_privilege
+    title: An exceptional trade intent executes without a timely human approval, or an approval is forged, replayed or applied to a moved market
+    surfaces:
+      - "env:WORKFLOW_APPROVAL_*"
+      - "secret:WORKFLOW_APPROVAL_WEBHOOK_SECRET"
+      - "route:backend:GET /v1/approvals"
+      - "route:backend:GET /v1/approvals/{approval_id}"
+      - "route:backend:POST /v1/approvals/{approval_id}:approve"
+      - "route:backend:POST /v1/approvals/{approval_id}:reject"
+    controls: [C-HUMAN-APPROVAL, C-CAPABILITIES, C-DEGRADATION-LADDER]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_agt_approval_flow.py
+      - pytest:market_agent_test_bundle/tests/test_agt_approval_api.py::test_approve_requires_admin_scope_capability_and_fresh_market
+      - pytest:market_agent_test_bundle/tests/test_rel_degradation_ladder.py
+    gaps:
+      - "Telegram and Slack notifiers are stubs; the webhook and log notifiers are the supported channels (AGT-04)"
+    owner: trading-security
+    reviewed: 2026-11-29

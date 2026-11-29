@@ -1,4 +1,11 @@
-"""One-way fallback decisions for model availability failures."""
+"""One-way fallback decisions for model availability failures.
+
+This is the per-call rung (next lower tier, local knowledge, abstention).
+The per-run rung is the REL-08 degradation ladder in
+:mod:`market_agent.workflow_degradation`: calls that end here as failures
+are observed by the graph and raise the provider error rate the ladder reads.
+Neither layer can skip the risk gate.
+"""
 
 from __future__ import annotations
 

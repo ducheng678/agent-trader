@@ -1,23 +1,38 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
-from typing import Callable, Mapping, TypedDict
+import logging
+from typing import Any, Callable, Mapping, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from market_agent.workflow_contracts import (
     Action,
     AgentReport,
+    AgentTask,
     CoordinatorPlan,
     DecisionDraft,
     KnowledgeStatus,
     RiskAssessment,
+    ModelTier,
     TechnicalAnalysis,
     TerminalMode,
     WorkflowRequest,
     WorkflowResult,
+    canonical_workflow_request_digest,
+)
+from market_agent.workflow_degradation import (
+    DegradationLadder,
+    DegradationLevel,
+    default_degradation_ladder,
+    specialist_allowed,
+)
+from market_agent.workflow_graph_checkpoint import (
+    default_graph_checkpointer,
+    durable_checkpoint_configured,
+    memory_checkpointer,
 )
 from market_agent.workflow_playbook_assembler import assemble_playbook, unknown_playbook
 from market_agent.workflow_embedding_work_item import verified_embedding_work_item
@@ -40,6 +55,14 @@ from market_agent.security.action_guardian import (
 )
 from market_agent.security.verdicts import SecurityVerdict, coerce_verdict, fail_closed
 
+
+_logger = logging.getLogger("market_agent.workflow_graph")
+
+# Services are host callables, never graph state: they travel in the run
+# config (non-scalar configurable values are excluded from checkpoint metadata) so the
+# checkpointer only ever persists typed workflow contracts.
+SERVICES_CONFIG_KEY = "workflow_services"
+_PROCESS_DEFAULT: Any = object()
 
 PlanBuilder = Callable[[WorkflowRequest], CoordinatorPlan]
 TaskDispatcher = Callable[[CoordinatorPlan], tuple[AgentReport, ...]]
@@ -131,6 +154,13 @@ class WorkflowServices:
     # SEC-04: reviews every risk-accepted trade intent; a veto ends in no_trade.
     # ``None`` disables it (only for tests of unrelated nodes).
     guardian: IntentGuardian | None = default_intent_guardian()
+    # AGT-04: records approval requests for escalated / exceptional intents.
+    # The process default comes from configuration (WORKFLOW_APPROVAL_*); with
+    # none configured an escalated intent ends in no-trade, never a playbook.
+    approvals: Any = _PROCESS_DEFAULT
+    # REL-08: the degradation ladder; process default from
+    # WORKFLOW_DEGRADATION_ENABLED, ``None`` runs every request at FULL.
+    degradation: Any = _PROCESS_DEFAULT
 
 
 class GraphState(TypedDict, total=False):
@@ -144,6 +174,45 @@ class GraphState(TypedDict, total=False):
     guardian_verdict: dict[str, object] | None
     result: WorkflowResult
     failure_reason: str
+    degradation_level: int
+    degradation_triggers: tuple[str, ...]
+    checkpoint_ordinal: int
+    request_digest: str
+
+
+def _services(state: GraphState) -> WorkflowServices:
+    return state["services"]
+
+
+def _approval_gateway(services: WorkflowServices) -> Any:
+    value = services.approvals
+    if value is _PROCESS_DEFAULT:
+        from market_agent.approvals import default_approval_gateway
+
+        try:
+            return default_approval_gateway()
+        except Exception:
+            _logger.error("approval store configuration is invalid; escalations end in no-trade", exc_info=True)
+            return None
+    return value
+
+
+def _ladder(services: WorkflowServices) -> DegradationLadder | None:
+    value = services.degradation
+    if value is _PROCESS_DEFAULT:
+        try:
+            return default_degradation_ladder()
+        except Exception:
+            _logger.error("degradation configuration is invalid; running at no-trade", exc_info=True)
+            raise
+    return value
+
+
+def _degradation_route(state: GraphState) -> tuple[str, ...]:
+    level = state.get("degradation_level")
+    if level is None:
+        return ()
+    return (f"degradation:{DegradationLevel(level).label}",)
 
 
 def _safe_failure(state: GraphState, reason: str) -> dict[str, object]:
@@ -166,15 +235,88 @@ def _cancelled(state: GraphState) -> bool:
         return True
 
 
+def _run_degradation(state: GraphState) -> tuple[DegradationLevel, tuple[str, ...]] | None:
+    """The rung for this run, or ``None`` when no ladder is configured.
+
+    The ladder's process-wide rung is combined with this run's own data
+    staleness (stale prices can price neither an entry nor a stop).
+    """
+
+    ladder = _ladder(_services(state))
+    if ladder is None:
+        return None
+    decision = ladder.decision()
+    level, triggers = decision.level, decision.triggers
+    freshness = _services(state).risk_policy.market_data
+    # Only data known to be stale or unavailable moves the rung; a missing
+    # context is left to the risk gate, which rejects any trade priced from it.
+    stale = freshness is not None and (freshness.unavailable or (
+        freshness.age_seconds is not None and freshness.age_seconds > freshness.max_age_seconds))
+    if stale and level < DegradationLevel.NO_TRADE:
+        level, triggers = DegradationLevel.NO_TRADE, ("data_staleness",)
+    return level, triggers
+
+
+def _degrade_plan(plan: CoordinatorPlan, level: DegradationLevel) -> CoordinatorPlan | None:
+    """Apply a rung to a plan: drop specialists it skips; cheap tier at MINIMAL."""
+
+    tasks: list[AgentTask] = []
+    for task in plan.tasks:
+        if not specialist_allowed(level, task.task_type.value):
+            continue
+        if level is DegradationLevel.MINIMAL and task.model_tier is not ModelTier.LUNA:
+            task = AgentTask.model_validate(dict(task.model_dump(mode="python"), model_tier=ModelTier.LUNA))
+        tasks.append(task)
+    if not tasks:
+        return None
+    if len(tasks) == len(plan.tasks) and all(a == b for a, b in zip(tasks, plan.tasks)):
+        return plan
+    return CoordinatorPlan.model_validate(dict(plan.model_dump(mode="python"), tasks=tuple(tasks)))
+
+
+def _degraded_no_trade(state: GraphState, level: DegradationLevel, triggers: tuple[str, ...]) -> dict[str, object]:
+    request = state["request"]
+    return {
+        "degradation_level": int(level),
+        "degradation_triggers": triggers,
+        "result": WorkflowResult(
+            workflow_id=request.workflow_id,
+            trace_id=request.trace_id,
+            knowledge_status=KnowledgeStatus.KNOWN,
+            uncertainty_reason=None,
+            terminal_mode=TerminalMode.NO_TRADE,
+            final_action=Action.NO_TRADE,
+            route_history=(
+                "coordinated_graph", "plan", f"degradation:{level.label}",
+                *(f"degradation_trigger:{name}"[:256] for name in triggers[:5]), "no_trade",
+            ),
+        ),
+    }
+
+
 def _plan(state: GraphState) -> dict[str, object]:
     if _cancelled(state):
         return _safe_failure(state, "workflow cancelled before planning")
+    try:
+        rung = _run_degradation(state)
+    except Exception:
+        return _safe_failure(state, "degradation ladder is unavailable")
+    if rung is not None:
+        _logger.info("workflow %s planning at degradation level %s (%s)", state["request"].workflow_id,
+                     rung[0].label, ",".join(rung[1]) or "no triggers")
+        if rung[0] is DegradationLevel.NO_TRADE:
+            return _degraded_no_trade(state, *rung)
     try:
         plan = state["services"].plan(state["request"])
         request = state["request"]
         if plan.workflow_id != request.workflow_id or plan.trace_id != request.trace_id:
             return _safe_failure(state, "coordinator returned a cross-trace plan")
-        return {"plan": plan}
+        if rung is None:
+            return {"plan": plan}
+        degraded = _degrade_plan(plan, rung[0])
+        if degraded is None:
+            return _degraded_no_trade(state, DegradationLevel.NO_TRADE, ("no_specialist_at_rung",))
+        return {"plan": degraded, "degradation_level": int(rung[0]), "degradation_triggers": rung[1]}
     except Exception:
         return _safe_failure(state, "coordinator planning is unavailable")
 
@@ -271,7 +413,11 @@ def _risk(state: GraphState) -> dict[str, object]:
     decision = state.get("decision")
     if decision is None:
         return _safe_failure(state, "decision draft is unavailable")
-    risk = evaluate_risk(decision, technical=state.get("technical"), policy=state["services"].risk_policy)
+    policy = state["services"].risk_policy
+    if state.get("degradation_level", 0) >= DegradationLevel.MINIMAL:
+        # MINIMAL may only tighten the gate: a trade needs technical confirmation.
+        policy = replace(policy, require_technical_confirmation=True)
+    risk = evaluate_risk(decision, technical=state.get("technical"), policy=policy)
     if not risk.accepted or decision.action is Action.NO_TRADE:
         return {"risk": risk}
     # SEC-03: a trigger that is blocked, or low-trust without independent
@@ -379,20 +525,81 @@ def _assemble(state: GraphState) -> dict[str, object]:
                     ),
                 )
             }
+    decision = state.get("decision")
+    risk = state.get("risk")
+    approval_reasons, approval_id = _approval(state, decision, risk)
     return {
         "result": assemble_playbook(
             workflow_id=request.workflow_id,
             trace_id=request.trace_id,
-            decision=state.get("decision"),
-            risk=state.get("risk"),
+            decision=decision,
+            risk=risk,
             evidence_references=references,
-            route_history=("coordinated_graph", "plan", "dispatch", "recover", "risk", *guardian_route, "assemble"),
+            route_history=("coordinated_graph", *_degradation_route(state), "plan", "dispatch", "recover", "risk",
+                           *guardian_route, "assemble"),
+            approval_reasons=approval_reasons,
+            approval_request_id=approval_id,
         )
     }
 
 
+def _approval(state: GraphState, decision: DecisionDraft | None,
+              risk: RiskAssessment | None) -> tuple[tuple[str, ...], str | None]:
+    """AGT-04: record an approval request for an escalated or exceptional intent.
+
+    Runs only for an intent the risk gate accepted and the Guardian allowed,
+    so approval can never revive a rejected trade. Returns the reasons and
+    the durable request id (``None`` when nothing needs approval or the
+    request could not be recorded; the assembler then ends in no-trade).
+    """
+
+    if decision is None or risk is None or not risk.accepted or decision.action is Action.NO_TRADE:
+        return (), None
+    from market_agent.approvals import ApprovalPolicy, detect_exceptional_actions
+
+    request = state["request"]
+    gateway = _approval_gateway(_services(state))
+    policy = getattr(gateway, "policy", None) or ApprovalPolicy()
+    reasons = (("risk_requires_escalation",) if risk.requires_escalation else ()) + detect_exceptional_actions(
+        request, decision, policy,
+    )
+    if not reasons:
+        return (), None
+    if gateway is None:
+        _logger.warning("workflow %s needs approval but no approval store is configured", request.workflow_id)
+        return reasons, None
+    try:
+        record = gateway.request_approval(request, decision, tuple(state.get("reports", ())), risk, reasons)
+    except Exception:
+        _logger.error("approval request for workflow %s could not be recorded", request.workflow_id, exc_info=True)
+        return reasons, None
+    return reasons, record.approval_id
+
+
+def _feed_ladder(state: GraphState) -> None:
+    """REL-08 triggers from what this run observed: provider errors, latency, budget."""
+
+    try:
+        ladder = _ladder(_services(state))
+    except Exception:
+        return
+    if ladder is None:
+        return
+    observer = _services(state).execution_observer
+    if observer is not None:
+        for attempt in observer.usage().attempts:
+            if attempt.source == "provider_response":
+                ladder.record_provider_call(success=True, latency_seconds=attempt.latency_ms / 1000.0)
+            elif attempt.source == "provider_usage_unavailable":
+                ladder.record_provider_call(success=False, latency_seconds=attempt.latency_ms / 1000.0)
+    reason = state.get("failure_reason")
+    if isinstance(reason, str) and "budget_exhausted" in reason:
+        ladder.record_budget_pressure(1.0)
+
+
 def _finalize(state: GraphState) -> dict[str, object]:
     result = state["result"]
+    _feed_ladder(state)
     finalizer = state["services"].finalize
     if finalizer is not None:
         try:
@@ -712,16 +919,35 @@ def _observed_node(
     return update
 
 
-def build_workflow_graph():
+def _node(node: CoreNodeName | None, action: Callable[[GraphState], dict[str, object]]):
+    """Bind a node to the run's services (from config) and record its checkpoint ordinal."""
+
+    def run(state: GraphState, config=None) -> dict[str, object]:  # noqa: ANN001 - LangGraph injects the run config by name
+        services = ((config or {}).get("configurable", {}) or {}).get(SERVICES_CONFIG_KEY) or state.get("services")
+        bound: GraphState = {**state, "services": services}  # type: ignore[typeddict-item]
+        if node is None:
+            return action(bound)
+        update = _observed_node(bound, node, action)
+        observer = services.execution_observer if isinstance(services, WorkflowServices) else None
+        if observer is not None:
+            update = {**update, "checkpoint_ordinal": len(observer.checkpoints())}
+        else:
+            update = {**update, "checkpoint_ordinal": int(state.get("checkpoint_ordinal", 0)) + 1}
+        return update
+
+    return run
+
+
+def build_workflow_graph(checkpointer: Any = None):
     graph = StateGraph(GraphState)
-    graph.add_node("plan", lambda state: _observed_node(state, CoreNodeName.PLAN, _plan))
-    graph.add_node("dispatch", lambda state: _observed_node(state, CoreNodeName.DISPATCH, _dispatch))
-    graph.add_node("recover", lambda state: _observed_node(state, CoreNodeName.RECOVER, _recover))
-    graph.add_node("decide", lambda state: _observed_node(state, CoreNodeName.DECIDE, _decide))
-    graph.add_node("reflect", lambda state: _observed_node(state, CoreNodeName.REFLECT, _reflect))
-    graph.add_node("risk", lambda state: _observed_node(state, CoreNodeName.RISK, _risk))
-    graph.add_node("assemble", lambda state: _observed_node(state, CoreNodeName.ASSEMBLE, _assemble))
-    graph.add_node("finalize", _finalize)
+    graph.add_node("plan", _node(CoreNodeName.PLAN, _plan))
+    graph.add_node("dispatch", _node(CoreNodeName.DISPATCH, _dispatch))
+    graph.add_node("recover", _node(CoreNodeName.RECOVER, _recover))
+    graph.add_node("decide", _node(CoreNodeName.DECIDE, _decide))
+    graph.add_node("reflect", _node(CoreNodeName.REFLECT, _reflect))
+    graph.add_node("risk", _node(CoreNodeName.RISK, _risk))
+    graph.add_node("assemble", _node(CoreNodeName.ASSEMBLE, _assemble))
+    graph.add_node("finalize", _node(None, _finalize))
     graph.add_edge(START, "plan")
     graph.add_conditional_edges("plan", _route_after_plan, {"dispatch": "dispatch", "finalize": "finalize"})
     graph.add_conditional_edges("dispatch", _route_after_dispatch, {"recover": "recover", "finalize": "finalize"})
@@ -731,23 +957,90 @@ def build_workflow_graph():
     graph.add_conditional_edges("risk", _route_after_risk, {"assemble": "assemble", "finalize": "finalize"})
     graph.add_edge("assemble", "finalize")
     graph.add_edge("finalize", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
+
+
+def _default_checkpointer() -> Any:
+    """Durable saver when configured (shared), else a per-workflow in-memory one.
+
+    A shared in-memory saver would let unrelated runs that reuse a workflow id
+    see each other's state, so the process-local fallback is per instance.
+    """
+
+    return default_graph_checkpointer() if durable_checkpoint_configured() else memory_checkpointer()
 
 
 class CoordinatedWorkflow:
-    def __init__(self) -> None:
-        self._graph = build_workflow_graph()
+    """The governed graph, compiled with a checkpointer keyed by ``workflow_id``.
+
+    ``invoke`` starts a new run, or resumes an interrupted one from the last
+    completed node when the saved graph state belongs to the same request and
+    lines up with the durable execution checkpoints the host seeded into the
+    services' observer (``ExecutionObservationCollector(prior_checkpoints=...)``).
+    A saved state that does not line up never resumes: if the host holds
+    durable checkpoints the run ends safe-unknown (the Harness degrades it),
+    otherwise the stale state is discarded and the run starts fresh.
+    """
+
+    def __init__(self, *, checkpointer: Any = None) -> None:
+        self._checkpointer = checkpointer if checkpointer is not None else _default_checkpointer()
+        self._graph = build_workflow_graph(self._checkpointer)
+
+    @property
+    def checkpointer(self) -> Any:
+        return self._checkpointer
+
+    def _unknown(self, request: WorkflowRequest, reason: str) -> WorkflowResult:
+        return unknown_playbook(
+            workflow_id=request.workflow_id,
+            trace_id=request.trace_id,
+            reason=reason,
+            route_history=("coordinated_graph", "safe_unknown"),
+        )
+
+    def _discard(self, thread_id: str) -> None:
+        try:
+            self._checkpointer.delete_thread(thread_id)
+        except Exception:
+            _logger.warning("graph checkpoint for %s could not be discarded", thread_id, exc_info=True)
 
     def invoke(self, request: WorkflowRequest, services: WorkflowServices) -> WorkflowResult:
         if type(request) is not WorkflowRequest or type(services) is not WorkflowServices:
             raise TypeError("coordinated workflow requires strict request and services")
-        state = self._graph.invoke({"request": request, "services": services})
+        thread_id = request.workflow_id
+        config = {"configurable": {"thread_id": thread_id, SERVICES_CONFIG_KEY: services}}
+        digest = canonical_workflow_request_digest(request)
+        observer = services.execution_observer
+        prior = len(observer.checkpoints()) if observer is not None else None
+        try:
+            saved = self._graph.get_state(config)
+        except Exception:
+            _logger.error("graph checkpoint for %s is unreadable", thread_id, exc_info=True)
+            saved = None
+        values = dict(saved.values) if saved is not None and saved.values else {}
+        resume = False
+        if values and saved is not None and saved.next:
+            stored = int(values.get("checkpoint_ordinal", 0) or 0)
+            if values.get("request_digest") != digest:
+                if prior:
+                    return self._unknown(request, "saved graph state belongs to another request")
+                self._discard(thread_id)
+            elif prior is None or prior == stored:
+                resume = True
+                _logger.warning("resuming workflow %s after node checkpoint %d at %s",
+                                thread_id, stored, ",".join(saved.next))
+            elif prior:
+                return self._unknown(request, "saved graph state does not match the durable execution checkpoints")
+            else:
+                self._discard(thread_id)
+        elif values:
+            self._discard(thread_id)
+        elif prior:
+            return self._unknown(request, "durable execution checkpoints have no saved graph state to resume")
+        payload = None if resume else {"request": request, "request_digest": digest, "checkpoint_ordinal": prior or 0}
+        state = self._graph.invoke(payload, config, durability="sync")
         result = state.get("result")
+        self._discard(thread_id)
         if type(result) is not WorkflowResult:
-            return unknown_playbook(
-                workflow_id=request.workflow_id,
-                trace_id=request.trace_id,
-                reason="graph did not produce a valid result",
-                route_history=("coordinated_graph", "safe_unknown"),
-            )
+            return self._unknown(request, "graph did not produce a valid result")
         return result

@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 438,
+  "env": 454,
   "model": 6,
   "order": 13,
-  "route": 32,
-  "secret": 27,
+  "route": 36,
+  "secret": 28,
   "tool": 1,
   "watcher": 19
  },
@@ -654,7 +654,7 @@
    "scripts/dry_run_passive_prefetch_timing.py"
   ],
   "env:ENABLE_LIVE_TRADING": [
-   "market_agent/evaluation/gates.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:ENABLE_PASSIVE_EVENT_QUERY": [
    "unified_market_agent.py"
@@ -999,7 +999,7 @@
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_ENVIRONMENT": [
-   "market_agent/backend/settings.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:MARKET_AGENT_EVAL_CODE_REVISION": [
    "market_agent/evaluation/factories.py"
@@ -1053,7 +1053,7 @@
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_TENANT_ID": [
-   "market_agent/backend/settings.py"
+   "market_agent/approvals.py"
   ],
   "env:MARKET_AGENT_TRACE_EVENT_CAPACITY": [
    "market_agent/backend/settings.py"
@@ -1814,8 +1814,56 @@
   "env:WHITEHOUSE_URLS": [
    "watchers/white_house_watcher.py"
   ],
+  "env:WORKFLOW_APPROVAL_BACKEND": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_DATABASE_PATH": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_KNOWN_SYMBOLS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_NOTIFIER": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_PRICE_MAX_AGE_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_PRICE_TOLERANCE_FRACTION": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_TELEGRAM_CHAT_ID": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_TTL_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_WEBHOOK_URL": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_ENABLED": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_LATENCY_TARGET_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_QUIET_WINDOW_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_WINDOW_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_GRAPH_CHECKPOINT_BACKEND": [
+   "market_agent/workflow_graph_checkpoint.py"
+  ],
+  "env:WORKFLOW_GRAPH_CHECKPOINT_PATH": [
+   "market_agent/workflow_graph_checkpoint.py"
+  ],
   "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS": [
    "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_SPECIALIST_CONCURRENCY": [
+   "market_agent/workflow_coordinator_agent.py"
   ],
   "env:WSJ_FEEDS": [
    "watchers/wsj_watcher.py"
@@ -1911,6 +1959,12 @@
   "route:backend:GET /openapi.json": [
    "market_agent/backend/api.py"
   ],
+  "route:backend:GET /v1/approvals": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/approvals/{approval_id}": [
+   "market_agent/backend/api.py"
+  ],
   "route:backend:GET /v1/prompt-releases/current": [
    "market_agent/backend/api.py"
   ],
@@ -1927,6 +1981,12 @@
    "market_agent/backend/api.py"
   ],
   "route:backend:GET /v1/workflows/{run_id}/events": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/approvals/{approval_id}:approve": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/approvals/{approval_id}:reject": [
    "market_agent/backend/api.py"
   ],
   "route:backend:POST /v1/prompt-releases/{release_id}:activate": [
@@ -2032,7 +2092,7 @@
    "market_agent/evaluation/report.py"
   ],
   "secret:MARKET_AGENT_POSTGRES_DSN": [
-   "market_agent/backend/settings.py"
+   "market_agent/approvals.py"
   ],
   "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET": [
    "scripts/proxy/render_mihomo_config.py"
@@ -2069,6 +2129,9 @@
   ],
   "secret:WEB_ADMIN_TOKEN": [
    "web_trade/backend/web_trade/api.py"
+  ],
+  "secret:WORKFLOW_APPROVAL_WEBHOOK_SECRET": [
+   "market_agent/approvals.py"
   ],
   "tool:web_search": [
    "market_agent/retrieval_rag.py"
