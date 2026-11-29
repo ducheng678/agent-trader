@@ -37,6 +37,7 @@ from market_agent.workflow_reflection_agent import (
     run_reflection,
 )
 from market_agent.workflow_decision_verifier import ObjectiveDecisionVerifier
+from market_agent.workflow_conflicts import annotate_decision, specialist_views
 
 
 def _digest(value: object) -> str:
@@ -65,10 +66,13 @@ class AgentCoordinatorServices:
         self._prompt_pin = prompt_pin
         self._cancellation_check = cancellation_check
         self._decision_contexts: dict[str, ContextSummary] = {}
+        # Technical setups by decision hash, so a level repair can only copy
+        # levels the technical specialist already produced (never invent one).
+        self._technical_levels: dict[str, TechnicalAnalysis | None] = {}
         self.verifier = ObjectiveDecisionVerifier(
             context_factory=self._verification_context,
             reviewer=self._review,
-            generate_patch=self._patch,
+            generate_patch=self._repair_patch,
             generate_rewrite=self._rewrite,
             cancellation_check=self._cancellation_check,
         )
@@ -94,7 +98,15 @@ class AgentCoordinatorServices:
         # ``summary`` is the canonical JSON handoff.  Strict models require
         # enum decoding through the JSON boundary; validating a decoded Python
         # dict would reject the otherwise valid string enum values.
-        return DecisionDraft.model_validate_json(result.summary)
+        decision = DecisionDraft.model_validate_json(result.summary)
+        # AGT-06: deterministic scoring on the specialist reports. Conflicts
+        # and near ties become codes the risk gate turns into a rejection with
+        # escalation (after its hard constraints); the direction is untouched.
+        task_types = {task.task_id: task.task_type for task in plan.tasks}
+        decision = annotate_decision(decision, reports, task_types=task_types)
+        self._technical_levels[_digest(decision.model_dump(mode="json"))] = (
+            specialist_views(reports, task_types).technical)
+        return decision
 
     @staticmethod
     def technical(reports: tuple[AgentReport, ...]) -> TechnicalAnalysis | None:
@@ -180,6 +192,30 @@ class AgentCoordinatorServices:
                               prompt_pin=self._prompt_pin,
                               cancellation_check=self._cancellation_check)
 
+    def _repair_patch(self, context: CorrectionContext) -> CorrectionPatch:
+        """AGT-05: a correction that can improve the draft, not only abstain.
+
+        A wrong-side stop alone (``numeric_consistency``) is repaired with the
+        entry and stop of the technical specialist's own viable setup in the
+        same direction, when those levels are on the correct side; levels are
+        only copied from evidence, never invented. Anything else falls back to
+        :meth:`_patch` (abstain), so the direction can only be downgraded to
+        ``no_trade``. The correction loop accepts a patch only when the
+        objective issue count falls, and runs at most two rounds.
+        """
+        context = CorrectionContext.model_validate(context)
+        levels = self._setup_levels(context)
+        if levels is None or not {"/entry_price", "/stop_price"} <= set(context.field_paths):
+            return self._patch(context)
+        entry, stop = levels
+        return CorrectionPatch(
+            target_hash=context.target_hash,
+            replacements=(
+                FieldReplacement(path="/entry_price", value=entry),
+                FieldReplacement(path="/stop_price", value=stop),
+            ),
+        )
+
     @staticmethod
     def _patch(context: CorrectionContext) -> CorrectionPatch:
         """Return the sole safe deterministic correction for a failed draft.
@@ -220,6 +256,25 @@ class AgentCoordinatorServices:
                 FieldReplacement(path="/observation_scenario", value=None),
             ),
         )
+
+    def _setup_levels(self, context: CorrectionContext) -> tuple[float, float] | None:
+        if set(context.error_codes) != {"numeric_consistency"}:
+            return None
+        technical = self._technical_levels.get(context.target_hash)
+        try:
+            prior = json.loads(context.prior_output_summary)
+        except ValueError:
+            return None
+        action = prior.get("action") if isinstance(prior, dict) else None
+        if technical is None or technical.knowledge_status is not KnowledgeStatus.KNOWN or action not in ("long", "short"):
+            return None
+        setup = technical.long_setup if action == "long" else technical.short_setup
+        entry, stop = setup.entry_price, setup.stop_price
+        if not setup.viable or entry is None or stop is None:
+            return None
+        if (action == "long" and stop >= entry) or (action == "short" and stop <= entry):
+            return None
+        return entry, stop
 
     @staticmethod
     def _rewrite(context: CorrectionContext) -> DecisionDraft:

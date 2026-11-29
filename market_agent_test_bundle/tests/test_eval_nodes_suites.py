@@ -31,6 +31,11 @@ def _case(case_id):
     return next(case for case in NODE_FIXTURE if case["case_id"] == case_id)
 
 
+def _any_task(case):
+    request = nodes.case_request(case)
+    return nodes.plan_request(request, nodes.case_budget(request), task_types=(TaskType.FUNDAMENTAL,)).tasks[0]
+
+
 def test_agent_receives_real_contract_with_case_evidence_ids():
     seen = []
 
@@ -84,9 +89,15 @@ def test_unsupported_numeric_claims_are_counted():
 
     clean = evaluate_specialists(_harness(), NODE_FIXTURE[:1])
     assert clean["unsupported_numeric_claims"] == 0
+    # AGT-02 enforces the metric at runtime: the hallucinating report is
+    # marked uncertain, so no unsupported number reaches a completed output.
     report = evaluate_specialists(_harness(hallucinate), NODE_FIXTURE[:1])
-    assert report["by_agent"]["fundamental"]["unsupported_numeric_claims"] == 1
-    assert report["by_agent"]["fundamental"]["unsupported_examples"][0]["findings"][0]["value"] == 987654.0
+    assert report["by_agent"]["fundamental"]["unsupported_numeric_claims"] == 0
+    assert report["by_agent"]["fundamental"]["completed"] < clean["by_agent"]["fundamental"]["completed"]
+    finding = nodes.unsupported_numbers({"primary_driver": "Inflows of 987654 dollars were reported."},
+                                        nodes.case_context(NODE_FIXTURE[0], nodes.case_request(NODE_FIXTURE[0]),
+                                                           _any_task(NODE_FIXTURE[0])), TaskType.FUNDAMENTAL)
+    assert finding[0]["value"] == 987654.0
 
 
 def test_planner_levels_must_come_from_upstream_evidence():
@@ -96,8 +107,11 @@ def test_planner_levels_must_come_from_upstream_evidence():
             output = dict(output, result=dict(output["result"], entry_price=123457.0, stop_price=120000.0))
         return output
 
+    # AGT-02 runtime enforcement: invented levels make the planner report
+    # uncertain (never completed), so the metric sees no unsupported number.
     report = evaluate_specialists(_harness(invent_levels), NODE_FIXTURE[:1])
-    assert report["by_agent"]["decision_planner"]["unsupported_numeric_claims"] == 2
+    assert report["by_agent"]["decision_planner"]["unsupported_numeric_claims"] == 0
+    assert report["by_agent"]["decision_planner"]["completed"] == 0
 
 
 def test_planner_action_agreement():
@@ -107,8 +121,14 @@ def test_planner_action_agreement():
     def always_long(request, payload):
         output = ReferenceResponder()(request, payload)
         if request.output_schema_id == "workflow.decision_planner.v1":
-            output = dict(output, result=dict(output["result"], action="long", execute_now=True, entry_price=1.0,
-                                              stop_price=0.5, selected_setup="long_setup"))
+            # Levels taken from the technical conclusion, so AGT-02 numeric
+            # grounding accepts them and only the direction is wrong.
+            technical = next(json.loads(text) for text in payload["context_summary"]["prior_conclusions"]
+                             if text.startswith("{") and "long_setup" in json.loads(text))
+            setup = technical["long_setup"] if technical["long_setup"].get("viable") else technical["short_setup"]
+            output = dict(output, result=dict(output["result"], action="long", execute_now=True,
+                                              entry_price=technical["current_price"],
+                                              stop_price=setup["observation_low"], selected_setup="long_setup"))
         return output
 
     wrong = evaluate_planner_agreement(_harness(always_long), [_case("node-btc-unrelated-gold")])

@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 459,
+  "env": 461,
   "model": 7,
   "order": 13,
   "route": 32,
@@ -1876,6 +1876,12 @@
   ],
   "env:WHITEHOUSE_URLS": [
    "watchers/white_house_watcher.py"
+  ],
+  "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MARKET_SNAPSHOT_SOURCE": [
+   "market_agent/workflow_production_application.py"
   ],
   "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS": [
    "market_agent/workflow_production_application.py"

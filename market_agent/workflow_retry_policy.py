@@ -11,6 +11,27 @@ _PERMANENT_PROVIDER_CODES = frozenset({
 })
 
 
+def _openai_transient_errors() -> tuple[type[BaseException], ...]:
+    """OpenAI SDK exceptions that are transient (REL-03), imported defensively.
+
+    ``APITimeoutError`` subclasses ``APIConnectionError`` and neither carries a
+    status code, so without this mapping a provider timeout looked terminal.
+    ``RateLimitError`` (429) and ``InternalServerError`` (5xx) also carry a
+    status code; listing them keeps the mapping explicit and SDK-version safe.
+    """
+
+    try:
+        import openai
+    except Exception:  # the SDK is optional for offline and test hosts
+        return ()
+    names = ("APITimeoutError", "APIConnectionError", "RateLimitError", "InternalServerError")
+    return tuple(error for name in names
+                 if isinstance(error := getattr(openai, name, None), type) and issubclass(error, BaseException))
+
+
+_TRANSIENT_SDK_ERRORS = _openai_transient_errors()
+
+
 class UniformRandom(Protocol):
     def uniform(self, lower: float, upper: float, /) -> float: ...
 
@@ -83,6 +104,8 @@ class RetryPolicy:
         if getattr(error, "code", None) in _PERMANENT_PROVIDER_CODES:
             return False
         if isinstance(error, (TimeoutError, ConnectionError)):
+            return True
+        if _TRANSIENT_SDK_ERRORS and isinstance(error, _TRANSIENT_SDK_ERRORS):
             return True
         status_code = getattr(error, "status_code", None)
         return isinstance(status_code, int) and (status_code in {408, 409, 429} or 500 <= status_code <= 599)

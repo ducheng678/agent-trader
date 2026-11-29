@@ -95,6 +95,15 @@ class RiskPolicy:
     """Freshness of the price context for this request. The governed workflow
     always sets it (``ProductionWorkflowApplication``); when set, a trade is
     rejected unless the context is present, timestamped and recent enough."""
+    market_snapshot_status: str | None = None
+    """AGT-02 status of the request's ``MarketSnapshot`` (``ok``, ``degraded``,
+    ``conflict`` or ``unavailable``). A ``conflict`` (the two price sources
+    disagree) is a hard constraint: no trade may be priced from it."""
+    trigger_refusal: str | None = None
+    """SEC-03 trigger eligibility, computed by the host before the graph runs.
+    The graph enforces it after the gate; here it only keeps an ineligible
+    trigger out of conflict scoring, so it is never escalated (hard
+    constraints are filtered before any scoring)."""
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.min_confidence <= 1.0:
@@ -103,33 +112,26 @@ class RiskPolicy:
             raise ValueError("maximum_stop_distance_fraction must be between zero and one")
 
 
-def _rejected(*codes: str, insufficient: bool = False) -> RiskAssessment:
+def _rejected(*codes: str, insufficient: bool = False, escalate: bool = False) -> RiskAssessment:
     return RiskAssessment(
         knowledge_status=KnowledgeStatus.INSUFFICIENT if insufficient else KnowledgeStatus.KNOWN,
         uncertainty_reason="risk gate lacks sufficient evidence" if insufficient else None,
         accepted=False,
-        reason_codes=tuple(codes),
-        requires_escalation=False,
+        reason_codes=tuple(code[:256] for code in codes)[:10],
+        requires_escalation=escalate,
     )
 
 
-def evaluate_risk(
-    decision: DecisionDraft,
-    *,
-    technical: TechnicalAnalysis | None,
-    policy: RiskPolicy = RiskPolicy(),
-) -> RiskAssessment:
-    if decision.knowledge_status is KnowledgeStatus.INSUFFICIENT:
-        return _rejected("insufficient_decision_evidence", insufficient=True)
-    if decision.action is Action.NO_TRADE:
-        return _rejected("no_trade_decision")
+def _hard_constraint_violation(decision: DecisionDraft, policy: RiskPolicy) -> RiskAssessment | None:
+    """Deterministic limits every trade must meet before any scoring (AGT-06)."""
+
+    if policy.market_snapshot_status == "conflict":
+        return _rejected("market_data_conflict", insufficient=True)
     if policy.market_data is not None:
         stale = policy.market_data.violation()
         if stale is not None:
             # Entry and stop were read off this context: without fresh prices they are unverified.
             return _rejected(stale, insufficient=True)
-    if decision.decision_confidence < policy.min_confidence:
-        return _rejected("confidence_below_policy")
     if decision.entry_price is None or decision.stop_price is None:
         return _rejected("missing_trade_levels", insufficient=True)
     if decision.action is Action.LONG and decision.stop_price >= decision.entry_price:
@@ -139,6 +141,38 @@ def evaluate_risk(
     distance = abs(decision.entry_price - decision.stop_price) / decision.entry_price
     if distance > policy.maximum_stop_distance_fraction:
         return _rejected("stop_distance_exceeds_policy")
+    return None
+
+
+def evaluate_risk(
+    decision: DecisionDraft,
+    *,
+    technical: TechnicalAnalysis | None,
+    policy: RiskPolicy = RiskPolicy(),
+) -> RiskAssessment:
+    """Hard constraints first, then conflict and near-tie scoring, then confidence.
+
+    A decision that carries conflict codes (decision against a confident
+    fundamental view, a specialist disagreement, or a near tie between
+    directions, see ``workflow_conflicts``) is never traded: it ends in a
+    rejection with ``requires_escalation=True`` so a reviewer can look at it.
+    """
+
+    if decision.knowledge_status is KnowledgeStatus.INSUFFICIENT:
+        return _rejected("insufficient_decision_evidence", insufficient=True)
+    if decision.action is Action.NO_TRADE:
+        return _rejected("no_trade_decision")
+    violation = _hard_constraint_violation(decision, policy)
+    if violation is not None:
+        return violation
+    if policy.trigger_refusal is None:
+        # Scoring (``workflow_conflicts.annotate_decision``) runs on the
+        # specialist reports and records near ties and conflicts as codes.
+        codes = tuple(dict.fromkeys(decision.conflict_codes))
+        if codes:
+            return _rejected("decision_conflict", *codes, escalate=True)
+    if decision.decision_confidence < policy.min_confidence:
+        return _rejected("confidence_below_policy")
     if policy.require_technical_confirmation:
         if technical is None or technical.knowledge_status is KnowledgeStatus.INSUFFICIENT:
             return _rejected("technical_confirmation_missing", insufficient=True)
