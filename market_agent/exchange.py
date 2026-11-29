@@ -4,7 +4,9 @@ import functools
 import logging
 import json
 import os
+import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from pathlib import Path
@@ -1090,10 +1092,31 @@ _journal_logger = logging.getLogger("market_agent.exchange.journal")
 _journal_cloids: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
     "market_agent_journal_cloids", default=None
 )
-# A client order id allocated before the ``requested`` entry is written, so
-# that entry names the order; the call's first order consumes it.
-_journal_preallocated_cloid: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
-    "market_agent_journal_preallocated_cloid", default=None
+
+
+class _JournalCall:
+    """One journaled executor call in progress (the innermost one is current).
+
+    ``preallocated`` is the client order id named by the call's ``requested``
+    entry; only an order this call places itself consumes it. Every further
+    order (a qty-backoff retry, the open leg of a composite call) gets a fresh
+    id that is journaled as a ``submitting`` entry before it is sent, so each
+    journaled request names exactly the orders it places, and a nested call
+    (``execute_position_target`` -> ``reduce_position``) never takes the outer
+    call's id.
+    """
+
+    __slots__ = ("kind", "base", "preallocated", "preallocated_used")
+
+    def __init__(self, kind: str, base: Dict[str, Any], preallocated: str = "") -> None:
+        self.kind = kind
+        self.base = base
+        self.preallocated = preallocated
+        self.preallocated_used = False
+
+
+_journal_call: contextvars.ContextVar[Optional[_JournalCall]] = contextvars.ContextVar(
+    "market_agent_journal_call", default=None
 )
 _JOURNAL_DROPPED_KEYS = frozenset({"position_before", "position_after", "actions"})
 # Executor calls that place an exchange order with a client order id.
@@ -1145,13 +1168,21 @@ def _carry_order_error(result: Dict[str, Any], attempt: Dict[str, Any]) -> None:
             result[key] = dict(value)
 
 
-def _journaled(kind: str) -> Any:
+def _journaled(kind: str, *, preallocate: Optional[bool] = None) -> Any:
     """Journal an executor call: one ``requested`` entry before, one ``completed``/``error`` after.
 
     Covers every return path (guard rejection, drill block, dry-run, exchange
     error), so the journal shows each intent, order, cancel and close whether
-    or not it reached the exchange.
+    or not it reached the exchange. Every entry of one call carries the same
+    ``call_id``, which startup reconciliation pairs on.
+
+    ``preallocate`` (default: order and close kinds) allocates the client order
+    id of the call's own first order before the ``requested`` entry, so that
+    entry names it. Composite calls whose orders may all be placed by nested
+    journaled calls (``execute_position_target``) pass ``preallocate=False``:
+    their own orders are journaled as ``submitting`` entries instead.
     """
+    allocate = kind in _JOURNAL_ORDER_KINDS if preallocate is None else bool(preallocate)
 
     def decorate(method: Any) -> Any:
         @functools.wraps(method)
@@ -1163,17 +1194,10 @@ def _journaled(kind: str) -> Any:
                 "method": method.__name__,
                 "symbol": str(getattr(self, "symbol", "") or ""),
                 "mode": "live" if getattr(self, "enabled", False) else "dry_run",
+                "call_id": uuid.uuid4().hex,
             }
-            # The order this call will place gets its client order id now, so
-            # the ``requested`` entry already names it (nested calls reuse the
-            # outer allocation).
-            preallocated: List[str] = []
-            preallocation_token = None
-            requested_cloid = ""
-            if kind in _JOURNAL_ORDER_KINDS and _journal_preallocated_cloid.get() is None:
-                requested_cloid = self._allocate_cloid()
-                preallocated.append(requested_cloid)
-                preallocation_token = _journal_preallocated_cloid.set(preallocated)
+            requested_cloid = self._allocate_cloid() if allocate else ""
+            call_token = _journal_call.set(_JournalCall(kind, base, requested_cloid))
             requested = {**base, "phase": "requested", "request": _journal_value({"args": list(args), **kwargs})}
             if requested_cloid:
                 requested["client_order_id"] = requested_cloid
@@ -1190,8 +1214,7 @@ def _journaled(kind: str) -> Any:
                 )
                 raise
             finally:
-                if preallocation_token is not None:
-                    _journal_preallocated_cloid.reset(preallocation_token)
+                _journal_call.reset(call_token)
                 _journal_cloids.reset(token)
                 if parent is not None:
                     parent.extend(cloids)
@@ -1214,6 +1237,13 @@ def _journaled(kind: str) -> Any:
     return decorate
 
 
+# Startup reconciliation (REL-09) runs once per process and journal file;
+# calls journaled after this process started are never treated as a crash's leftovers.
+_PROCESS_STARTED_EPOCH = time.time()
+_reconciled_journals: set = set()
+_reconcile_lock = threading.Lock()
+
+
 class HyperliquidExecutor:
     def __init__(self, reader: HyperliquidRestReader, symbol: str):
         self.reader = reader
@@ -1227,6 +1257,51 @@ class HyperliquidExecutor:
         # policy, and a policy that refuses to load must never stop this
         # executor from cancelling, reducing, closing or flattening.
         self.risk_guard: Optional[PreTradeGuard] = None
+        if self.enabled:
+            # Trader start: resolve what a previous run left in flight before trading.
+            self.reconcile_on_startup()
+
+    def reconcile_on_startup(self, *, force: bool = False, before_epoch: Optional[float] = None) -> Any:
+        """Resolve the journal's unterminated orders of a previous process (once per process and journal).
+
+        Returns the :class:`~market_agent.execution.reconcile.ReconcileReport`,
+        or None when it already ran (or there is no journal). Never raises:
+        when reconciliation itself fails, risk increases are halted.
+        """
+        from market_agent.execution import reconcile
+
+        try:
+            journal = self._get_order_journal()
+        except Exception as exc:
+            reason = f"startup reconciliation could not open the order journal ({type(exc).__name__})"
+            _journal_logger.error(reason)
+            if order_journal.journal_required():
+                self._halt_switch().halt(reason, actor="reconcile")
+            return None
+        if journal is None:
+            return None
+        key = str(getattr(journal, "path", id(journal)))
+        with _reconcile_lock:
+            if key in _reconciled_journals and not force:
+                return None
+            _reconciled_journals.add(key)
+        try:
+            report = reconcile.reconcile_order_journal(
+                self, journal=journal,
+                before_epoch=_PROCESS_STARTED_EPOCH if before_epoch is None else before_epoch,
+            )
+        except Exception as exc:
+            reason = f"startup reconciliation failed ({type(exc).__name__}); reconcile before trading"
+            _journal_logger.error(reason)
+            self._halt_switch().halt(reason, actor="reconcile")
+            return None
+        if report.checked:
+            print(
+                f"[startup_reconcile] checked={report.checked} unresolved={len(report.unresolved)} "
+                f"halted={bool(report.halt)}",
+                flush=True,
+            )
+        return report
 
     def _get_risk_guard(self) -> PreTradeGuard:
         """The pre-trade guard; loads the policy and raises when it refuses (risk increases only)."""
@@ -1337,6 +1412,10 @@ class HyperliquidExecutor:
             return False
         if self._refuse_untraced_order(result, side=side, order_notional_usd=order_notional_usd):
             return False
+        if getattr(self, "enabled", False):
+            # No risk increase before the previous run's in-flight orders are
+            # resolved (a no-op after the first call in this process).
+            self.reconcile_on_startup()
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         current_side, _, current_notional = self._snapshot_side_notional(snapshot)
         resulting = current_notional + order_notional_usd if current_side == side else order_notional_usd
@@ -1579,7 +1658,9 @@ class HyperliquidExecutor:
             "message": "Exchange rejected market_open after qty backoff retries.",
         }
 
-    def _entry_limit_with_qty_backoff(self, *, is_buy: bool, qty: float, limit_price: float) -> Dict[str, Any]:
+    def _entry_limit_with_qty_backoff(
+        self, *, is_buy: bool, qty: float, limit_price: float, first_cloid: str = ""
+    ) -> Dict[str, Any]:
         from hyperliquid.utils.types import Cloid
 
         requested_qty = self._round_size_to_precision(qty)
@@ -1592,7 +1673,9 @@ class HyperliquidExecutor:
             if attempt_qty <= 0:
                 break
             attempted_qtys.append(attempt_qty)
-            cloid_raw = self._next_risk_order_cloid()
+            # The first attempt sends the id the caller already reported (and
+            # the ``requested`` entry named); each retry gets its own.
+            cloid_raw, first_cloid = (first_cloid or self._next_risk_order_cloid()), ""
             exchange_result = self._exchange.order(
                 self.symbol,
                 is_buy,
@@ -1807,7 +1890,9 @@ class HyperliquidExecutor:
         is_buy = side == "long"
         order_started = time.monotonic()
         try:
-            open_attempt = self._entry_limit_with_qty_backoff(is_buy=is_buy, qty=qty, limit_price=rounded_limit_price)
+            open_attempt = self._entry_limit_with_qty_backoff(
+                is_buy=is_buy, qty=qty, limit_price=rounded_limit_price, first_cloid=cloid_raw
+            )
         except Exception:
             self._record_exchange_order("entry_limit", "error", order_started)
             raise
@@ -2119,8 +2204,17 @@ class HyperliquidExecutor:
         return f"0x{raw:032x}"
 
     def _next_risk_order_cloid(self) -> str:
-        preallocated = _journal_preallocated_cloid.get()
-        cloid = preallocated.pop() if preallocated else self._allocate_cloid()
+        """The client order id of the next order this call sends (journaled before it is sent)."""
+        call = _journal_call.get()
+        if call is not None and call.preallocated and not call.preallocated_used:
+            call.preallocated_used = True
+            cloid = call.preallocated
+        else:
+            cloid = self._allocate_cloid()
+            if call is not None:
+                self._journal_write(
+                    call.kind, {**call.base, "phase": "submitting", "client_order_id": cloid}, client_order_id=cloid
+                )
         sink = _journal_cloids.get()
         if sink is not None:
             sink.append(cloid)
@@ -2334,7 +2428,7 @@ class HyperliquidExecutor:
             result["message"] = "Exchange rejected risk order cancellation."
         return result
 
-    @_journaled("order")
+    @_journaled("order", preallocate=False)
     def modify_reduce_only_tpsl_orders(
         self,
         order_updates: List[Dict[str, Any]],
@@ -2548,7 +2642,7 @@ class HyperliquidExecutor:
         current_notional = abs(float(snapshot.get("notional_usd", 0.0) or 0.0))
         return current_side, current_sz, current_notional
 
-    @_journaled("order")
+    @_journaled("order", preallocate=False)
     def execute_position_target(
         self,
         *,

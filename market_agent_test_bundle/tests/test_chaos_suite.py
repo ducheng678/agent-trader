@@ -25,10 +25,19 @@ def test_cli_exit_code_reflects_failures(monkeypatch, capsys):
     assert chaos.main([]) == 1
 
 
-def test_unresolved_orders_pairs_requested_with_outcomes():
+def test_production_pending_requests_pairs_requested_with_outcomes():
+    from market_agent.execution.reconcile import pending_requests
+
     entries = [
-        {"kind": "order", "payload": {"phase": "requested", "method": "place_market_order"}},
-        {"kind": "order", "payload": {"phase": "completed", "method": "place_market_order"}},
-        {"kind": "close", "payload": {"phase": "requested", "method": "reduce_position"}},
+        {"seq": 1, "kind": "order", "payload": {"phase": "requested", "method": "place_market_order"}},
+        {"seq": 2, "kind": "order", "payload": {"phase": "completed", "method": "place_market_order"}},
+        {"seq": 3, "kind": "close", "payload": {"phase": "requested", "method": "reduce_position"}},
     ]
-    assert [entry["kind"] for entry in chaos.unresolved_orders(entries)] == ["close"]
+    assert [entry["kind"] for entry in pending_requests(entries)] == ["close"]
+
+
+def test_suite_covers_both_decision_paths():
+    governed = {name for name in chaos.SCENARIOS if name.startswith("governed_")}
+    assert governed == {"governed_provider_timeout", "governed_provider_429", "governed_provider_5xx",
+                        "governed_malformed_output"}
+    assert "provider_failed_response" in chaos.SCENARIOS
