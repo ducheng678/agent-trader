@@ -1,0 +1,76 @@
+# OpenTelemetry Collector for agent-trader traces (OBS-02).
+#
+# Every process exports OTLP/HTTP when OTEL_TRACES_EXPORTER=otlp
+# (market_agent/ops/tracing.py); config/production.env.example points
+# OTEL_EXPORTER_OTLP_TRACES_ENDPOINT at http://127.0.0.1:4318/v1/traces
+# (bare metal) and the Compose overlays at http://otel-collector:4318/v1/traces.
+# The collector batches, caps its memory and forwards to the trace backend.
+# Span attributes are already redacted by the processes; the attributes
+# processor below drops anything that still looks like a credential.
+#
+# PLACEHOLDER: OTEL_UPSTREAM_ENDPOINT (the trace backend's OTLP/HTTP URL)
+# and, if it needs one, the bearer token file named below.
+# Validate: otelcol-contrib validate --config=ops/otel/collector.yaml
+#
+# Bare metal: run otelcol-contrib as its own user with this file; the
+# receiver binds loopback there (OTEL_RECEIVER_HOST=127.0.0.1).
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: ${env:OTEL_RECEIVER_HOST:-0.0.0.0}:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 100
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+  attributes/scrub:
+    actions:
+      - key: authorization
+        action: delete
+      - key: http.request.header.authorization
+        action: delete
+      - key: api_key
+        action: delete
+
+extensions:
+  health_check:
+    endpoint: ${env:OTEL_RECEIVER_HOST:-0.0.0.0}:13133
+  bearertokenauth/upstream:
+    filename: ${env:OTEL_UPSTREAM_TOKEN_FILE:-/run/secrets/otel_upstream_token}
+
+exporters:
+  otlphttp/upstream:
+    endpoint: ${env:OTEL_UPSTREAM_ENDPOINT:-https://traces.example.invalid}
+    auth:
+      authenticator: bearertokenauth/upstream
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      queue_size: 5000
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check, bearertokenauth/upstream]
+  telemetry:
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: ${env:OTEL_RECEIVER_HOST:-0.0.0.0}
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/scrub, batch]
+      exporters: [otlphttp/upstream, debug]

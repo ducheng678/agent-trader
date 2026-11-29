@@ -1,0 +1,42 @@
+# Prometheus for a bare-metal (systemd) host: the same jobs as
+# prometheus.yml, scraped on loopback. Install as /etc/prometheus/prometheus.yml
+# with the checkout at /opt/agent-trader, or point --config.file here:
+#   prometheus --config.file=/opt/agent-trader/ops/prometheus/prometheus.host.yml
+# The rule glob resolves against this file's directory (ops/alerts/).
+# Validate: promtool check config ops/prometheus/prometheus.host.yml
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    system: agent-trader
+
+rule_files:
+  - ../alerts/*.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+
+scrape_configs:
+  - job_name: agent-trader-trader
+    static_configs:
+      - targets: ["127.0.0.1:9310"]
+
+  - job_name: agent-trader-watcher
+    static_configs:
+      - targets: ["127.0.0.1:9311"]
+
+  # A metrics:read principal's raw token, prometheus:prometheus 0400.
+  - job_name: agent-trader-backend
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/agent_trader_backend_token
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["127.0.0.1:8888"]

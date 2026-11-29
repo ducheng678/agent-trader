@@ -1,0 +1,51 @@
+# Prometheus for agent-trader (OBS-04): scrapes the trader, watchers and
+# backend and loads every alert rule in ops/alerts/*.rules.yml (the
+# *.rules.test.yml files are promtool unit tests, not rules).
+#
+# Compose (deploy/docker/compose.production.yaml) mounts the repository's
+# ops/ directory at /etc/agent-trader-ops, so the rule glob below resolves
+# against this file's directory. Bare metal: ops/prometheus/prometheus.host.yml
+# (loopback targets). Validate: promtool check config ops/prometheus/prometheus.yml
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    system: agent-trader
+
+rule_files:
+  - ../alerts/*.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # GET /metrics on TRADER_STATUS_PORT (unified_market_agent.py status server).
+  - job_name: agent-trader-trader
+    static_configs:
+      - targets: ["trader:9310"]
+
+  # GET /metrics on WATCHER_STATUS_PORT.
+  - job_name: agent-trader-watcher
+    static_configs:
+      - targets: ["watchers:9311"]
+
+  # GET /metrics needs a principal with the metrics:read scope
+  # (MARKET_AGENT_API_TOKENS_FILE); the raw token is a Compose secret.
+  - job_name: agent-trader-backend
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/prometheus_backend_token
+    static_configs:
+      - targets: ["backend:8080"]
+
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8888"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

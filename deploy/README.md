@@ -4,8 +4,8 @@ This directory holds the two supported ways to run the stack (blueprint REL-02):
 
 | | Docker Compose (`deploy/docker/`) | systemd (`deploy/systemd/`) |
 |---|---|---|
-| Use for | Development, testnet dry runs | Production on one host |
-| Processes | `watchers`, `trader`, `backend`, `redis`, `postgres` | `agent-trader-watchers`, `agent-trader-trader`, `agent-trader-backend` (Redis and Postgres are managed separately) |
+| Use for | Development, testnet dry runs; staging (`deploy/stages/compose.staging.yaml`) and a container production host (`deploy/docker/compose.production.yaml`) as overlays | Production on one host |
+| Processes | `watchers`, `trader`, `backend`, `redis`, `postgres`; the overlays add `signer`, and production also `web_trade`, `otel-collector`, `prometheus`, `alertmanager`, `oauth2-proxy`, `caddy` | `agent-trader-signer`, `agent-trader-watchers`, `agent-trader-trader`, `agent-trader-backend` (Redis, Postgres and the monitoring stack are managed separately; see "Monitoring and edge") |
 | Restart | `restart:` policy with Docker's back-off | `Restart=on-failure` with exponential back-off (5 s to 2 min) |
 | Health | `GET /healthz` (trader on `TRADER_STATUS_PORT`, default 9310; watchers on `WATCHER_STATUS_PORT`, default 9311), backend `GET /health/live` on 8080 | Same endpoints, polled by your monitoring |
 | Signing key | Compose secret file mounted at `/run/secrets/hl_api_wallet_key` | `LoadCredential=` into the service's private credentials directory |
@@ -72,7 +72,19 @@ for every service (default `development`). In strict mode:
 | `SECURITY_MEMORY_QUARANTINE_PATH` | recommended | Where quarantined memory writes go (default under `runtime/security/`). |
 | `SECURITY_DRILL_KEY_FILE` (or `SECURITY_DRILL_SIGNING_KEY`), `SECURITY_DRILL_REGISTRY_PATH`, `SECURITY_DRILL_GATEWAY_LOG` | for production drills | Drill key (>= 32 bytes), the registry of active drill traces the executor refuses, and the gateway rejection log. |
 | `SECURITY_INCIDENT_DB` | yes (maintenance timers) | SQLite incident database of the incident pipeline. |
+| `HL_SIGNER=remote`, `HL_SIGNER_SOCKET` | yes for live trading (trader, web_trade) | The trader holds no key; the signer daemon signs. Strict live mode refuses to start otherwise. |
+| `TRADER_LEASE_BACKEND=redis`, `TRADER_LEASE_REDIS_URL`, `TRADER_REQUIRE_LEASE=true` | yes for live trading | Cross-host lease and fencing token; a required lease without a backend refuses to start. |
+| `ORDER_JOURNAL_SHIP_DIR` or `ORDER_JOURNAL_SHIP_URL` | yes (journal timer) | Off-host copy the journal is verified against. |
+| `WORKFLOW_DEGRADATION_ENABLED=true` | recommended | Degradation ladder of the governed workflow (off when unset). |
+| `WORKFLOW_APPROVAL_BACKEND`, `WORKFLOW_APPROVAL_NOTIFIER` | yes (backend) | Durable approvals store and how approvers are told. |
+| `OTEL_TRACES_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | recommended | Spans to the local collector (`ops/otel/collector.yaml`). |
+| `LLM_*` budgets | yes | Per-request, daily, per-tenant and monthly model budgets. |
 | `LOG_FORMAT` | optional | Defaults to `json` in strict mode. |
+
+`config/production.env.example` (with `config/stages/production.env`) sets
+every row. Strict processes take the risk limits from the policy preset; a
+`RISK_*` or `MAX_PLANNED_LOSS_RATIO` override outside the dev preset refuses
+to load the policy, so the production files set none.
 
 `SECURITY_GUARDIAN_MODE` and `SECURITY_SOURCE_TRUST_PATH` are honoured only in
 relaxed mode; strict processes take the guardian mode and the source-trust
@@ -164,22 +176,56 @@ Layout assumed by the units (edit them if yours differs):
 ```
 /opt/agent-trader/                 checkout, owned by root, read-only to the service
 /opt/agent-trader/.venv/           python -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock
-/opt/agent-trader/{runtime,logs,data}/   owned by agent-trader, mode 0750 (the only writable paths)
-/etc/agent-trader/agent-trader.env        non-secret settings, root:agent-trader 0640
-/etc/agent-trader/backend.secrets.env     MARKET_AGENT_API_TOKEN, MARKET_AGENT_ADMIN_CAPABILITY_SECRET,
-                                          MARKET_AGENT_POSTGRES_DSN, root:root 0600
-/etc/agent-trader/credentials/hl_api_wallet.key   API-wallet key, root:root 0600
+/opt/agent-trader/{runtime,logs,data}/   owned by agent-trader, mode 0750 (writable by the services)
+/opt/agent-trader/safety/                 halt file and guard state: agent-trader:agent-trader-sign 2750,
+                                          read-only to the signer
+/etc/agent-trader/agent-trader.env        config/production.env.example, root:agent-trader 0640
+/etc/agent-trader/stage.env               config/stages/production.env, root:agent-trader 0640 (loaded second)
+/etc/agent-trader/backend.secrets.env     MARKET_AGENT_ADMIN_CAPABILITY_SECRET, MARKET_AGENT_POSTGRES_DSN,
+                                          WORKFLOW_APPROVAL_WEBHOOK_SECRET, root:root 0600
+/etc/agent-trader/keys/                   root:agent-trader 0750; HMAC keys agent-trader 0600:
+                                          order_journal.key, events_signing.key, security_drill.key,
+                                          release_promotion.key; api_tokens.json root:agent-trader 0640
+/etc/agent-trader/credentials/hl_api_wallet.key   API-wallet key, root:root 0400 (signer unit only)
+/etc/agent-trader/credentials/signer_journal.key  signer's journal HMAC key, root:root 0400
 ```
 
+The backend's API tokens are per-principal digests in
+`MARKET_AGENT_API_TOKENS_FILE`: `{"tokens": {"sha256:<hex of the raw token>":
+{"principal": "operator", "scopes": ["*"]}}}`. The single
+`MARKET_AGENT_API_TOKEN` is refused in strict mode. Give Prometheus its own
+principal with `["metrics:read"]`.
+
 ```bash
+# Users and the group the trader and the signer share (socket, halt directory).
 sudo useradd --system --home-dir /opt/agent-trader --shell /usr/sbin/nologin agent-trader
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin agent-trader-signer
+sudo groupadd --system agent-trader-sign
+sudo usermod -aG agent-trader-sign agent-trader-signer
+sudo usermod -aG agent-trader-sign agent-trader
 sudo install -d -o agent-trader -g agent-trader -m 0750 /opt/agent-trader/{runtime,logs,data}
-sudo install -m 0644 deploy/systemd/agent-trader-*.service /etc/systemd/system/
+sudo install -d -o agent-trader -g agent-trader-sign -m 2750 /opt/agent-trader/safety
+sudo install -d -o root -g agent-trader -m 0750 /etc/agent-trader/keys
+for key in order_journal events_signing security_drill release_promotion; do
+  head -c 48 /dev/urandom | base64 | sudo install -o agent-trader -g agent-trader -m 0600 /dev/stdin /etc/agent-trader/keys/$key.key
+done
+sudo install -o root -g agent-trader -m 0640 config/production.env.example /etc/agent-trader/agent-trader.env   # then fill in NEEDS A PERSON
+sudo install -o root -g agent-trader -m 0640 config/stages/production.env /etc/agent-trader/stage.env
+sudo install -m 0644 deploy/systemd/agent-trader-*.service deploy/systemd/agent-trader-*.timer /etc/systemd/system/
+# The signer refuses to start until it knows the trader's uid:
+sudo systemctl edit agent-trader-signer      # [Service] then Environment=HL_SIGNER_ALLOWED_UIDS=<id -u agent-trader>
 sudo systemctl daemon-reload
 sudo systemctl enable --now agent-trader-watchers agent-trader-backend
-sudo systemctl enable --now agent-trader-trader      # active host only
+sudo systemctl enable --now agent-trader-signer agent-trader-trader      # active host only
 journalctl -u agent-trader-trader -f
 ```
+
+`market_agent_test_bundle/tests/test_p7_production_config.py` runs every
+start-up check of the trader, signer client, watchers and backend against
+the two files and lists what still needs a person: `HL_ACCOUNT_ADDRESS`, the
+Harness trust roots, receipt signing key and signed confidence artifact, the
+backend secrets file, the approval webhook (URL and secret) and, before
+going live, a running signer.
 
 * **Signer (SAFE-03).** The key lives only in `agent-trader-signer.service`,
   which runs as its own user (`agent-trader-signer`, group `agent-trader-sign`)
@@ -188,7 +234,15 @@ journalctl -u agent-trader-trader -f
   key; strict live mode refuses to start if the trader can read the key file.
   Create the user and group, set `HL_SIGNER_ALLOWED_UIDS` to the trader's uid
   (`systemctl edit agent-trader-signer`), and enable the signer before the
-  trader. The notes below on `LoadCredential=` now apply to the signer unit.
+  trader. The unit refuses to start while `HL_SIGNER_ALLOWED_UIDS` is empty
+  (an empty list would make the daemon refuse every trader request); do not
+  set it in `agent-trader.env`, whose values override the drop-in. The
+  signer reads the halt file from `/opt/agent-trader/safety` (group
+  `agent-trader-sign`, mode 2750, `ReadOnlyPaths=` in its unit; the trader,
+  backend and watchtower have it in `ReadWritePaths=`); it cannot enter
+  `runtime/` (0750 agent-trader:agent-trader). Its own key path and journal
+  are set on its `ExecStart` lines, so `agent-trader.env` cannot redirect
+  them. The notes below on `LoadCredential=` now apply to the signer unit.
 * `LoadCredential=` copies the key into a private credentials directory
   (`$CREDENTIALS_DIRECTORY`, `%d` in the unit) that only this service can read,
   and `HL_SECRET_KEY_FILE` points there. Do not set `HL_SECRET_KEY` or
@@ -220,6 +274,72 @@ journalctl -u agent-trader-trader -f
   waiting for the model (no order is in flight then, but its shutdown hook does
   not run). Raise `TimeoutStopSec` and `stop_grace_period` together with the
   OpenAI timeouts.
+
+## Staging and production on Compose
+
+`deploy/stages/compose.staging.yaml` (testnet, live testnet orders) and
+`deploy/docker/compose.production.yaml` (mainnet, shadow preset until the
+go-live policy release) are overlays on `compose.yaml` and need Docker Compose
+2.24.4 or later. Both run every strict-mode safeguard:
+
+* **Signer split.** A `signer` service (`deploy/docker/signer.compose.yaml`,
+  image user `signer`, uid 10002) is the only container with
+  `hl_api_wallet_key` mounted. The trader runs with `HL_SIGNER=remote` and no
+  key; both mount the `signer-socket` volume (`/run/agent-trader-signer`,
+  socket mode 0660, group `agent-trader-sign`, which the image's trader user
+  joins), and `HL_SIGNER_ALLOWED_UIDS` is the trader's uid (`APP_UID`, 10001).
+  The `safety` volume (`/app/safety`, 2750) holds the halt file and guard
+  state; the signer mounts it read-only.
+* **Secret files** in `deploy/docker/secrets/` (git-ignored, chmod 600):
+  `hl_api_wallet.key` and `signer_journal.key` owned by 10002;
+  `order_journal.key`, `events_signing.key`, `security_drill.key`
+  (>= 32 random bytes each), `api_tokens.json` and `backend.secrets.env`
+  owned by 10001. Production also needs the database, Prometheus,
+  Alertmanager, oauth2-proxy and trace-backend files listed at the top of
+  `compose.production.yaml`, and `deploy/docker/.env.edge` (from
+  `.env.edge.example`).
+* **Lease, journal, events:** Redis lease with `TRADER_REQUIRE_LEASE=true`,
+  signed journal shipped to the `journal-ship` volume
+  (`docker compose exec trader python -m market_agent.execution journal ship`),
+  signed event bus, drill key, incident database.
+
+## Monitoring and edge
+
+Committed configuration, used by `compose.production.yaml` and by hand on a
+systemd host:
+
+| File | What it does |
+| --- | --- |
+| `ops/prometheus/prometheus.yml` | Scrapes trader (`:9310`), watchers (`:9311`), backend (`/metrics` with a `metrics:read` bearer token from a file) and the collector; loads every `ops/alerts/*.rules.yml` (not the `*.rules.test.yml` promtool tests); sends to Alertmanager. `prometheus.host.yml` is the same on loopback for a bare-metal host. |
+| `ops/alertmanager/alertmanager.yml` | Routes by `severity` and `team`; critical pages on call. Every receiver is a placeholder `*_file`. |
+| `ops/otel/collector.yaml` | OTLP/HTTP receiver on 4318 (what `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` points at), memory limit, batching, forward to `OTEL_UPSTREAM_ENDPOINT`. |
+| `deploy/edge/Caddyfile` | TLS for the API domain (reverse proxy to the backend, `/metrics` not exposed) and the web_trade domain, which goes through oauth2-proxy `forward_auth` first. |
+| `deploy/edge/oauth2-proxy.cfg` | OIDC sign-in with an email allow list; client and cookie secrets are files. |
+
+Validate with `promtool check config ops/prometheus/prometheus.yml`,
+`amtool check-config ops/alertmanager/alertmanager.yml`,
+`otelcol-contrib validate --config=ops/otel/collector.yaml` and
+`caddy validate --config deploy/edge/Caddyfile --adapter caddyfile`.
+
+**Bare metal (systemd).** The backend unit pins `MARKET_AGENT_API_HOST=127.0.0.1`
+and web_trade defaults to `WEB_TRADE_HOST=127.0.0.1`, so the proxy is the
+only way in:
+
+* Prometheus and Alertmanager from the distribution packages:
+  `prometheus --config.file=/opt/agent-trader/ops/prometheus/prometheus.host.yml`
+  (put the `metrics:read` token in `/etc/prometheus/secrets/agent_trader_backend_token`,
+  prometheus 0400) and `alertmanager --config.file=/opt/agent-trader/ops/alertmanager/alertmanager.yml`
+  with the receiver files in place of `/run/secrets/…` (or a drop-in
+  `LoadCredential=` per file and the paths changed to `%d/…`).
+* `otelcol-contrib` with `Environment=OTEL_RECEIVER_HOST=127.0.0.1` and
+  `OTEL_UPSTREAM_ENDPOINT`, `--config=/opt/agent-trader/ops/otel/collector.yaml`.
+* Caddy with `/opt/agent-trader/deploy/edge/Caddyfile` and
+  `BACKEND_UPSTREAM=127.0.0.1:8080`, `WEB_TRADE_UPSTREAM=127.0.0.1:8787`,
+  `OAUTH2_PROXY_UPSTREAM=127.0.0.1:4180` in its unit's environment;
+  oauth2-proxy with `deploy/edge/oauth2-proxy.cfg` and
+  `http_address = "127.0.0.1:4180"`.
+* Run each as its own system user; none of them joins `agent-trader` or
+  `agent-trader-sign`.
 
 ## Active host and standby
 

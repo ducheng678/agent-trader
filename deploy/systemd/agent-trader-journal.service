@@ -20,6 +20,8 @@ User=agent-trader
 Group=agent-trader
 WorkingDirectory=/opt/agent-trader
 EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
 Environment=PYTHONUNBUFFERED=1
 Environment=LOG_FORMAT=json
 UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
@@ -34,7 +36,7 @@ TimeoutStartSec=300
 
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/agent-trader/runtime
+ReadWritePaths=/opt/agent-trader/runtime -/srv/agent-trader-journal-ship
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes

@@ -24,10 +24,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 ARG APP_UID=10001
 ARG APP_GID=10001
+# SAFE-03 signer: its own user, and a group shared with the trader user for
+# the signer socket (mode 0660) and the safety directory (halt file, read-only
+# to the signer). The signer refuses a peer uid not in HL_SIGNER_ALLOWED_UIDS
+# (compose sets it to APP_UID).
+ARG SIGNER_UID=10002
+ARG SIGN_GID=10003
 
 RUN groupadd --system --gid "${APP_GID}" agent \
-    && useradd --system --uid "${APP_UID}" --gid agent --home-dir /home/agent --create-home \
-       --shell /usr/sbin/nologin agent
+    && groupadd --system --gid "${SIGN_GID}" agent-trader-sign \
+    && useradd --system --uid "${APP_UID}" --gid agent --groups agent-trader-sign \
+       --home-dir /home/agent --create-home --shell /usr/sbin/nologin agent \
+    && useradd --system --uid "${SIGNER_UID}" --gid agent-trader-sign --no-create-home \
+       --home-dir /nonexistent --shell /usr/sbin/nologin signer
 
 WORKDIR /app
 
@@ -40,9 +49,15 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
 # Code is owned by root and read-only to the runtime user.
 COPY . /app
 
-RUN mkdir -p /app/runtime /app/logs /app/data \
-    && chown agent:agent /app/runtime /app/logs /app/data \
-    && chmod 0750 /app/runtime /app/logs /app/data
+RUN mkdir -p /app/runtime /app/logs /app/data /app/journal-ship \
+    && chown agent:agent /app/runtime /app/logs /app/data /app/journal-ship \
+    && chmod 0750 /app/runtime /app/logs /app/data /app/journal-ship \
+    # Mount points of the staging/production volumes. An empty named volume
+    # takes the owner and mode of the image directory it is mounted on.
+    && mkdir -p /app/safety /run/agent-trader-signer /var/lib/agent-trader-signer \
+    && chown agent:agent-trader-sign /app/safety && chmod 2750 /app/safety \
+    && chown signer:agent-trader-sign /run/agent-trader-signer && chmod 0750 /run/agent-trader-signer \
+    && chown signer:agent-trader-sign /var/lib/agent-trader-signer && chmod 0700 /var/lib/agent-trader-signer
 
 USER agent
 

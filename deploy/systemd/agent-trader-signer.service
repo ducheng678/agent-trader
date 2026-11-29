@@ -7,25 +7,37 @@
 # while the halt file is set or when they break the hard caps, and journals
 # every request (order journal kind "signature").
 #
-# One-time setup (see deploy/README.md):
+# One-time setup (see deploy/README.md, "Signer"):
 #   useradd --system --no-create-home --shell /usr/sbin/nologin agent-trader-signer
 #   groupadd --system agent-trader-sign
-#   usermod -aG agent-trader-sign agent-trader          # the trader may connect
-#   install -d -o agent-trader-signer -g agent-trader-sign -m 0750 /run/agent-trader-signer  (RuntimeDirectory= does this)
+#   usermod -aG agent-trader-sign agent-trader-signer
+#   usermod -aG agent-trader-sign agent-trader          # the trader connects and owns the halt dir
+#   install -d -o agent-trader -g agent-trader-sign -m 2750 /opt/agent-trader/safety
 #   install -o root -g root -m 0400 hl_api_wallet.key /etc/agent-trader/credentials/hl_api_wallet.key
-# The trader unit must then NOT load the key: remove its LoadCredential= and
-# HL_SECRET_KEY_FILE=, set HL_SIGNER=remote and
-# HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock, and add
-# SupplementaryGroups=agent-trader-sign. In strict live mode the trader
+#   install -o root -g root -m 0400 signer_journal.key /etc/agent-trader/credentials/signer_journal.key
+#   systemctl edit agent-trader-signer                  # the drop-in below; REQUIRED
+#
+# HL_SIGNER_ALLOWED_UIDS must name the trader's uid, in a drop-in
+# (/etc/systemd/system/agent-trader-signer.service.d/override.conf):
+#   [Service]
+#   Environment=HL_SIGNER_ALLOWED_UIDS=<output of: id -u agent-trader>
+# Do not set it in /etc/agent-trader/agent-trader.env: EnvironmentFile=
+# overrides Environment=. Empty, the daemon would accept only its own uid and
+# refuse every trader request; the first ExecStartPre refuses to start instead.
+#
+# The trader unit does NOT load the key (no LoadCredential=, HL_SIGNER=remote,
+# HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock,
+# SupplementaryGroups=agent-trader-sign). In strict live mode the trader
 # refuses to start while it can still read the key file, or when this
 # daemon runs as the trader's own user.
 #
-# The daemon reads the trader's halt file: TRADING_HALT_PATH must name the
-# same file, and its directory must be traversable by this user
-# (chgrp agent-trader-sign /opt/agent-trader/runtime; chmod 0710 on it).
-# A halt file it cannot read, or a directory it cannot enter, counts as
-# halted: every risk increase is refused, exits still sign. It writes its own
-# journal (ORDER_JOURNAL_PATH below), never the trader's.
+# Halt file: TRADING_HALT_PATH (agent-trader.env) is
+# /opt/agent-trader/safety/trading_halt.json, in a directory owned by the
+# trader with group agent-trader-sign (mode 2750), read-only here. The file
+# exists only while trading is halted; a halt file this user cannot read, or
+# a directory it cannot enter, counts as halted: every risk increase is
+# refused, exits still sign. It writes its own journal (ORDER_JOURNAL_* on
+# the ExecStart lines), never the trader's.
 
 [Unit]
 Description=agent-trader signer (holds the Hyperliquid signing key)
@@ -40,27 +52,28 @@ User=agent-trader-signer
 Group=agent-trader-sign
 WorkingDirectory=/opt/agent-trader
 
-# Non-secret configuration (network, policy preset, halt path, account address).
+# Non-secret configuration (network, policy preset, halt path, account
+# address, lease Redis), then the stage overlay.
 EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
 Environment=PYTHONUNBUFFERED=1
 Environment=MARKET_AGENT_ENVIRONMENT=production
 Environment=LOG_FORMAT=json
 # The key: copied by systemd into this service's private credentials
-# directory; %d expands to it. Never set HL_SECRET_KEY.
-UnsetEnvironment=HL_SECRET_KEY HL_SIGNER
+# directory; %d expands to it. Never set HL_SECRET_KEY. HL_SECRET_KEY_FILE is
+# set on the ExecStart lines, where no EnvironmentFile value can replace it.
+UnsetEnvironment=HL_SECRET_KEY HL_SIGNER ORDER_JOURNAL_SHIP_DIR ORDER_JOURNAL_SHIP_URL ORDER_JOURNAL_SHIP_CURSOR_PATH
 Environment=HL_REQUIRE_KEY_FILE=true
 LoadCredential=hl_api_wallet_key:/etc/agent-trader/credentials/hl_api_wallet.key
-Environment=HL_SECRET_KEY_FILE=%d/hl_api_wallet_key
 # The socket: group agent-trader-sign (the trader is a member), mode 0660,
-# and every connection's uid is checked with SO_PEERCRED.
+# and every connection's uid is checked with SO_PEERCRED against
+# HL_SIGNER_ALLOWED_UIDS (drop-in, see the header; never empty).
 RuntimeDirectory=agent-trader-signer
 RuntimeDirectoryMode=0750
 Environment=HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock
 Environment=HL_SIGNER_SOCKET_MODE=0660
 Environment=HL_SIGNER_SOCKET_GROUP=agent-trader-sign
-# Set to the trader user's uid (id -u agent-trader) in a drop-in:
-#   systemctl edit agent-trader-signer -> [Service] Environment=HL_SIGNER_ALLOWED_UIDS=<uid>
-Environment=HL_SIGNER_ALLOWED_UIDS=
 # Signatures are time-bound: expiresAfter at most 5 s ahead for a risk
 # increase, 60 s for exits, stops and cancels (the trader uses the same
 # values; keep them equal on both units).
@@ -75,17 +88,22 @@ Environment=HL_SIGNER_MAX_REQUEST_BYTES=65536
 # while halted, and always in production unless this is true.
 Environment=HL_SIGNER_ALLOW_DEADMAN_REMOVAL=false
 # The fencing token of every risk increase is checked against the trader
-# lease: set TRADER_LEASE_REDIS_URL (and HL_ACCOUNT_ADDRESS) in the
+# lease: TRADER_LEASE_REDIS_URL and HL_ACCOUNT_ADDRESS come from the
 # EnvironmentFile; the signer only reads the lease keys.
-# The signer's own journal (and HMAC key) next to the trader's.
+# The signer's own journal and HMAC key, separate from the trader's: set on
+# the ExecStart lines with env(1), because agent-trader.env names the
+# trader's ORDER_JOURNAL_* and EnvironmentFile= overrides Environment=.
 StateDirectory=agent-trader-signer
 StateDirectoryMode=0700
-Environment=ORDER_JOURNAL_PATH=/var/lib/agent-trader-signer/signer-journal.jsonl
 LoadCredential=signer_journal_key:/etc/agent-trader/credentials/signer_journal.key
-Environment=ORDER_JOURNAL_KEY_FILE=%d/signer_journal_key
+# The halt directory, read-only (ProtectSystem=strict makes it so already;
+# explicit for review). The signer writes only its StateDirectory and socket.
+ReadOnlyPaths=/opt/agent-trader/safety
 
-ExecStartPre=/opt/agent-trader/.venv/bin/python -m market_agent.execution.signer --check
-ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.execution.signer
+# Refuse to start without the trader's uid in HL_SIGNER_ALLOWED_UIDS.
+ExecStartPre=/bin/sh -c 'case "$${HL_SIGNER_ALLOWED_UIDS}" in *[0-9]*) ;; *) echo "agent-trader-signer: HL_SIGNER_ALLOWED_UIDS is empty, so the signer would refuse every trader request. Run systemctl edit agent-trader-signer and add [Service] Environment=HL_SIGNER_ALLOWED_UIDS=<id -u agent-trader>" >&2; exit 1;; esac'
+ExecStartPre=/usr/bin/env HL_SECRET_KEY_FILE=%d/hl_api_wallet_key ORDER_JOURNAL_PATH=/var/lib/agent-trader-signer/signer-journal.jsonl ORDER_JOURNAL_ANCHOR_PATH=/var/lib/agent-trader-signer/signer-journal.anchor ORDER_JOURNAL_KEY_FILE=%d/signer_journal_key /opt/agent-trader/.venv/bin/python -m market_agent.execution.signer --check
+ExecStart=/usr/bin/env HL_SECRET_KEY_FILE=%d/hl_api_wallet_key ORDER_JOURNAL_PATH=/var/lib/agent-trader-signer/signer-journal.jsonl ORDER_JOURNAL_ANCHOR_PATH=/var/lib/agent-trader-signer/signer-journal.anchor ORDER_JOURNAL_KEY_FILE=%d/signer_journal_key /opt/agent-trader/.venv/bin/python -m market_agent.execution.signer
 
 Restart=on-failure
 RestartSec=2s

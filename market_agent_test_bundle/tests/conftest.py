@@ -142,6 +142,16 @@ _RUNTIME_PATH_ENV = {
 }
 
 
+# Repo-relative ``logs/*`` defaults of the trader and its engine (CI fails when
+# the suite leaves a top-level logs/ behind).
+_LOGS_PATH_ENV = {
+    "HELPER_MARKET_MAINLINE_LATEST_PATH": "latest_helper_market_mainline.json",
+    "HELPER_MATERIALLY_NEW_FIRST_EVENTS_PATH": "helper_materially_new_first_events.jsonl",
+    "PLAYBOOK_AUDIT_LOG_PATH": "unified_market_agent_audit.jsonl",
+    "PLAYBOOK_STATUS_LOG_PATH": "unified_market_agent_status.jsonl",
+}
+
+
 @pytest.fixture(autouse=True)
 def _isolated_runtime_paths(tmp_path, monkeypatch):
     runtime_dir = tmp_path / "runtime"
@@ -150,6 +160,11 @@ def _isolated_runtime_paths(tmp_path, monkeypatch):
     # The Ingest Sentinel's quarantine store (SEC-02) also goes to tmp_path; the
     # process-wide sentinel is rebuilt per test so it picks the path up.
     monkeypatch.setenv("SECURITY_QUARANTINE_PATH", str(runtime_dir / "security" / "quarantine.jsonl"))
+    # The engine (market_agent/agent_runtime.py) creates the parent directory
+    # of its helper files at construction; their defaults are under ./logs.
+    logs_dir = tmp_path / "logs"
+    for name, filename in _LOGS_PATH_ENV.items():
+        monkeypatch.setenv(name, str(logs_dir / filename))
     from market_agent.security.ingest_sentinel import set_default_sentinel
 
     set_default_sentinel(None)

@@ -130,11 +130,15 @@ jobs:
           web_trade/backend/tests
       - name: Test suite left no runtime state in the checkout
         run: |
-          if [ -e runtime ]; then
-            echo "::error::tests wrote into ./runtime; redirect paths to tmp_path in conftest"
-            find runtime -maxdepth 3 | head -50
-            exit 1
-          fi
+          status=0
+          for dir in runtime logs; do
+            if [ -e "$dir" ]; then
+              echo "::error::tests wrote into ./$dir; redirect paths to tmp_path in conftest"
+              find "$dir" -maxdepth 3 | head -50
+              status=1
+            fi
+          done
+          exit "$status"
 
   # REL-09 release gate: provider timeout storm, Redis loss, exchange 5xx and
   # lost responses, process kill mid-order, stale market data and event bus

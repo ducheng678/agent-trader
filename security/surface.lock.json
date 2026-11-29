@@ -5,7 +5,7 @@
   "authority": 12,
   "binary": 4,
   "cron": 2,
-  "dep": 131,
+  "dep": 133,
   "egress": 26,
   "env": 568,
   "model": 11,
@@ -76,6 +76,9 @@
   "dep:annotated-types==0.8.0": [
    "requirements.lock"
   ],
+  "dep:anthropic==2.14.0": [
+   "requirements.lock"
+  ],
   "dep:anyio==4.16.0": [
    "requirements.lock"
   ],
@@ -119,6 +122,9 @@
    "requirements.lock"
   ],
   "dep:distro==1.9.0": [
+   "requirements.lock"
+  ],
+  "dep:docstring-parser==0.18.0": [
    "requirements.lock"
   ],
   "dep:et-xmlfile==2.0.0": [
