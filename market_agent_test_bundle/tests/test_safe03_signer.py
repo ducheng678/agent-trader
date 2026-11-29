@@ -67,6 +67,7 @@ def signer(short_dir: Path) -> Iterator[Dict[str, Any]]:
         is_mainnet=False,
         asset_names={0: "BTC", 1: "ETH"},
         rate_multiplier=5,
+        reference_price=REFERENCE.get,
     )
     daemon = SignerDaemon(wallet=wallet, policy=policy, socket_path=short_dir / "s.sock", journal=journal,
                           journal_required=True, key_path=str(short_dir / "key"))
@@ -82,13 +83,22 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _exp(seconds: float = 3.0) -> int:
+    """A signature expiry inside the signer's window (5 s for risk increases)."""
+    return _now_ms() + int(seconds * 1000)
+
+
+REFERENCE = {0: 100.0, 1: 100.0}
+
+
 def test_round_trip_signature_matches_local_signing_and_recovers_the_signer(signer):
     action = _order_action(reduce_only=False)
     nonce = _now_ms()
-    remote = signer["client"].sign_l1_action(action, None, nonce, None, False)
-    local = sign_l1_action(signer["wallet"], action, None, nonce, None, False)
+    expires = _exp()
+    remote = signer["client"].sign_l1_action(action, None, nonce, expires, False)
+    local = sign_l1_action(signer["wallet"], action, None, nonce, expires, False)
     assert remote == local
-    recovered = recover_agent_or_user_from_l1_action(action, remote, None, nonce, None, False)
+    recovered = recover_agent_or_user_from_l1_action(action, remote, None, nonce, expires, False)
     assert recovered.lower() == signer["wallet"].address.lower()
     assert signer["client"].address == signer["wallet"].address
 
@@ -136,13 +146,13 @@ def test_peer_uid_outside_the_allowlist_is_refused(signer):
 )
 def test_signer_refuses_unknown_malformed_and_over_cap_actions(signer, action, code):
     with pytest.raises(RemoteSignerError) as raised:
-        signer["client"].sign_l1_action(action, None, _now_ms(), None, False)
+        signer["client"].sign_l1_action(action, None, _now_ms(), _exp(), False)
     assert raised.value.code == code
 
 
 def test_a_non_object_action_is_refused(signer):
     response = signer["daemon"].handle({"op": "sign_l1_action", "action": "not an object", "vault_address": None,
-                                        "nonce": _now_ms(), "expires_after": None, "is_mainnet": False}, peer_uid=None)
+                                        "nonce": _now_ms(), "expires_after": _exp(), "is_mainnet": False}, peer_uid=None)
     assert response == {"ok": False, "code": "malformed", "error": "action must be an object"}
     assert signer["daemon"].handle({"op": "export_key"}, peer_uid=None)["code"] == "unknown_op"
 
@@ -151,47 +161,47 @@ def test_signer_refuses_vaults_other_networks_and_stale_nonces(signer):
     action = _order_action(reduce_only=True)
     client = signer["client"]
     with pytest.raises(RemoteSignerError, match="vault_not_allowed"):
-        client.sign_l1_action(action, ACCOUNT, _now_ms(), None, False)
+        client.sign_l1_action(action, ACCOUNT, _now_ms(), _exp(), False)
     with pytest.raises(RemoteSignerError, match="network_mismatch"):
-        client.sign_l1_action(action, None, _now_ms(), None, True)
+        client.sign_l1_action(action, None, _now_ms(), _exp(), True)
     with pytest.raises(RemoteSignerError, match="nonce_out_of_window"):
-        client.sign_l1_action(action, None, _now_ms() - 10 * 60_000, None, False)
+        client.sign_l1_action(action, None, _now_ms() - 10 * 60_000, _exp(), False)
 
 
 def test_halt_refuses_risk_increases_but_signs_exits_and_cancels(signer):
     signer["halt"].halt("test halt", actor="test")
     client = signer["client"]
     with pytest.raises(RemoteSignerError, match="trading_halted"):
-        client.sign_l1_action(_order_action(reduce_only=False), None, _now_ms(), None, False)
+        client.sign_l1_action(_order_action(reduce_only=False), None, _now_ms(), _exp(), False)
     with pytest.raises(RemoteSignerError, match="trading_halted"):
-        client.sign_l1_action({"type": "updateLeverage", "asset": 0, "isCross": True, "leverage": 2}, None, _now_ms(), None, False)
+        client.sign_l1_action({"type": "updateLeverage", "asset": 0, "isCross": True, "leverage": 2}, None, _now_ms(), _exp(), False)
     # Exits, stops, cancels and margin top-ups still go out while halted.
-    assert client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), None, False)
+    assert client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), _exp(), False)
     stop = {"type": "order", "grouping": "na", "orders": [{
         "a": 0, "b": False, "p": "90", "s": "1", "r": True,
         "t": {"trigger": {"isMarket": True, "triggerPx": "91", "tpsl": "sl"}}}]}
-    assert client.sign_l1_action(stop, None, _now_ms(), None, False)
-    assert client.sign_l1_action({"type": "cancel", "cancels": [{"a": 0, "o": 12}]}, None, _now_ms(), None, False)
+    assert client.sign_l1_action(stop, None, _now_ms(), _exp(), False)
+    assert client.sign_l1_action({"type": "cancel", "cancels": [{"a": 0, "o": 12}]}, None, _now_ms(), _exp(), False)
     assert client.sign_l1_action({"type": "cancelByCloid", "cancels": [{"asset": 0, "cloid": "0x" + "00" * 16}]},
-                                 None, _now_ms(), None, False)
+                                 None, _now_ms(), _exp(), False)
     assert client.sign_l1_action({"type": "updateIsolatedMargin", "asset": 0, "isBuy": True, "ntli": 1_000_000},
-                                 None, _now_ms(), None, False)
+                                 None, _now_ms(), _exp(), False)
     signer["halt"].resume()
-    assert client.sign_l1_action(_order_action(reduce_only=False), None, _now_ms(), None, False)
+    assert client.sign_l1_action(_order_action(reduce_only=False), None, _now_ms(), _exp(), False)
 
 
 def test_unloadable_limits_refuse_risk_increases_only(short_dir):
     policy = SignerPolicy(limits=None, limits_error="PolicyError: no released hash",
                           halt_switch=HaltSwitch(short_dir / "halt.json"), is_mainnet=False)
-    common = {"vault_address": None, "nonce": _now_ms(), "expires_after": None, "is_mainnet": False}
+    common = {"vault_address": None, "nonce": _now_ms(), "expires_after": _exp(), "is_mainnet": False}
     assert policy.check(_order_action(reduce_only=False), **common).code == "policy_unavailable"
     assert policy.check(_order_action(reduce_only=True), **common).allowed
 
 
 def test_signature_rate_backstop(short_dir):
     policy = SignerPolicy(limits=RiskLimits(max_risk_orders_per_minute=1), halt_switch=HaltSwitch(short_dir / "h.json"),
-                          is_mainnet=False, rate_multiplier=2)
-    common = {"vault_address": None, "expires_after": None, "is_mainnet": False}
+                          is_mainnet=False, rate_multiplier=2, reference_price=REFERENCE.get)
+    common = {"vault_address": None, "expires_after": _exp(), "is_mainnet": False}
     decisions = [policy.check(_order_action(reduce_only=False), nonce=_now_ms(), **common).code for _ in range(3)]
     assert decisions == ["allowed", "allowed", "signature_rate_limit"]
     assert policy.check(_order_action(reduce_only=True), nonce=_now_ms(), **common).allowed
@@ -199,9 +209,9 @@ def test_signature_rate_backstop(short_dir):
 
 def test_every_request_is_journaled_with_its_decision(signer):
     client = signer["client"]
-    client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), None, False)
+    client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), _exp(), False)
     with pytest.raises(RemoteSignerError):
-        client.sign_l1_action({"type": "usdSend"}, None, _now_ms(), None, False)
+        client.sign_l1_action({"type": "usdSend"}, None, _now_ms(), _exp(), False)
     entries = list(signer["journal"].iter_entries())
     assert [entry["kind"] for entry in entries] == ["signature", "signature"]
     assert entries[0]["payload"]["decision"]["allowed"] is True
@@ -217,10 +227,11 @@ def test_unjournaled_risk_increase_is_not_signed_but_exits_are(short_dir):
 
     daemon = SignerDaemon(
         wallet=eth_account.Account.create(),
-        policy=SignerPolicy(limits=RiskLimits(), halt_switch=HaltSwitch(short_dir / "h.json"), is_mainnet=False),
+        policy=SignerPolicy(limits=RiskLimits(), halt_switch=HaltSwitch(short_dir / "h.json"), is_mainnet=False,
+                            reference_price=REFERENCE.get),
         socket_path=short_dir / "x.sock", journal=BrokenJournal(), journal_required=True,  # type: ignore[arg-type]
     )
-    request = {"op": "sign_l1_action", "vault_address": None, "nonce": _now_ms(), "expires_after": None, "is_mainnet": False}
+    request = {"op": "sign_l1_action", "vault_address": None, "nonce": _now_ms(), "expires_after": _exp(), "is_mainnet": False}
     assert daemon.handle({**request, "action": _order_action(reduce_only=False)}, peer_uid=None)["code"] == "journal_unavailable"
     assert daemon.handle({**request, "action": _order_action(reduce_only=True)}, peer_uid=None)["ok"] is True
 
@@ -268,9 +279,16 @@ def test_gateway_exchange_with_remote_signer_posts_the_daemons_signature(signer,
     payload = captured["payload"]
     assert checked and checked[0]["type"] == "order"
     assert payload["signature"] != signer_client.PLACEHOLDER_SIGNATURE
+    # The signed expiry is the one posted, and it is short for a risk increase.
+    assert isinstance(payload["expiresAfter"], int)
+    assert 0 < payload["expiresAfter"] - payload["nonce"] <= 5_000 + 1_000
     recovered = recover_agent_or_user_from_l1_action(payload["action"], payload["signature"], None, payload["nonce"],
-                                                     None, False)
+                                                     payload["expiresAfter"], False)
     assert recovered.lower() == signer["wallet"].address.lower()
+    # Signed without the expiry, the signature recovers to another address: the expiry is bound.
+    unbound = recover_agent_or_user_from_l1_action(payload["action"], payload["signature"], None, payload["nonce"],
+                                                   None, False)
+    assert unbound.lower() != signer["wallet"].address.lower()
 
 
 def test_gateway_exchange_posts_nothing_when_the_signer_refuses(signer, monkeypatch):
@@ -288,7 +306,7 @@ def test_gateway_exchange_posts_nothing_when_the_signer_refuses(signer, monkeypa
 def test_unreachable_signer_signs_nothing(short_dir, monkeypatch):
     client = RemoteSigner(short_dir / "missing.sock", timeout=0.5)
     with pytest.raises(RemoteSignerError) as raised:
-        client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), None, False)
+        client.sign_l1_action(_order_action(reduce_only=True), None, _now_ms(), _exp(), False)
     assert raised.value.code == "unreachable"
 
 

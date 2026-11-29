@@ -19,6 +19,17 @@ an order signed without the policy check.
 
 The same ``_post_action`` hook runs an optional ``action_check`` first (the
 SAFE-07 fencing check), in local and remote mode alike.
+
+Time-bound signatures (remote mode): the SDK signs ``Exchange.expires_after``
+into the action hash (``sign_l1_action(wallet, action, vault, nonce,
+expires_after, is_mainnet)`` appends it to the msgpack'd action) and posts it
+as ``expiresAfter`` in ``_post_action``. The hook sets its own value per
+action instead: now + ``HL_SIGNER_MAX_VALIDITY_SECONDS`` (default 5 s) for a
+risk increase, now + ``HL_SIGNER_EXIT_VALIDITY_SECONDS`` (default 60 s)
+otherwise, sends it to the daemon to be signed, and posts exactly that value,
+so the exchange rejects the action once it has passed. The request also
+carries the active lease's fencing token, which the daemon checks against
+Redis itself.
 """
 
 from __future__ import annotations
@@ -26,6 +37,7 @@ from __future__ import annotations
 import os
 import socket
 import stat
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
@@ -35,6 +47,8 @@ SIGNER_MODES = frozenset({"local", "remote"})
 # The placeholder the SDK's sign_inner turns into {"r": "0x0", "s": "0x0", "v": 0}.
 _PLACEHOLDER = {"r": 0, "s": 0, "v": 0}
 PLACEHOLDER_SIGNATURE = {"r": "0x0", "s": "0x0", "v": 0}
+DEFAULT_MAX_VALIDITY_SECONDS = 5.0
+DEFAULT_EXIT_VALIDITY_SECONDS = 60.0
 
 
 class RemoteSignerError(RuntimeError):
@@ -56,16 +70,41 @@ def signer_mode(env: Optional[Mapping[str, str]] = None) -> str:
 class RemoteSigner:
     """A signing wallet whose key lives in the signer daemon."""
 
-    def __init__(self, socket_path: str | os.PathLike[str], *, timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        socket_path: str | os.PathLike[str],
+        *,
+        timeout: float = 5.0,
+        max_validity_seconds: float = DEFAULT_MAX_VALIDITY_SECONDS,
+        exit_validity_seconds: float = DEFAULT_EXIT_VALIDITY_SECONDS,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.socket_path = str(socket_path)
         self.timeout = max(0.1, float(timeout))
+        self.max_validity_ms = max(100, int(float(max_validity_seconds) * 1000))
+        self.exit_validity_ms = max(self.max_validity_ms, int(float(exit_validity_seconds) * 1000))
+        self._clock = clock
         self._status: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "RemoteSigner":
         source = os.environ if env is None else env
         timeout = float(str(source.get("HL_SIGNER_TIMEOUT_SECONDS", "") or "5"))
-        return cls(protocol.socket_path_from_env(source), timeout=timeout)
+        validity = float(str(source.get("HL_SIGNER_MAX_VALIDITY_SECONDS", "") or DEFAULT_MAX_VALIDITY_SECONDS))
+        exit_validity = float(str(source.get("HL_SIGNER_EXIT_VALIDITY_SECONDS", "") or DEFAULT_EXIT_VALIDITY_SECONDS))
+        return cls(protocol.socket_path_from_env(source), timeout=timeout, max_validity_seconds=validity,
+                   exit_validity_seconds=exit_validity)
+
+    def expires_after_for(self, action: Mapping[str, Any]) -> int:
+        """The ``expiresAfter`` (ms) to sign for ``action``: short for a risk increase, longer for exits."""
+        from market_agent.execution.signer.policy import ActionRefused, classify_action
+
+        try:
+            risk_increasing = classify_action(dict(action)).risk_increasing
+        except ActionRefused:
+            risk_increasing = True
+        window = self.max_validity_ms if risk_increasing else self.exit_validity_ms
+        return int(self._clock() * 1000) + window
 
     def _request(self, message: Mapping[str, Any]) -> Dict[str, Any]:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -103,6 +142,7 @@ class RemoteSigner:
         expires_after: Optional[int],
         is_mainnet: bool,
         *,
+        fencing_token: Optional[int] = None,
         context: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         response = self._request({
@@ -112,6 +152,7 @@ class RemoteSigner:
             "nonce": int(nonce),
             "expires_after": expires_after,
             "is_mainnet": bool(is_mainnet),
+            "fencing_token": fencing_token,
             "context": dict(context or {}),
         })
         signature = response.get("signature")
@@ -133,6 +174,15 @@ def _request_context() -> Dict[str, Any]:
     except Exception:  # noqa: S110 - context is informational only
         pass
     return context
+
+
+def _fencing_token() -> Optional[int]:
+    """The active SAFE-07 lease's token (None without a lease)."""
+    from market_agent.execution.lease import active_lease
+
+    held = active_lease()
+    token = getattr(held, "token", None) if held is not None else None
+    return int(token) if isinstance(token, int) and not isinstance(token, bool) else None
 
 
 _exchange_class: Optional[type] = None
@@ -164,14 +214,26 @@ def gateway_exchange_class() -> type:
             if isinstance(self.wallet, RemoteSigner):
                 if signature != PLACEHOLDER_SIGNATURE:
                     raise RemoteSignerError("unexpected_signature", "a remote-signer action carried a local signature")
+                expires_after = self.wallet.expires_after_for(action)
                 signature = self.wallet.sign_l1_action(
                     action,
                     self.vault_address,
                     int(nonce),
-                    self.expires_after,
+                    expires_after,
                     self.base_url == MAINNET_API_URL,
+                    fencing_token=_fencing_token(),
                     context=_request_context(),
                 )
+                # The SDK's _post_action posts self.expires_after; post the signed value instead
+                # (per call, so concurrent actions on one client never mix their expiries).
+                payload = {
+                    "action": action,
+                    "nonce": nonce,
+                    "signature": signature,
+                    "vaultAddress": self.vault_address if action["type"] not in ["usdClassTransfer", "sendAsset"] else None,
+                    "expiresAfter": expires_after,
+                }
+                return self.post("/exchange", payload)
             return super()._post_action(action, signature, nonce)
 
     _exchange_class = GatewayExchange

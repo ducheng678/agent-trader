@@ -24,9 +24,18 @@ Environment (signer process): ``HL_SECRET_KEY_FILE``, ``HYPERLIQUID_NETWORK``,
 ``HL_SIGNER_SOCKET``, ``HL_SIGNER_SOCKET_MODE``, ``HL_SIGNER_SOCKET_GROUP``,
 ``HL_SIGNER_ALLOWED_UIDS``, ``HL_SIGNER_PERP_DEXS`` (builder dexes whose asset
 ids the allowlist check resolves), ``HL_SIGNER_RATE_MULTIPLIER``,
-``HL_SIGNER_MAX_NONCE_SKEW_MS``, ``TRADING_HALT_PATH`` (must be the trader's
-halt file), the security policy preset (``SECURITY_POLICY_PRESET``) and the
-order journal settings (``ORDER_JOURNAL_PATH``: give the signer its own file).
+``HL_SIGNER_MAX_NONCE_SKEW_MS``, ``HL_SIGNER_MAX_VALIDITY_SECONDS``,
+``HL_SIGNER_EXIT_VALIDITY_SECONDS``, ``HL_SIGNER_ALLOW_DEADMAN_REMOVAL``,
+``HL_SIGNER_MAX_CONNECTIONS`` (concurrent connections; more are refused at
+once), ``HL_SIGNER_REQUEST_DEADLINE_SECONDS`` (whole-request read deadline),
+``HL_SIGNER_MAX_REQUEST_BYTES``, ``TRADER_LEASE_REDIS_URL`` (the lease the
+fencing token is checked against, read-only), ``TRADING_HALT_PATH`` (must be
+the trader's halt file), the security policy preset
+(``SECURITY_POLICY_PRESET``) and the order journal settings
+(``ORDER_JOURNAL_PATH``: give the signer its own file).
+
+The signer reads the public info endpoint (no key) for asset names and the
+reference (mid) prices the notional caps are computed against.
 """
 
 from __future__ import annotations
@@ -37,6 +46,7 @@ import os
 import socket
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Set
 
@@ -47,6 +57,9 @@ from market_agent.execution.signer.policy import PolicyDecision, SignerPolicy
 _logger = logging.getLogger("market_agent.execution.signer")
 
 ALLOWED_SOCKET_MODES = frozenset({0o600, 0o660})
+DEFAULT_MAX_CONNECTIONS = 8
+DEFAULT_REQUEST_DEADLINE_SECONDS = 2.0
+DEFAULT_MAX_REQUEST_BYTES = 64 * 1024
 
 
 class SignerConfigError(RuntimeError):
@@ -90,6 +103,9 @@ class SignerDaemon:
         socket_mode: int = 0o600,
         socket_group: str = "",
         key_path: str = "",
+        max_connections: int = DEFAULT_MAX_CONNECTIONS,
+        request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS,
+        max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES,
     ) -> None:
         if socket_mode not in ALLOWED_SOCKET_MODES:
             raise SignerConfigError("socket mode must be 0600 or 0660")
@@ -105,6 +121,10 @@ class SignerDaemon:
         self.socket_mode = socket_mode
         self.socket_group = socket_group
         self.key_path = key_path
+        self.max_connections = max(1, int(max_connections))
+        self.request_deadline_seconds = max(0.05, float(request_deadline_seconds))
+        self.max_request_bytes = max(1024, min(int(max_request_bytes), protocol.MAX_MESSAGE_BYTES))
+        self._slots = threading.BoundedSemaphore(self.max_connections)
         self._server: Optional[socket.socket] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -125,6 +145,21 @@ class SignerDaemon:
             return False
         return True
 
+    def _refusal(self, code: str, message: str, *, peer_uid: Optional[int],
+                 request: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """Journal a refusal made outside the policy (transport, op, signing) and return its response."""
+        entry: Dict[str, Any] = {
+            "signer": self.address,
+            "peer_uid": peer_uid,
+            "decision": {"allowed": False, "code": code, "message": message[:300]},
+        }
+        if request is not None:
+            entry["op"] = str(request.get("op"))[:64]
+            nonce = request.get("nonce")
+            entry["nonce"] = nonce if isinstance(nonce, int) and not isinstance(nonce, bool) else None
+        self._journal_request(entry)
+        return {"ok": False, "code": code, "error": message[:300]}
+
     def handle(self, request: Mapping[str, Any], *, peer_uid: Optional[int]) -> Dict[str, Any]:
         """Answer one request. Never raises."""
         op = request.get("op")
@@ -138,7 +173,7 @@ class SignerDaemon:
                 "pid": os.getpid(),
             }
         if op != "sign_l1_action":
-            return {"ok": False, "code": "unknown_op", "error": "unknown op"}
+            return self._refusal("unknown_op", "unknown op", peer_uid=peer_uid, request=request)
         action = request.get("action")
         decision = self.policy.check(
             action,
@@ -146,12 +181,17 @@ class SignerDaemon:
             nonce=request.get("nonce"),
             expires_after=request.get("expires_after"),
             is_mainnet=request.get("is_mainnet"),
+            fencing_token=request.get("fencing_token"),
         )
         context = request.get("context")
+        expires_after = request.get("expires_after")
+        fencing_token = request.get("fencing_token")
         entry: Dict[str, Any] = {
             "signer": self.address,
             "peer_uid": peer_uid,
             "nonce": request.get("nonce") if isinstance(request.get("nonce"), int) else None,
+            "expires_after": expires_after if isinstance(expires_after, int) and not isinstance(expires_after, bool) else None,
+            "fencing_token": fencing_token if isinstance(fencing_token, int) and not isinstance(fencing_token, bool) else None,
             "decision": decision.as_dict(),
             "action": action if isinstance(action, dict) else None,
             "context": dict(context) if isinstance(context, dict) else {},
@@ -169,18 +209,19 @@ class SignerDaemon:
         try:
             from hyperliquid.utils.signing import sign_l1_action
         except ImportError:
-            return {"ok": False, "code": "sdk_missing", "error": "hyperliquid-python-sdk is not installed"}
+            return self._refusal("sdk_missing", "hyperliquid-python-sdk is not installed", peer_uid=None, request=request)
         try:
+            # Exactly the expiresAfter the policy checked: the exchange rejects the action after it.
             signature = sign_l1_action(
                 self._wallet,
                 request["action"],
                 None,
                 int(request["nonce"]),
-                request.get("expires_after"),
+                int(request["expires_after"]),
                 self.policy.is_mainnet,
             )
         except Exception as exc:
-            return {"ok": False, "code": "sign_failed", "error": type(exc).__name__}
+            return self._refusal("sign_failed", type(exc).__name__, peer_uid=None, request=request)
         return {"ok": True, "signature": signature, "decision": decision.code}
 
     # ------------------------------------------------------------------ socket
@@ -191,30 +232,49 @@ class SignerDaemon:
             return not hasattr(socket, "SO_PEERCRED")
         return uid in self.allowed_uids
 
+    @staticmethod
+    def _send(conn: socket.socket, message: Mapping[str, Any], *, timeout: float) -> None:
+        try:
+            conn.settimeout(max(0.05, timeout))
+            conn.sendall(protocol.encode(message))
+        except (protocol.ProtocolError, OSError):
+            pass
+
     def _serve_connection(self, conn: socket.socket) -> None:
+        try:
+            self._serve_one(conn)
+        finally:
+            self._slots.release()
+
+    def _serve_one(self, conn: socket.socket) -> None:
         with conn:
-            conn.settimeout(10.0)
+            deadline = time.monotonic() + self.request_deadline_seconds
             uid = protocol.peer_uid(conn)
             if not self._peer_allowed(uid):
                 _logger.error("signer refused a connection from uid %s", uid)
-                try:
-                    conn.sendall(protocol.encode({"ok": False, "code": "peer_not_allowed", "error": "peer not allowed"}))
-                except OSError:
-                    pass
+                response = self._refusal("peer_not_allowed", "peer not allowed", peer_uid=uid)
+                self._send(conn, response, timeout=0.5)
                 return
             try:
-                request = protocol.read_message(conn)
+                request = protocol.read_message(conn, max_bytes=self.max_request_bytes, deadline=deadline)
             except (protocol.ProtocolError, OSError) as exc:
-                try:
-                    conn.sendall(protocol.encode({"ok": False, "code": "bad_request", "error": str(exc)[:200]}))
-                except OSError:
-                    pass
+                response = self._refusal("bad_request", str(exc)[:200], peer_uid=uid)
+                self._send(conn, response, timeout=0.5)
                 return
             response = self.handle(request, peer_uid=uid)
+            self._send(conn, response, timeout=2.0)
+
+    def _refuse_busy(self, conn: socket.socket) -> None:
+        with conn:
+            uid = protocol.peer_uid(conn)
+            _logger.error("signer refused a connection: %d connections already open", self.max_connections)
+            response = self._refusal("busy", f"the signer already serves {self.max_connections} connections",
+                                     peer_uid=uid)
             try:
-                conn.sendall(protocol.encode(response))
+                conn.setblocking(False)
+                conn.send(protocol.encode(response))
             except (protocol.ProtocolError, OSError):
-                return
+                pass
 
     def _prepare_socket_path(self) -> None:
         parent = self.socket_path.parent
@@ -262,7 +322,14 @@ class SignerDaemon:
                 if self._stop.is_set():
                     break
                 raise
-            threading.Thread(target=self._serve_connection, args=(conn,), name="signer-conn", daemon=True).start()
+            if not self._slots.acquire(blocking=False):
+                self._refuse_busy(conn)
+                continue
+            try:
+                threading.Thread(target=self._serve_connection, args=(conn,), name="signer-conn", daemon=True).start()
+            except RuntimeError:
+                self._slots.release()
+                conn.close()
 
     def start(self) -> "SignerDaemon":
         """Serve on a background thread (tests and embedding)."""
@@ -286,22 +353,25 @@ class SignerDaemon:
             pass
 
 
-def _asset_names(base_url: str, env: Mapping[str, str]) -> Dict[int, str]:
-    """Asset id -> coin name from the public info endpoint (read-only, no key)."""
-    from hyperliquid.info import Info
-
-    dexes = [item.strip() for item in str(env.get("HL_SIGNER_PERP_DEXS", "") or "").split(",") if item.strip()]
-    info = Info(base_url, True, perp_dexs=([""] + dexes) if dexes else None)  # noqa: RUF005 (default dex first)
-    return {int(asset): str(coin) for coin, asset in dict(info.coin_to_asset).items()}
+def _env_number(source: Mapping[str, str], name: str, default: float) -> float:
+    text = str(source.get(name, "") or "").strip()
+    if not text:
+        return default
+    try:
+        return float(text)
+    except ValueError:
+        raise SignerConfigError(f"{name} must be a number (got {text!r})") from None
 
 
 def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
     """The daemon for the signer process's environment. Raises on any unsafe setting."""
     import eth_account
+    from hyperliquid.utils import constants
 
     from market_agent.execution.key_custody import load_signing_key
     from market_agent.execution.risk_guard import require_explicit_network, verify_signer_is_not_account
-    from market_agent.execution.signer.policy import require_allowlist_assets
+    from market_agent.execution.signer.fencing import FenceConfigError, LeaseFenceCheck
+    from market_agent.execution.signer.reference import InfoMids, ReferencePrices
     from market_agent.security.environment import is_strict
 
     source: Mapping[str, str] = os.environ if env is None else env
@@ -314,16 +384,20 @@ def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
     account = str(source.get("HL_ACCOUNT_ADDRESS", "") or "").strip()
     if account:
         verify_signer_is_not_account(wallet.address, account, source)
+    try:
+        lease_check = LeaseFenceCheck.from_env(source)
+    except FenceConfigError as exc:
+        raise SignerConfigError(str(exc)) from None
+    base_url = constants.MAINNET_API_URL if network == "mainnet" else constants.TESTNET_API_URL
+    dexes = [item.strip() for item in str(source.get("HL_SIGNER_PERP_DEXS", "") or "").split(",") if item.strip()]
+    mids = InfoMids(base_url, dexes)
     asset_names: Dict[int, str] = {}
-    if require_allowlist_assets(source):
-        from hyperliquid.utils import constants
-
-        base_url = constants.MAINNET_API_URL if network == "mainnet" else constants.TESTNET_API_URL
-        try:
-            asset_names = _asset_names(base_url, source)
-        except Exception as exc:
-            _logger.error("signer could not load asset names (%s); risk increases will be refused", type(exc).__name__)
-    policy = SignerPolicy.from_env(source, asset_names=asset_names)
+    try:
+        asset_names = mids.asset_names()
+    except Exception as exc:
+        _logger.error("signer could not load asset names (%s); risk increases will be refused", type(exc).__name__)
+    policy = SignerPolicy.from_env(source, asset_names=asset_names, reference_price=ReferencePrices(mids).price,
+                                   lease_check=lease_check)
     strict = is_strict(source)
     journal: Optional[order_journal.OrderJournal]
     try:
@@ -342,6 +416,10 @@ def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
         socket_mode=parse_socket_mode(str(source.get("HL_SIGNER_SOCKET_MODE", "") or "")),
         socket_group=str(source.get("HL_SIGNER_SOCKET_GROUP", "") or "").strip(),
         key_path=_absolute(str(source.get("HL_SECRET_KEY_FILE", "") or "").strip()),
+        max_connections=int(_env_number(source, "HL_SIGNER_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)),
+        request_deadline_seconds=_env_number(source, "HL_SIGNER_REQUEST_DEADLINE_SECONDS",
+                                             DEFAULT_REQUEST_DEADLINE_SECONDS),
+        max_request_bytes=int(_env_number(source, "HL_SIGNER_MAX_REQUEST_BYTES", DEFAULT_MAX_REQUEST_BYTES)),
     )
 
 

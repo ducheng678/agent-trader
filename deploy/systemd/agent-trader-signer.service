@@ -61,6 +61,22 @@ Environment=HL_SIGNER_SOCKET_GROUP=agent-trader-sign
 # Set to the trader user's uid (id -u agent-trader) in a drop-in:
 #   systemctl edit agent-trader-signer -> [Service] Environment=HL_SIGNER_ALLOWED_UIDS=<uid>
 Environment=HL_SIGNER_ALLOWED_UIDS=
+# Signatures are time-bound: expiresAfter at most 5 s ahead for a risk
+# increase, 60 s for exits, stops and cancels (the trader uses the same
+# values; keep them equal on both units).
+Environment=HL_SIGNER_MAX_VALIDITY_SECONDS=5
+Environment=HL_SIGNER_EXIT_VALIDITY_SECONDS=60
+# Socket bounds: concurrent connections (more are refused at once), the
+# whole-request read deadline and the largest request accepted.
+Environment=HL_SIGNER_MAX_CONNECTIONS=8
+Environment=HL_SIGNER_REQUEST_DEADLINE_SECONDS=2
+Environment=HL_SIGNER_MAX_REQUEST_BYTES=65536
+# scheduleCancel without a time (removing the dead man's switch) is refused
+# while halted, and always in production unless this is true.
+Environment=HL_SIGNER_ALLOW_DEADMAN_REMOVAL=false
+# The fencing token of every risk increase is checked against the trader
+# lease: set TRADER_LEASE_REDIS_URL (and HL_ACCOUNT_ADDRESS) in the
+# EnvironmentFile; the signer only reads the lease keys.
 # The signer's own journal (and HMAC key) next to the trader's.
 StateDirectory=agent-trader-signer
 StateDirectoryMode=0700
@@ -78,8 +94,9 @@ RestartMaxDelaySec=30s
 KillSignal=SIGTERM
 TimeoutStopSec=10
 
-# Hardening: no network except the public info endpoint for asset names
-# (needed only when the policy has a symbol allowlist).
+# Hardening: no network except the public info endpoint (asset names and
+# the reference mid prices notional caps are computed against; without
+# them risk increases are refused) and the lease Redis (read-only).
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

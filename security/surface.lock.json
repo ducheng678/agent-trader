@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 554,
+  "env": 560,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -899,14 +899,32 @@
   "env:HL_SIGNER_ALLOWED_UIDS": [
    "market_agent/execution/signer/daemon.py"
   ],
+  "env:HL_SIGNER_ALLOW_DEADMAN_REMOVAL": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_EXIT_VALIDITY_SECONDS": [
+   "market_agent/execution/signer/client.py"
+  ],
+  "env:HL_SIGNER_MAX_CONNECTIONS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
   "env:HL_SIGNER_MAX_NONCE_SKEW_MS": [
    "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_MAX_REQUEST_BYTES": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_MAX_VALIDITY_SECONDS": [
+   "market_agent/execution/signer/client.py"
   ],
   "env:HL_SIGNER_PERP_DEXS": [
    "market_agent/execution/signer/daemon.py"
   ],
   "env:HL_SIGNER_RATE_MULTIPLIER": [
    "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_REQUEST_DEADLINE_SECONDS": [
+   "market_agent/execution/signer/daemon.py"
   ],
   "env:HL_SIGNER_SOCKET": [
    "market_agent/execution/signer/protocol.py"

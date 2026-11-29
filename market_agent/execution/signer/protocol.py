@@ -6,11 +6,14 @@ terminated by ``\\n``, at most :data:`MAX_MESSAGE_BYTES` long. Requests:
 ``{"op": "status"}``
     ``{"ok": true, "address": "0x...", "network": "mainnet", "key_path": "...", "uid": 1001}``
 ``{"op": "sign_l1_action", "action": {...}, "vault_address": null, "nonce": 1700000000000,
-"expires_after": null, "is_mainnet": true, "context": {...}}``
+"expires_after": 1700000005000, "is_mainnet": true, "fencing_token": 7, "context": {...}}``
     ``{"ok": true, "signature": {"r": "0x..", "s": "0x..", "v": 27}}`` or
     ``{"ok": false, "code": "trading_halted", "error": "..."}``
 
-``context`` is informational only (journaled, never trusted for a decision).
+``expires_after`` (milliseconds) is required: the signer signs exactly that
+value and the exchange rejects the action after it. ``fencing_token`` is the
+trader's SAFE-07 lease token (``null`` without a lease). ``context`` is
+informational only (journaled, never trusted for a decision).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import json
 import os
 import socket
 import struct
+import time
 from typing import Any, Dict, Mapping, Optional
 
 MAX_MESSAGE_BYTES = 256 * 1024
@@ -41,14 +45,29 @@ def encode(message: Mapping[str, Any]) -> bytes:
     return data
 
 
-def read_message(conn: socket.socket) -> Dict[str, Any]:
+def read_message(
+    conn: socket.socket,
+    *,
+    max_bytes: int = MAX_MESSAGE_BYTES,
+    deadline: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Read one message. ``deadline`` (``time.monotonic()``) bounds the whole read, not each ``recv``."""
+    limit = max(1, min(int(max_bytes), MAX_MESSAGE_BYTES))
     buffer = bytearray()
     while True:
-        chunk = conn.recv(65536)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProtocolError("request deadline exceeded")
+            conn.settimeout(remaining)
+        try:
+            chunk = conn.recv(65536)
+        except socket.timeout:
+            raise ProtocolError("request deadline exceeded") from None
         if not chunk:
             raise ProtocolError("connection closed before a complete message")
         buffer.extend(chunk)
-        if len(buffer) > MAX_MESSAGE_BYTES:
+        if len(buffer) > limit:
             raise ProtocolError("message too large")
         newline = buffer.find(b"\n")
         if newline >= 0:

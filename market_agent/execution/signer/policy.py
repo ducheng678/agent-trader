@@ -16,11 +16,29 @@ Every action is classified as *risk-increasing* or not:
 Risk-increasing actions are refused while the halt file is set, when the
 risk limits cannot be loaded, and when they break one of the stateless hard
 caps the signer can check from the action alone: leverage, order notional,
-position notional (an order can never exceed the position cap), the symbol
-allowlist and a backstop on risk-increasing signatures per minute. The
-equity-based caps (position-to-equity, daily loss, drawdown) need account
-state and stay with the gateway's pre-trade guard. Risk-reducing actions are
-always signed, halted or not, so exits and stops keep working.
+position notional (an action can never exceed the position cap), the symbol
+allowlist and a backstop on orders in risk-increasing signatures per minute.
+An action carries at most one non-reduce-only order (grouped TP/SL legs must
+be reduce-only), and notional is summed over the whole action. The notional
+of an order is computed against a reference (mid) price the signer fetches
+itself: ``max(limit, trigger, reference) * size`` for buys and
+``max(trigger, reference) * size`` for sells, so a sell priced far below
+the market cannot understate its exposure. Without a fresh reference price a
+risk-increasing order is refused. The equity-based caps (position-to-equity,
+daily loss, drawdown) need account state and stay with the gateway's
+pre-trade guard. Risk-reducing actions are always signed, halted or not, so
+exits and stops keep working.
+
+Every signature is time-bound: ``expires_after`` (milliseconds) is required
+and must lie within ``[now, now + HL_SIGNER_MAX_VALIDITY_SECONDS]`` (default
+5 s) for a risk increase, or ``HL_SIGNER_EXIT_VALIDITY_SECONDS`` (default
+60 s) otherwise. The signer signs exactly that value, so the exchange
+rejects a signature posted late. Risk increases also carry the trader's
+fencing token, checked against the lease in Redis (:mod:`.fencing`).
+
+``scheduleCancel`` without a ``time`` removes the dead man's switch: it is
+refused while halted, and in strict mode unless
+``HL_SIGNER_ALLOW_DEADMAN_REMOVAL=true``.
 
 The classifier is shared with the gateway's fencing check
 (:mod:`market_agent.execution.lease`), so both agree on what an action does.
@@ -36,6 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from market_agent.execution.risk_guard import HaltSwitch, RiskLimits, halt_path_from_env
+from market_agent.execution.signer.fencing import LeaseFenceCheck
 
 ORDER_KEYS = frozenset({"a", "b", "p", "s", "r", "t", "c"})
 LIMIT_TIFS = frozenset({"Alo", "Ioc", "Gtc"})
@@ -54,6 +73,8 @@ KNOWN_ACTION_TYPES = frozenset({
 # Default: up to 4 quantity back-off attempts plus the leverage update per entry.
 DEFAULT_RATE_MULTIPLIER = 5
 DEFAULT_MAX_NONCE_SKEW_MS = 60_000
+DEFAULT_MAX_VALIDITY_SECONDS = 5.0
+DEFAULT_EXIT_VALIDITY_SECONDS = 60.0
 
 
 class ActionRefused(ValueError):
@@ -75,7 +96,15 @@ class OrderSummary:
 
     @property
     def notional(self) -> float:
+        """Notional at the order's own prices (informational; caps use :meth:`exposure`)."""
         return max(self.price, self.trigger_price) * self.size
+
+    def exposure(self, reference_price: float) -> float:
+        """Worst-case notional: a buy may fill up to its limit, a sell fills at the market or its trigger."""
+        prices = [reference_price, self.trigger_price]
+        if self.is_buy:
+            prices.append(self.price)
+        return max(prices) * self.size
 
 
 @dataclass(frozen=True)
@@ -87,6 +116,11 @@ class ActionClass:
     orders: tuple[OrderSummary, ...] = ()
     leverage: int = 0
     assets: tuple[int, ...] = ()
+    removes_dead_mans_switch: bool = False
+
+    @property
+    def risk_orders(self) -> tuple[OrderSummary, ...]:
+        return tuple(order for order in self.orders if not order.reduce_only)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -96,6 +130,8 @@ class ActionClass:
             "max_order_notional": max((order.notional for order in self.orders), default=0.0),
             "leverage": self.leverage,
             "assets": list(self.assets),
+            "risk_order_count": len(self.risk_orders),
+            "removes_dead_mans_switch": self.removes_dead_mans_switch,
         }
 
 
@@ -251,7 +287,7 @@ def classify_action(action: Any) -> ActionClass:
     _exact_keys(body, frozenset({"type", "time"}), frozenset({"type"}), "scheduleCancel action")
     if "time" in body:
         _require_int(body["time"], "scheduleCancel.time", minimum=0)
-    return ActionClass("scheduleCancel", False)
+    return ActionClass("scheduleCancel", False, removes_dead_mans_switch="time" not in body)
 
 
 @dataclass(frozen=True)
@@ -260,11 +296,14 @@ class PolicyDecision:
     code: str
     message: str
     classification: Optional[ActionClass] = None
+    risk_notional: Optional[float] = None
 
     def as_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"allowed": self.allowed, "code": self.code, "message": self.message}
         if self.classification is not None:
             payload["action"] = self.classification.as_dict()
+        if self.risk_notional is not None:
+            payload["risk_notional"] = round(self.risk_notional, 6)
         return payload
 
 
@@ -283,15 +322,26 @@ class SignerPolicy:
     asset_names: Mapping[int, str] = field(default_factory=dict)
     rate_multiplier: int = DEFAULT_RATE_MULTIPLIER
     max_nonce_skew_ms: int = DEFAULT_MAX_NONCE_SKEW_MS
+    # Asset id -> fresh reference (mid) price or None; None here refuses every risk-increasing order.
+    reference_price: Optional[Callable[[int], Optional[float]]] = None
+    # The lease check; None when no trader lease is configured.
+    lease_check: Optional[LeaseFenceCheck] = None
+    max_validity_ms: int = int(DEFAULT_MAX_VALIDITY_SECONDS * 1000)
+    exit_validity_ms: int = int(DEFAULT_EXIT_VALIDITY_SECONDS * 1000)
+    strict: bool = False
+    allow_dead_mans_switch_removal: bool = False
     clock: Callable[[], float] = time.time
     _risk_times: List[float] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None, *,
-                 asset_names: Optional[Mapping[int, str]] = None) -> "SignerPolicy":
+                 asset_names: Optional[Mapping[int, str]] = None,
+                 reference_price: Optional[Callable[[int], Optional[float]]] = None,
+                 lease_check: Optional[LeaseFenceCheck] = None) -> "SignerPolicy":
         """Limits from the signer's own environment (read-only use of the risk guard's loader)."""
         from market_agent.execution.risk_guard import require_explicit_network
+        from market_agent.security.environment import is_strict
 
         source = os.environ if env is None else env
         network = require_explicit_network(source)
@@ -303,6 +353,12 @@ class SignerPolicy:
             limits, error = None, f"{type(exc).__name__}: {exc}"[:300]
         multiplier = int(str(source.get("HL_SIGNER_RATE_MULTIPLIER", "") or DEFAULT_RATE_MULTIPLIER))
         skew = int(str(source.get("HL_SIGNER_MAX_NONCE_SKEW_MS", "") or DEFAULT_MAX_NONCE_SKEW_MS))
+        validity = float(str(source.get("HL_SIGNER_MAX_VALIDITY_SECONDS", "") or DEFAULT_MAX_VALIDITY_SECONDS))
+        exit_validity = float(str(source.get("HL_SIGNER_EXIT_VALIDITY_SECONDS", "") or DEFAULT_EXIT_VALIDITY_SECONDS))
+        if not (math.isfinite(validity) and 0.5 <= validity <= 60.0):
+            raise RuntimeError("HL_SIGNER_MAX_VALIDITY_SECONDS must be between 0.5 and 60")
+        if not (math.isfinite(exit_validity) and validity <= exit_validity <= 600.0):
+            raise RuntimeError("HL_SIGNER_EXIT_VALIDITY_SECONDS must be between HL_SIGNER_MAX_VALIDITY_SECONDS and 600")
         return cls(
             limits=limits,
             limits_error=error,
@@ -311,10 +367,17 @@ class SignerPolicy:
             asset_names=dict(asset_names or {}),
             rate_multiplier=max(1, multiplier),
             max_nonce_skew_ms=max(1_000, skew),
+            reference_price=reference_price,
+            lease_check=lease_check,
+            max_validity_ms=int(validity * 1000),
+            exit_validity_ms=int(exit_validity * 1000),
+            strict=is_strict(source),
+            allow_dead_mans_switch_removal=_truthy(source.get("HL_SIGNER_ALLOW_DEADMAN_REMOVAL")),
         )
 
-    def _refuse(self, code: str, message: str, classification: Optional[ActionClass] = None) -> PolicyDecision:
-        return PolicyDecision(False, code, message, classification)
+    def _refuse(self, code: str, message: str, classification: Optional[ActionClass] = None,
+                risk_notional: Optional[float] = None) -> PolicyDecision:
+        return PolicyDecision(False, code, message, classification, risk_notional)
 
     def check(
         self,
@@ -324,6 +387,7 @@ class SignerPolicy:
         nonce: Any,
         expires_after: Any,
         is_mainnet: Any,
+        fencing_token: Any = None,
     ) -> PolicyDecision:
         """Decide whether to sign. Never raises."""
         try:
@@ -340,11 +404,38 @@ class SignerPolicy:
         now_ms = int(self.clock() * 1000)
         if abs(now_ms - nonce) > self.max_nonce_skew_ms:
             return self._refuse("nonce_out_of_window", "the nonce is too far from the signer's clock", classification)
-        if expires_after is not None and (isinstance(expires_after, bool) or not isinstance(expires_after, int)):
-            return self._refuse("malformed", "expiresAfter must be an integer or null", classification)
-        if not classification.risk_increasing:
+        risk_increasing = classification.risk_increasing
+        if expires_after is None:
+            return self._refuse("expiry_required", "expiresAfter is required: the signer signs only time-bound actions",
+                                classification)
+        if isinstance(expires_after, bool) or not isinstance(expires_after, int):
+            return self._refuse("malformed", "expiresAfter must be an integer (milliseconds)", classification)
+        window_ms = self.max_validity_ms if risk_increasing else self.exit_validity_ms
+        if expires_after < now_ms or expires_after > now_ms + window_ms:
+            return self._refuse("expiry_out_of_window",
+                                f"expiresAfter must lie within {window_ms} ms from the signer's clock", classification)
+        if classification.removes_dead_mans_switch:
+            refusal = self._check_dead_mans_switch_removal(classification)
+            if refusal is not None:
+                return refusal
+        if self.lease_check is not None:
+            fence = self.lease_check.refusal(fencing_token, risk_increasing=risk_increasing)
+            if fence is not None:
+                return self._refuse(fence.code, fence.message, classification)
+        if not risk_increasing:
             return PolicyDecision(True, "risk_reducing", "risk-reducing action", classification)
         return self._check_risk_increase(classification)
+
+    def _check_dead_mans_switch_removal(self, classification: ActionClass) -> Optional[PolicyDecision]:
+        halt = self.halt_switch.status()
+        if halt.get("halted"):
+            return self._refuse("deadman_removal_halted",
+                                "removing the dead man's switch is refused while trading is halted", classification)
+        if self.strict and not self.allow_dead_mans_switch_removal:
+            return self._refuse("deadman_removal_not_allowed",
+                                "removing the dead man's switch needs HL_SIGNER_ALLOW_DEADMAN_REMOVAL=true in strict mode",
+                                classification)
+        return None
 
     def _check_risk_increase(self, classification: ActionClass) -> PolicyDecision:
         halt = self.halt_switch.status()
@@ -363,27 +454,56 @@ class SignerPolicy:
         if limits.max_leverage > 0 and classification.leverage > limits.max_leverage:
             return self._refuse("leverage_limit", f"Leverage {classification.leverage} exceeds cap {limits.max_leverage}.",
                                 classification)
-        for order in classification.orders:
-            if order.reduce_only:
-                continue
-            if limits.max_order_notional_usd > 0 and order.notional > limits.max_order_notional_usd:
-                return self._refuse("order_notional_limit",
-                                    f"Order notional {order.notional:.2f} exceeds cap {limits.max_order_notional_usd:.2f}.",
+        risk_orders = classification.risk_orders
+        if len(risk_orders) > 1:
+            return self._refuse("multiple_risk_orders",
+                                f"{len(risk_orders)} non-reduce-only orders in one action; the signer signs at most one",
+                                classification)
+        total = 0.0
+        for order in risk_orders:
+            reference = self._reference(order.asset)
+            if reference is None:
+                return self._refuse("reference_price_unavailable",
+                                    f"no fresh reference price for asset {order.asset}; risk increases are refused",
                                     classification)
-            if limits.max_position_notional_usd > 0 and order.notional > limits.max_position_notional_usd:
-                return self._refuse("position_notional_limit",
-                                    f"Order notional {order.notional:.2f} exceeds the position cap "
-                                    f"{limits.max_position_notional_usd:.2f}.", classification)
+            total += order.exposure(reference)
+        if limits.max_order_notional_usd > 0 and total > limits.max_order_notional_usd:
+            return self._refuse("order_notional_limit",
+                                f"Order notional {total:.2f} exceeds cap {limits.max_order_notional_usd:.2f}.",
+                                classification, total)
+        if limits.max_position_notional_usd > 0 and total > limits.max_position_notional_usd:
+            return self._refuse("position_notional_limit",
+                                f"Order notional {total:.2f} exceeds the position cap "
+                                f"{limits.max_position_notional_usd:.2f}.", classification, total)
         if limits.max_risk_orders_per_minute > 0:
             cap = limits.max_risk_orders_per_minute * self.rate_multiplier
+            weight = max(1, len(classification.orders))
             with self._lock:
                 now = self.clock()
                 self._risk_times = [stamp for stamp in self._risk_times if now - stamp < 60.0]
-                if len(self._risk_times) >= cap:
-                    return self._refuse("signature_rate_limit", f"More than {cap} risk-increasing signatures in 60 s.",
-                                        classification)
-                self._risk_times.append(now)
-        return PolicyDecision(True, "allowed", "risk-increasing action within the signer's caps", classification)
+                if len(self._risk_times) + weight > cap:
+                    return self._refuse("signature_rate_limit",
+                                        f"More than {cap} orders in risk-increasing signatures in 60 s.",
+                                        classification, total)
+                self._risk_times.extend([now] * weight)
+        return PolicyDecision(True, "allowed", "risk-increasing action within the signer's caps", classification,
+                              total if risk_orders else None)
+
+    def _reference(self, asset: int) -> Optional[float]:
+        source = self.reference_price
+        if source is None:
+            return None
+        try:
+            price = source(asset)
+        except Exception:
+            return None
+        if price is None or isinstance(price, bool):
+            return None
+        try:
+            number = float(price)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number > 0.0 else None
 
 
 def require_allowlist_assets(env: Optional[Mapping[str, str]] = None) -> bool:

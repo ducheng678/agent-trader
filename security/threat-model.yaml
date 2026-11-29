@@ -116,8 +116,8 @@ controls:
     description: One trader per account and network (process lock); graceful shutdown
     implemented_by: [market_agent/execution/process_guard.py]
   C-SIGNER-ISOLATION:
-    description: SAFE-03 signer daemon is the only process holding the key; Unix socket 0600/0660 with SO_PEERCRED uid check; signs only known order/cancel/modify/leverage/margin/scheduleCancel actions; refuses risk increases when halted or past the stateless hard caps, exits always signed; every request journaled (kind signature); strict live mode requires HL_SIGNER=remote and refuses to start if the trader can read the key
-    implemented_by: [market_agent/execution/signer/daemon.py, market_agent/execution/signer/policy.py, market_agent/execution/signer/client.py, market_agent/execution/key_custody.py, deploy/systemd/agent-trader-signer.service]
+    description: SAFE-03 signer daemon is the only process holding the key; Unix socket 0600/0660 with SO_PEERCRED uid check; signs only known order/cancel/modify/leverage/margin/scheduleCancel actions; refuses risk increases when halted or past the stateless hard caps (one risk order per action, notional summed per action against a signer-fetched mid price, every order counted in the rate backstop), exits always signed; every signature carries a short expiresAfter (5 s for risk increases, 60 s otherwise) and risk increases carry the fencing token, checked read-only against the lease in Redis; bounded connections, request deadline and size; dead man's switch removal refused while halted and in strict mode; every request journaled (kind signature); strict live mode requires HL_SIGNER=remote and refuses to start if the trader can read the key
+    implemented_by: [market_agent/execution/signer/daemon.py, market_agent/execution/signer/policy.py, market_agent/execution/signer/fencing.py, market_agent/execution/signer/reference.py, market_agent/execution/signer/client.py, market_agent/execution/key_custody.py, deploy/systemd/agent-trader-signer.service]
   C-TRADER-LEASE:
     description: SAFE-07 cross-host leader lease in Redis (SET NX PX, renewal) with a monotonically increasing fencing token checked before every signed action; a lost lease refuses every action, an unconfirmed one refuses risk increases; a standby waits and reconciles before its first order
     implemented_by: [market_agent/execution/lease.py, market_agent/execution/gateway/guards.py, market_agent/execution/signer/client.py, unified_market_agent.py]
@@ -1258,6 +1258,12 @@ threats:
       - "env:HL_SIGNER_RATE_MULTIPLIER"
       - "env:HL_SIGNER_MAX_NONCE_SKEW_MS"
       - "env:HL_SIGNER_TIMEOUT_SECONDS"
+      - "env:HL_SIGNER_MAX_VALIDITY_SECONDS"
+      - "env:HL_SIGNER_EXIT_VALIDITY_SECONDS"
+      - "env:HL_SIGNER_MAX_CONNECTIONS"
+      - "env:HL_SIGNER_REQUEST_DEADLINE_SECONDS"
+      - "env:HL_SIGNER_MAX_REQUEST_BYTES"
+      - "env:HL_SIGNER_ALLOW_DEADMAN_REMOVAL"
       - "secret:HL_SECRET_KEY"
     controls: [C-SIGNER-ISOLATION, C-HALT, C-RISK-GUARD]
     tests:
@@ -1267,8 +1273,15 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_signer_refuses_unknown_malformed_and_over_cap_actions
       - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_halt_refuses_risk_increases_but_signs_exits_and_cancels
       - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_every_request_is_journaled_with_its_decision
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_one_action_with_fifty_in_cap_orders_is_refused
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_sell_priced_far_below_the_market_is_capped_at_the_reference
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_expiry_is_required_and_bounded
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_fencing_token_is_checked_against_the_lease
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_extra_connections_are_refused_at_once_and_journaled
+      - pytest:market_agent_test_bundle/tests/test_review6_signer_bypass.py::test_dead_mans_switch_removal_is_refused_while_halted_and_in_strict_mode
     gaps:
       - "the signer checks only stateless caps; equity-based caps (position-to-equity, daily loss, drawdown) stay with the gateway guard"
+      - "the position cap is checked per action; the signer has no account state, so several in-cap entries can still add up until the gateway guard or the rate backstop stops them"
       - "a compromised trader can still sign risk-reducing actions and in-cap risk increases until the halt file is set"
     owner: trading-security
     reviewed: 2026-11-29
