@@ -17,7 +17,10 @@ from host-owned inputs:
    Sentinel), none is a withheld item, and each carries its own timestamp that
    is not later than the request time and not older than the freshness limit
    (``WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS``, the risk gate's setting). The
-   request time is the Harness run's creation time from the event store;
+   request time is the Harness run's creation time from the event store. The
+   AGT-02 market snapshot records (``market_agent.data``) are rebuilt from the
+   request with the workflow's rules, so cited snapshot record IDs are checked
+   the same way; a ``conflict`` snapshot supports no playbook;
 5. risk: the deterministic risk gate, re-run on the playbook with the request's
    market-data freshness, accepts it.
 
@@ -55,8 +58,10 @@ from market_agent.workflow_contracts import (
 )
 from market_agent.workflow_harness_contracts import HarnessPlan, HarnessSessionView, RunState
 from market_agent.workflow_production_application import (
+    _market_price_conflict_bps,
     _max_market_data_age_seconds,
     _request_context_records,
+    request_context_snapshot,
 )
 from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
 from market_agent.workflow_session import HarnessEventStore
@@ -94,6 +99,7 @@ class CompletionCandidateFactory:
         self._binder = binder
         self._store = event_store
         self._max_age = _max_market_data_age_seconds() if max_age_seconds is None else float(max_age_seconds)
+        self._conflict_bps = _market_price_conflict_bps()
         self.last_rejection: str | None = None
 
     def __call__(
@@ -169,7 +175,17 @@ class CompletionCandidateFactory:
         cited = tuple(result.evidence_references)
         _require(bool(cited), "no_evidence_cited")
         request_epoch = request_time.timestamp()
-        records = {record.claim.source_id: record for record in _request_context_records(request, request_epoch)}
+        # The AGT-02 market snapshot is rebuilt from the request with the
+        # workflow's own rules, so its records (``trade-symbol-context``,
+        # ``-2``..., ``-sources``) are part of the screened context. A
+        # conflicted snapshot (two price sources disagree) supports no trade.
+        snapshot = request_context_snapshot(
+            request, reference_epoch=request_epoch, max_age_seconds=self._max_age,
+            conflict_bps=self._conflict_bps,
+        )
+        _require(snapshot is None or snapshot.status != "conflict", "market_snapshot_conflict")
+        records = {record.claim.source_id: record
+                   for record in _request_context_records(request, request_epoch, snapshot)}
         cited_records = []
         for evidence_id in cited:
             record = records.get(evidence_id)
@@ -185,6 +201,7 @@ class CompletionCandidateFactory:
         # 5. risk, re-run deterministically on host-owned inputs
         risk = evaluate_risk(decision, technical=None, policy=RiskPolicy(
             require_technical_confirmation=False,
+            market_snapshot_status=snapshot.status if snapshot is not None else None,
             market_data=measure_market_data_freshness(
                 request.trade_symbol_context, request_epoch=request_epoch, max_age_seconds=self._max_age,
             ),

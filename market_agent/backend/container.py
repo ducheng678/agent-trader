@@ -73,6 +73,10 @@ class BackendContainer:
     local_knowledge_base: Any = None
     audit_writer: Any = None
     workflow_result_store: Any = None
+    # AGT-03: the durable LangGraph checkpointer (WORKFLOW_GRAPH_CHECKPOINT_PATH
+    # or _BACKEND); ``None`` keeps a per-run in-memory saver, so an
+    # interrupted run cannot resume and degrades safely instead.
+    graph_checkpointer: Any = None
     prompt_activation_store: Any = None
     prompt_audit_recovery: Any = None
     cancellation_store: Any = None
@@ -513,10 +517,26 @@ class BackendContainer:
                 # readiness reports the missing configured provider explicitly.
                 container.local_knowledge_base = LocalKnowledgeBase()
 
+            from market_agent.workflow_graph_checkpoint import (
+                checkpointer_from_environment,
+                durable_checkpoint_configured,
+            )
+
+            # AGT-03: one durable graph checkpointer per host, keyed by
+            # workflow id, so a run interrupted mid-graph resumes after its
+            # last completed node (WORKFLOW_GRAPH_CHECKPOINT_PATH for SQLite,
+            # WORKFLOW_GRAPH_CHECKPOINT_BACKEND=postgres for Postgres).
+            if durable_checkpoint_configured():
+                checkpoint_environ = dict(os.environ)
+                checkpoint_environ.setdefault("MARKET_AGENT_POSTGRES_DSN", resolved_settings.postgres_dsn or "")
+                checkpoint_environ["MARKET_AGENT_TENANT_ID"] = resolved_settings.tenant_id
+                container.graph_checkpointer = checkpointer_from_environment(checkpoint_environ)
+
             def application_factory():
                 from market_agent.workflow_production_application import ProductionWorkflowApplication
 
                 return ProductionWorkflowApplication.from_backend(
+                    graph_checkpointer=container.graph_checkpointer,
                     settings=resolved_settings,
                     memory_repository=(container.governed_memory_repository
                                        or container.memory_repository),
@@ -544,6 +564,16 @@ class BackendContainer:
                         request,
                         cancellation_signal=container.cancellation_registry.signal(request.workflow_id),
                         checkpoint_sink=checkpoint_sink,
+                    ),
+                    # AGT-03: an interrupted run continues from the Harness's
+                    # durable checkpoints instead of degrading.
+                    resume_observed_workflow=lambda request, checkpoint_sink, prior: (
+                        production_application.execute_workflow(
+                            request,
+                            cancellation_signal=container.cancellation_registry.signal(request.workflow_id),
+                            checkpoint_sink=checkpoint_sink,
+                            prior_checkpoints=prior,
+                        )
                     ),
                     completion_candidate_factory=container.harness_completion_candidate_factory,
                     accepted_result_committer=production_application.commit_accepted_result,

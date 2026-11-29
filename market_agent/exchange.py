@@ -1090,7 +1090,28 @@ _journal_logger = logging.getLogger("market_agent.exchange.journal")
 _journal_cloids: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
     "market_agent_journal_cloids", default=None
 )
+# A client order id allocated before the ``requested`` entry is written, so
+# that entry names the order; the call's first order consumes it.
+_journal_preallocated_cloid: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
+    "market_agent_journal_preallocated_cloid", default=None
+)
 _JOURNAL_DROPPED_KEYS = frozenset({"position_before", "position_after", "actions"})
+# Executor calls that place an exchange order with a client order id.
+_JOURNAL_ORDER_KINDS = frozenset({"order", "close"})
+# Bound on a journaled error message (after redaction).
+_JOURNAL_ERROR_LIMIT = 300
+
+
+def _journal_error(error: BaseException) -> Dict[str, str]:
+    """The error's class and a bounded, redacted message for the order journal."""
+    try:
+        text = str(error)
+    except Exception:
+        text = ""
+    return {
+        "type": type(error).__name__,
+        "message": structured_logging.redact_text(text)[:_JOURNAL_ERROR_LIMIT],
+    }
 
 
 def _journal_value(value: Any, depth: int = 0) -> Any:
@@ -1116,6 +1137,14 @@ def _journal_value(value: Any, depth: int = 0) -> Any:
     return str(value)
 
 
+def _carry_order_error(result: Dict[str, Any], attempt: Dict[str, Any]) -> None:
+    """Copy a lost/failed order's bounded error detail onto the executor result."""
+    for key in ("order_error", "lookup_error"):
+        value = attempt.get(key)
+        if isinstance(value, dict):
+            result[key] = dict(value)
+
+
 def _journaled(kind: str) -> Any:
     """Journal an executor call: one ``requested`` entry before, one ``completed``/``error`` after.
 
@@ -1135,18 +1164,34 @@ def _journaled(kind: str) -> Any:
                 "symbol": str(getattr(self, "symbol", "") or ""),
                 "mode": "live" if getattr(self, "enabled", False) else "dry_run",
             }
-            self._journal_write(kind, {**base, "phase": "requested", "request": _journal_value({"args": list(args), **kwargs})})
+            # The order this call will place gets its client order id now, so
+            # the ``requested`` entry already names it (nested calls reuse the
+            # outer allocation).
+            preallocated: List[str] = []
+            preallocation_token = None
+            requested_cloid = ""
+            if kind in _JOURNAL_ORDER_KINDS and _journal_preallocated_cloid.get() is None:
+                requested_cloid = self._allocate_cloid()
+                preallocated.append(requested_cloid)
+                preallocation_token = _journal_preallocated_cloid.set(preallocated)
+            requested = {**base, "phase": "requested", "request": _journal_value({"args": list(args), **kwargs})}
+            if requested_cloid:
+                requested["client_order_id"] = requested_cloid
+            self._journal_write(kind, requested, client_order_id=requested_cloid)
             try:
                 result = method(self, *args, **kwargs)
             except BaseException as exc:
+                error = _journal_error(exc)
                 self._journal_write(
                     kind,
-                    {**base, "phase": "error", "error_type": type(exc).__name__,
-                     "error": structured_logging.redact_text(str(exc))[:500]},
-                    client_order_id=cloids[-1] if cloids else "",
+                    {**base, "phase": "error", "error_type": error["type"], "error": error["message"],
+                     "client_order_ids": list(cloids)},
+                    client_order_id=cloids[-1] if cloids else requested_cloid,
                 )
                 raise
             finally:
+                if preallocation_token is not None:
+                    _journal_preallocated_cloid.reset(preallocation_token)
                 _journal_cloids.reset(token)
                 if parent is not None:
                     parent.extend(cloids)
@@ -1675,6 +1720,7 @@ class HyperliquidExecutor:
         result["attempt_count"] = int(open_attempt.get("attempt_count", 0) or 0)
         result["attempted_qtys"] = [float(item or 0.0) for item in list(open_attempt.get("attempted_qtys", []) or [])]
         result["accepted"] = bool(open_attempt.get("accepted", False))
+        _carry_order_error(result, open_attempt)
         result["actions"].append(
             {
                 "market_open": exchange_result,
@@ -2017,8 +2063,11 @@ class HyperliquidExecutor:
             "attempt_count": len(attempted_qtys),
             "attempted_qtys": attempted_qtys,
             "cloid": cloid,
-            "transport_error": f"{type(error).__name__}: {error}",
+            # A lost or failed order keeps a bounded, redacted error message,
+            # not only the error class.
+            "order_error": _journal_error(error),
         }
+        base["transport_error"] = f"{base['order_error']['type']}: {base['order_error']['message']}"
         try:
             status = self._query_order_status_by_cloid(cloid)
             if not (isinstance(status, dict) and isinstance(status.get("order"), dict)):
@@ -2033,6 +2082,7 @@ class HyperliquidExecutor:
             halt = self._halt_switch().halt(reason, actor="executor")
             return {
                 **base,
+                "lookup_error": _journal_error(lookup_error),
                 "exchange_result": {},
                 "accepted": False,
                 "ambiguous": True,
@@ -2063,10 +2113,14 @@ class HyperliquidExecutor:
             "message": f"market_open response was lost ({type(error).__name__}); the exchange reports the order as {order_state}.",
         }
 
-    def _next_risk_order_cloid(self) -> str:
+    def _allocate_cloid(self) -> str:
         self._risk_order_nonce = int(getattr(self, "_risk_order_nonce", 0) or 0) + 1
         raw = (int(time.time_ns()) + self._risk_order_nonce) & ((1 << 128) - 1)
-        cloid = f"0x{raw:032x}"
+        return f"0x{raw:032x}"
+
+    def _next_risk_order_cloid(self) -> str:
+        preallocated = _journal_preallocated_cloid.get()
+        cloid = preallocated.pop() if preallocated else self._allocate_cloid()
         sink = _journal_cloids.get()
         if sink is not None:
             sink.append(cloid)
@@ -2464,6 +2518,7 @@ class HyperliquidExecutor:
             result["accepted"] = bool(resolved.get("accepted"))
             result["ambiguous"] = bool(resolved.get("ambiguous"))
             result["message"] = str(resolved.get("message", "")).replace("market_open", "market_close")
+            _carry_order_error(result, resolved)
             if "halt" in resolved:
                 result["halt"] = resolved["halt"]
             self._record_exchange_order(order_kind, self._order_outcome(result), order_started)
@@ -2574,6 +2629,7 @@ class HyperliquidExecutor:
             result["open_attempt_count"] = int(open_attempt.get("attempt_count", 0) or 0)
             result["open_attempted_qtys"] = [float(item or 0.0) for item in list(open_attempt.get("attempted_qtys", []) or [])]
             result["accepted"] = bool(open_attempt.get("accepted", False))
+            _carry_order_error(result, open_attempt)
             if not result["accepted"]:
                 result["message"] = str(open_attempt.get("message", "") or "Exchange rejected market open.")
             open_res = open_attempt.get("exchange_result", {})

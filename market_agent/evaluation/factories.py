@@ -180,8 +180,8 @@ def scripted_executor(options: Mapping[str, Any] | None = None) -> WorkflowCaseE
             return base_binding.model_copy(update={"model_policy_hash": sha256(
                 f"scripted-model-policy-v1:{provider.digest}".encode("utf-8")).hexdigest()})
 
-        def execute_workflow(self, request: Any) -> Any:
-            return application.execute_workflow(request)
+        def execute_workflow(self, request: Any, *, market_clock: Any) -> Any:
+            return application.execute_workflow(request, market_clock=market_clock)
 
     def before_run(case: EvaluationCaseV2, trace_id: str, built: BuiltRequest) -> None:
         # Provider faults are applied by the FaultScriptClient, never twice.

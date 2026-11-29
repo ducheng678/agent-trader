@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import json
 import math
 import os
@@ -100,10 +101,12 @@ from market_agent.workflow_memory_retrieval import (
 from market_agent.workflow_memory_result_writer import AcceptedOutcomeProof
 from market_agent.workflow_model_budget import WORKFLOW_PRICING_VERSION
 from market_agent.workflow_openai_client import OpenAIModelClient
+from market_agent.workflow_market_clock import MarketClock, WorkflowMarketClock
 from market_agent.workflow_observation import (
     AttemptUsage,
     CoreNodeName,
     ExecutionObservationCollector,
+    NodeCheckpoint,
     TokenUsage,
     WorkflowExecution,
 )
@@ -256,7 +259,6 @@ def _request_market_snapshot(
     symbol = request.active_symbol or (
         str(context.get("symbol") or context.get("execution_symbol") or "") if context is not None else ""
     )
-    policy = SnapshotPolicy(conflict_threshold_bps=dependencies.market_price_conflict_bps)
     if dependencies.market_snapshot_builder is not None and symbol:
         try:
             snapshot = dependencies.market_snapshot_builder(symbol)
@@ -266,11 +268,29 @@ def _request_market_snapshot(
         except Exception as error:  # a tool failure is data, not a crash
             return MarketSnapshot(symbol[:64], reference_epoch, (),
                                   error=f"market_snapshot_tool_failed:{type(error).__name__}")
+    return request_context_snapshot(
+        request, reference_epoch=reference_epoch,
+        max_age_seconds=dependencies.max_market_data_age_seconds,
+        conflict_bps=dependencies.market_price_conflict_bps,
+    )
+
+
+def request_context_snapshot(
+    request: WorkflowRequest, *, reference_epoch: float, max_age_seconds: float, conflict_bps: float,
+) -> MarketSnapshot | None:
+    """The snapshot rules applied to the request's own ``trade_symbol_context``.
+
+    The same derivation the workflow uses, so a host check (the completion
+    candidate factory) rebuilds the snapshot records the specialists saw.
+    """
+
+    context = request.trade_symbol_context
     if context is None:
         return None
+    symbol = request.active_symbol or str(context.get("symbol") or context.get("execution_symbol") or "")
     return snapshot_from_context(
         context, symbol=symbol or None, now=reference_epoch,
-        max_age_seconds=dependencies.max_market_data_age_seconds, policy=policy,
+        max_age_seconds=max_age_seconds, policy=SnapshotPolicy(conflict_threshold_bps=conflict_bps),
     )
 
 
@@ -319,6 +339,7 @@ class ProductionWorkflowApplication:
         audit_writer: Any = None,
         result_store: WorkflowResultStore | None = None,
         evaluation_code_revision: str | None = None,
+        graph_checkpointer: Any = None,
     ) -> ProductionWorkflowApplication:
         checked = settings.validate()
 
@@ -334,6 +355,7 @@ class ProductionWorkflowApplication:
                 trace_observability=trace_observability,
                 audit_writer=audit_writer,
                 result_store=result_store,
+                graph_checkpointer=graph_checkpointer,
             )
 
         return cls(build, evaluation_code_revision=evaluation_code_revision)
@@ -404,7 +426,22 @@ class ProductionWorkflowApplication:
         tenant_id: str | None = None,
         cancellation_signal: Any = None,
         checkpoint_sink: Callable[[Any], object] | None = None,
+        prior_checkpoints: tuple[NodeCheckpoint, ...] = (),
+        market_clock: MarketClock | None = None,
     ) -> WorkflowExecution:
+        """Run one governed workflow.
+
+        ``prior_checkpoints`` are the Harness's durable checkpoints of an
+        interrupted run (AGT-03). The observation collector is seeded with
+        them, so ordinals and usage continue, and the checkpointed graph
+        resumes after the last completed node; the pre-graph cache and direct
+        informational routes are skipped because they cannot extend a graph
+        prefix. A graph state that does not line up ends safe-unknown.
+
+        ``market_clock`` is the clock market-data freshness is measured
+        against (default: the workflow clock). An evaluation case supplies one
+        anchored at its ``as_of`` (``market_agent.workflow_market_clock.FixedMarketClock``).
+        """
         # Capture the owner object now: graph/model workers may execute in a
         # different thread whose ContextVar does not contain the queue scope.
         execution_fence = current_execution_fence()
@@ -431,10 +468,13 @@ class ProductionWorkflowApplication:
         self._remember_prompt_binding(request, prompt_pin, prompt_release_digest)
         mode = (WorkflowMode.PASSIVE if request.trigger_reason == "passive_event_trigger"
                 else WorkflowMode.ACTIVE)
+        prior = tuple(NodeCheckpoint.model_validate(item) for item in prior_checkpoints)
+        resuming = bool(prior)
         observations = ExecutionObservationCollector(
             request.workflow_id,
             request.trace_id,
             checkpoint_sink=checkpoint_sink,
+            prior_checkpoints=prior,
         )
         started_at = dependencies.clock()
         mode_cap = 130.0 if mode is WorkflowMode.PASSIVE else 300.0
@@ -446,7 +486,9 @@ class ProductionWorkflowApplication:
         coordinator_reservation = Decimal("0.12")
         historical_vectors: list[tuple[float, ...]] = []
         check_execution_fence()
-        cached = _lookup_historical_answer(
+        # A resumed run already holds graph checkpoints: only the graph can
+        # extend them, so the pre-graph shortcuts are not consulted again.
+        cached = None if resuming else _lookup_historical_answer(
             request=request,
             mode=mode,
             tenant_id=bound_tenant,
@@ -487,7 +529,8 @@ class ProductionWorkflowApplication:
                 prompt_release_digest=prompt_release_digest,
             )
         _trace_component(dependencies.trace_observability, request, "cache_miss", "unknown", "cache")
-        if dependencies.local_knowledge_base is not None and _is_static_information(request, mode):
+        if (not resuming and dependencies.local_knowledge_base is not None
+                and _is_static_information(request, mode)):
             result = _execute_sourced_information(
                 request=request, tenant_id=bound_tenant, dependencies=dependencies,
                 observations=observations, deadline_epoch=deadline_epoch,
@@ -513,14 +556,18 @@ class ProductionWorkflowApplication:
                 result=result, usage=observations.usage(), checkpoints=(),
                 completion_kind="informational", prompt_release_digest=prompt_release_digest,
             )
-        freshness_epoch = _freshness_reference_epoch(
-            request, started_at, replay=self._evaluation_code_revision is not None,
-        )
+        # Live runs read the workflow clock at admission (``started_at``).
+        freshness_epoch = (market_clock or WorkflowMarketClock(lambda: started_at)).now()
+        if not math.isfinite(freshness_epoch):
+            raise ValueError("market clock returned a non-finite time")
         snapshot = _request_market_snapshot(request, dependencies, freshness_epoch)
         records = _request_context_records(request, started_at, snapshot)
         memory_scope = "default"
         check_execution_fence()
-        memory = _retrieve_core_memory(
+        # Retrieval records a plan-node embedding attempt, which cannot follow
+        # durable later-node checkpoints; a resumed run proceeds without the
+        # optional memory context (the graph tolerates its absence).
+        memory = None if resuming else _retrieve_core_memory(
             request=request,
             tenant_id=bound_tenant,
             scope=memory_scope,
@@ -811,6 +858,7 @@ def _production_dependencies(
     trace_observability: Any = None,
     audit_writer: Any = None,
     result_store: WorkflowResultStore | None = None,
+    graph_checkpointer: Any = None,
 ) -> ProductionDependencies:
     if not callable(completion_hook):
         raise TypeError("production completion hook must be host-owned and callable")
@@ -951,6 +999,12 @@ def _production_dependencies(
         result_store=result_store,
         local_knowledge_base=local_knowledge_base or LocalKnowledgeBase(),
         semantic_embedding_attempt_limit=1 if semantic_cache is not None else 0,
+        # One host-owned durable saver shared by every run (keyed by workflow
+        # id); without one each run gets its own in-memory saver.
+        workflow_factory=(
+            partial(CoordinatedWorkflow, checkpointer=graph_checkpointer)
+            if graph_checkpointer is not None else CoordinatedWorkflow
+        ),
         market_snapshot_builder=(
             _hyperliquid_snapshot_builder(_market_price_conflict_bps())
             if _market_snapshot_source() == "hyperliquid" else None
@@ -1030,42 +1084,6 @@ def _bind_tenant(value: str | None, configured: str) -> str:
     if tenant != configured:
         raise PermissionError("request tenant does not match the configured host scope")
     return tenant
-
-
-def _freshness_reference_epoch(request: WorkflowRequest, started_at: float, *, replay: bool) -> float:
-    """The request time the market snapshot's age is measured against.
-
-    Live runs use the workflow clock at admission (``started_at``). An
-    evaluation application (``evaluation_code_revision`` set) replays recorded
-    cases on the wall clock, so there the request time is the latest
-    ``observed_at`` in the request (events and the snapshot itself), i.e.
-    when the case was formed; a snapshot older than the newest event by more
-    than the limit, or without a timestamp, is still rejected. Later-dated
-    events can only make the snapshot look older (fail closed). The proper
-    long-term fix is for the evaluation harness to run each case on a clock
-    anchored at the case's ``as_of``.
-    """
-
-    if not replay:
-        return started_at
-    latest: float | None = None
-    events: list[object] = [request.trigger_event, *request.recent_events, *request.event_tape,
-                            request.trade_symbol_context]
-    for event in events:
-        if not isinstance(event, Mapping):
-            continue
-        candidate = event.get("observed_at")
-        if not isinstance(candidate, str):
-            continue
-        try:
-            parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            continue
-        stamp = parsed.timestamp()
-        latest = stamp if latest is None else max(latest, stamp)
-    return started_at if latest is None else latest
 
 
 def _compact_source(value: str) -> str:

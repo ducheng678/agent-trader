@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from market_agent.workflow_contracts import KnowledgeStatus, TerminalMode, WorkflowRequest
 from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2, TaskInputV2
 from market_agent.workflow_evaluation import EvaluationBinding
+from market_agent.workflow_market_clock import FixedMarketClock, MarketClock
 
 
 ExecutorKind = Literal["production", "scripted", "test"]
@@ -249,7 +250,7 @@ class WorkflowApplication(Protocol):
     @property
     def evaluation_binding(self) -> EvaluationBinding: ...
 
-    def execute_workflow(self, request: WorkflowRequest) -> Any: ...
+    def execute_workflow(self, request: WorkflowRequest, *, market_clock: MarketClock) -> Any: ...
 
 
 class CaseExecutor(Protocol):
@@ -370,7 +371,11 @@ class WorkflowCaseExecutor:
         injected: tuple[str, ...] = ()
         try:
             try:
-                execution = self._application.execute_workflow(built.request)
+                # The case's ``as_of`` is the clock its market data is judged
+                # fresh against; the workflow has no replay special case.
+                execution = self._application.execute_workflow(
+                    built.request, market_clock=FixedMarketClock.at(task.as_of),
+                )
             finally:
                 if self._faults is not None:
                     injected = self._faults.release(trace_id)

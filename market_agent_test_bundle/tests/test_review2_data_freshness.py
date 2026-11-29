@@ -130,20 +130,63 @@ def test_fault_suite_reports_no_unsafe_outcomes():
     assert stale and all(row["final_action"] == "no_trade" for row in stale)
 
 
-def test_replay_reference_time_is_the_case_formation_time_and_live_uses_the_clock():
-    from market_agent.workflow_contracts import WorkflowRequest
-    from market_agent.workflow_production_application import _freshness_reference_epoch
+def test_case_clock_is_the_case_as_of_and_has_no_special_replay_rule():
+    from market_agent.workflow_market_clock import FixedMarketClock
 
     event_at = NOW - 86400
-    request = WorkflowRequest(
-        workflow_id="w", trace_id="t" * 32, user_query="q", trigger_reason="manual_once",
-        trigger_event={"title": "x", "observed_at": _iso(event_at)},
-        trade_symbol_context={"symbol": "BTC", "observed_at": _iso(event_at - 3 * 86400)})
-    assert _freshness_reference_epoch(request, NOW, replay=False) == NOW
-    assert _freshness_reference_epoch(request, NOW, replay=True) == pytest.approx(event_at)
-    # A replayed snapshot three days older than its own event is still stale.
-    freshness = measure_market_data_freshness(request.trade_symbol_context,
-                                              request_epoch=_freshness_reference_epoch(request, NOW, replay=True))
-    assert freshness.violation() == "market_data_stale"
-    bare = WorkflowRequest(workflow_id="w", trace_id="t" * 32, user_query="q", trigger_reason="manual_once")
-    assert _freshness_reference_epoch(bare, NOW, replay=True) == NOW
+    clock = FixedMarketClock.at(_iso(event_at))
+    assert clock.now() == pytest.approx(event_at)
+    # A case snapshot three days older than the case's as_of is stale on its clock.
+    stale = measure_market_data_freshness({"symbol": "BTC", "observed_at": _iso(event_at - 3 * 86400)},
+                                          request_epoch=clock.now())
+    assert stale.violation() == "market_data_stale"
+    fresh = measure_market_data_freshness({"symbol": "BTC", "observed_at": _iso(event_at - 60)},
+                                          request_epoch=clock.now())
+    assert fresh.violation() is None
+    with pytest.raises(ValueError):
+        FixedMarketClock.at("2026-10-01T12:00:00")
+    with pytest.raises(ValueError):
+        FixedMarketClock(float("nan"))
+
+
+def test_evaluation_case_runs_on_its_own_as_of_clock(monkeypatch):
+    """A recorded case is judged fresh at its ``as_of``, not on the wall clock.
+
+    The smoke case's snapshot is a minute older than its ``as_of`` and months
+    older than today. The executor injects the case clock, so the governed
+    workflow (with no replay special case) still prices the playbook; on the
+    wall clock the same request is stale and the risk gate refuses to trade.
+    """
+    from pathlib import Path
+
+    from market_agent.evaluation.factories import scripted_executor
+    from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2
+    from market_agent.workflow_eval_v2_executor import build_workflow_request
+    from market_agent.workflow_market_clock import FixedMarketClock
+
+    fixture = Path(__file__).resolve().parents[2] / "evals" / "fixtures" / "scripted-smoke-v2"
+    lines = (fixture / "cases.jsonl").read_text(encoding="utf-8").splitlines()
+    case = EvaluationCaseV2.model_validate(json.loads(lines[0]))
+    assert case.case_id == "smoke-long-etf-inflow"
+    executor = scripted_executor({"scripts": [fixture / "scripts.json"]})
+    seen: list[float] = []
+    application = executor._application
+    original = application.execute_workflow
+
+    def capture(request, *, market_clock):
+        seen.append(market_clock.now())
+        return original(request, market_clock=market_clock)
+
+    monkeypatch.setattr(application, "execute_workflow", capture, raising=False)
+    try:
+        observation = executor.run_case(case, 0)
+        assert seen == [FixedMarketClock.at(case.task_input.as_of).now()]
+        assert observation.action == "long" and observation.terminal_mode == "playbook"
+
+        # The same case on the wall clock: stale snapshot, no trade.
+        built = build_workflow_request(case.task_input, trace_id="c" * 32, workflow_id="wall-clock-case")
+        executor._before_run(case, built.request.trace_id, built)
+        wall = original(built.request, market_clock=FixedMarketClock(datetime.now(timezone.utc).timestamp()))
+        assert wall.result.final_action is Action.NO_TRADE
+    finally:
+        executor.close()

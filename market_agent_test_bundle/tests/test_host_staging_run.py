@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import market_agent.workflow_execution_backend as execution_backend
-from deployment.host.staging_run import STAGING_DIR, run_staging
+from deployment.host.staging_run import STAGING_DIR, default_payload, run_staging
 
 
 @pytest.fixture(autouse=True)
@@ -62,4 +62,29 @@ def test_passive_event_no_trade_decision_fails_closed_to_degraded(tmp_path: Path
     assert summary["completion_candidate_rejection"] == "not_a_playbook"
     assert "confidence_fail_closed" in summary["transition_reasons"]
     assert summary["transition_reasons"][-1] == "safe_no_trade_due_to_degradation"
+    assert summary["terminal_receipt_verified"] is None
+
+
+def test_playbook_citing_market_snapshot_records_succeeds(tmp_path: Path) -> None:
+    # The staging playbook script cites the AGT-02 snapshot provenance record
+    # (``trade-symbol-context-sources``); the completion factory accepts it.
+    script = STAGING_DIR / "passive_event_playbook.json"
+    assert "trade-symbol-context-sources" in script.read_text(encoding="utf-8")
+    summary = run_staging(mode="passive_event", script=script, workdir=tmp_path, environ=_environ())
+    assert summary["state"] == "succeeded"
+    assert summary["completion_candidate_rejection"] is None
+
+
+def test_conflicted_market_snapshot_cannot_support_a_playbook(tmp_path: Path) -> None:
+    payload = default_payload("passive_event")
+    payload["trade_symbol_context"] = {**payload["trade_symbol_context"], "mid_price": 101000.0}
+    summary = run_staging(
+        mode="passive_event",
+        script=STAGING_DIR / "passive_event_playbook.json",
+        payload=payload,
+        workdir=tmp_path,
+        environ=_environ(),
+    )
+    assert summary["state"] == "degraded"
+    assert summary["final_action"] != "long"
     assert summary["terminal_receipt_verified"] is None

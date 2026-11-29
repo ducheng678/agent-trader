@@ -75,6 +75,23 @@ CancellationCheck = Callable[[], bool]
 IntentGuardian = Callable[[WorkflowRequest, DecisionDraft, tuple[AgentReport, ...]], SecurityVerdict]
 
 
+class RecoveryAbandoned(Exception):
+    """Recovery dispatched work and then could not produce a safe report set.
+
+    Returning ``None`` after a recovery dispatch would lose the recovery plan,
+    so its provider attempts could not be attributed to durable recovery work
+    items and the terminal checkpoint could not bind the run's usage. The
+    recovery dispatcher raises this instead, carrying the plan and reports it
+    actually dispatched; the recover node records them and ends safe-unknown.
+    """
+
+    def __init__(self, plan: CoordinatorPlan, reports: tuple[AgentReport, ...], reason: str) -> None:
+        super().__init__(reason)
+        self.plan = plan
+        self.reports = reports
+        self.reason = reason
+
+
 def _intent_subject_id(request: WorkflowRequest, decision: DecisionDraft) -> str:
     material = json.dumps(
         [request.workflow_id, request.trace_id, decision.model_dump(mode="json")],
@@ -363,6 +380,24 @@ def _recover(state: GraphState) -> dict[str, object]:
         ):
             return _safe_failure(state, "coordinator recovery returned cross-trace reports")
         return {"plan": plan, "reports": reports}
+    except RecoveryAbandoned as abandoned:
+        request = state["request"]
+        plan, reports = abandoned.plan, abandoned.reports
+        failure = _safe_failure(state, "coordinator recovery could not produce a safe report set")
+        if (
+            not isinstance(plan, CoordinatorPlan)
+            or (plan.workflow_id, plan.trace_id) != (request.workflow_id, request.trace_id)
+            or not isinstance(reports, tuple)
+            or any(
+                not isinstance(report, AgentReport)
+                or (report.workflow_id, report.trace_id) != (request.workflow_id, request.trace_id)
+                for report in reports
+            )
+        ):
+            return failure
+        # Keep the dispatched recovery work attributable: the checkpoint for
+        # this node records the recovery plan, then the run ends safe-unknown.
+        return {"plan": plan, "reports": reports, **failure}
     except Exception:
         return _safe_failure(state, "coordinator recovery is unavailable")
 

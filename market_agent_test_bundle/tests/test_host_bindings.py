@@ -305,6 +305,46 @@ def test_completion_factory_withholds_unverifiable_candidates(
     assert decision.no_trade is True
 
 
+def test_completion_factory_accepts_cited_market_snapshot_records(key_dir: Path, tmp_path: Path) -> None:
+    # The AGT-02 snapshot records the specialists see (market_agent.data) are
+    # rebuilt from the request, so their IDs are valid evidence.
+    bindings, request = _running(key_dir, tmp_path, default_payload("passive_event"))
+    factory = bindings.completion_candidate_factory
+    view = bindings.kernel.snapshot(request.workflow_id)
+    evidence = ("trade-symbol-context", "trade-symbol-context-sources", "trigger-event")
+
+    candidate = factory(request, _playbook(request, evidence=evidence), view)
+
+    assert factory.last_rejection is None
+    assert set(candidate) == {"confidence_observation", "confidence_artifact"}
+
+
+def test_completion_factory_refuses_a_conflicted_market_snapshot(key_dir: Path, tmp_path: Path) -> None:
+    payload = default_payload("passive_event")
+    # A second price source 1% away from the mark: the snapshot is ``conflict``.
+    payload["trade_symbol_context"] = {**payload["trade_symbol_context"], "mid_price": 101000.0}
+    bindings, request = _running(key_dir, tmp_path, payload)
+    factory = bindings.completion_candidate_factory
+    view = bindings.kernel.snapshot(request.workflow_id)
+
+    assert factory.derive(request, _playbook(request), view) is None
+    assert factory.last_rejection == "market_snapshot_conflict"
+    # Citing only non-market evidence does not get around the conflict.
+    assert factory.derive(request, _playbook(request, evidence=("trigger-event",)), view) is None
+    assert factory.last_rejection == "market_snapshot_conflict"
+
+
+def test_completion_factory_refuses_a_snapshot_record_absent_from_the_request(
+    key_dir: Path, tmp_path: Path,
+) -> None:
+    bindings, request = _running(key_dir, tmp_path, default_payload("passive_event"))
+    factory = bindings.completion_candidate_factory
+    view = bindings.kernel.snapshot(request.workflow_id)
+    result = _playbook(request, evidence=("trigger-event", "trade-symbol-context-9"))
+    assert factory.derive(request, result, view) is None
+    assert factory.last_rejection == "evidence_not_in_context"
+
+
 def test_receipts_are_signed_by_the_configured_trusted_key(key_dir: Path, tmp_path: Path) -> None:
     bindings, request = _running(key_dir, tmp_path, default_payload("passive_event"))
     kernel = bindings.kernel
