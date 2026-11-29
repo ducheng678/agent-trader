@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 477,
+  "env": 478,
   "model": 7,
   "order": 13,
   "route": 36,
@@ -1710,7 +1710,7 @@
    "market_agent/agent_candidates.py"
   ],
   "env:TRADE_SYMBOLS": [
-   "unified_market_agent.py"
+   "market_agent/approvals.py"
   ],
   "env:TRADING_HALTED": [
    "market_agent/execution/risk_guard.py"
@@ -1881,6 +1881,9 @@
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_DATABASE_PATH": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_INTENT_TTL_SECONDS": [
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_KNOWN_SYMBOLS": [

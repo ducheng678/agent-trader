@@ -82,6 +82,12 @@ class BackendContainer:
     cancellation_store: Any = None
     trace_store: Any = None
     memory_candidate_pipeline: Any = None
+    # AGT-04: the approval gateway (``None``: the configured process default)
+    # and the server-side market price its re-check uses. ``create`` wires the
+    # Hyperliquid market snapshot; without a price source an approval is
+    # refused, never accepted on a price the approver typed.
+    approval_gateway: Any = None
+    approval_price_source: Any = None
 
     def __post_init__(self) -> None:
         if self.cancellation_registry is None:
@@ -217,6 +223,12 @@ class BackendContainer:
                 if resolved_settings.redis_url and hasattr(message_bus, "_bus") else None
             ),
         )
+        # AGT-04: approvals are re-checked against a server-side price (the
+        # Hyperliquid market snapshot, built lazily on the first approval), so
+        # a price in the approve request body can never decide an approval.
+        from market_agent.approvals import hyperliquid_price_source
+
+        container.approval_price_source = hyperliquid_price_source()
         try:
             from market_agent.backend.cancellation_store import (
                 PostgresCancellationStore, SQLiteCancellationStore,

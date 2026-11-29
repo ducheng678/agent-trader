@@ -66,8 +66,8 @@ controls:
     description: Harness receipts and the confidence artifact verify only against the compiled default key plus a public-only trusted-keys file; strict hosts refuse an untrusted signer; owner-only file key or key-service signer; completion evidence re-checked by the host
     implemented_by: [market_agent/workflow_execution_backend.py, market_agent/workflow_confidence_calibration.py, deployment/host/signers.py, deployment/host/confidence.py, deployment/host/completion.py]
   C-HUMAN-APPROVAL:
-    description: Escalated or exceptional governed intents end terminal-safe (needs_approval, no trade); a durable request is decided only by an admin-scoped principal with a single-use nonce, before expiry and after a fresh market re-check; a timeout cancels
-    implemented_by: [market_agent/approvals.py, market_agent/workflow_playbook_assembler.py, market_agent/workflow_graph.py, market_agent/backend/api.py]
+    description: Escalated or exceptional governed intents end terminal-safe (needs_approval, no trade); a durable request is decided only by an admin-scoped principal with a single-use nonce, before expiry and after a fresh server-side market re-check (client prices ignored in strict mode; no price source refuses) that re-runs the risk gate, freshness, trigger eligibility and the Action Guardian; an approval only records a short-lived approved intent for the governed executor (no direct execution) and every decision is journaled; a timeout cancels
+    implemented_by: [market_agent/approvals.py, market_agent/workflow_playbook_assembler.py, market_agent/workflow_graph.py, market_agent/backend/api.py, market_agent/backend/container.py, market_agent/execution/order_journal.py]
   C-DEGRADATION-LADDER:
     description: Governed-workflow degradation ladder (full, reduced, minimal, no-trade) with automatic triggers and quiet-window recovery; the risk gate, Guardian, freshness and trigger checks run at every rung
     implemented_by: [market_agent/workflow_degradation.py, market_agent/workflow_graph.py]
@@ -1084,6 +1084,7 @@ threats:
     title: An exceptional trade intent executes without a timely human approval, or an approval is forged, replayed or applied to a moved market
     surfaces:
       - "env:WORKFLOW_APPROVAL_*"
+      - "env:WORKFLOW_APPROVAL_INTENT_TTL_SECONDS"
       - "secret:WORKFLOW_APPROVAL_WEBHOOK_SECRET"
       - "route:backend:GET /v1/approvals"
       - "route:backend:GET /v1/approvals/{approval_id}"
@@ -1093,6 +1094,7 @@ threats:
     tests:
       - pytest:market_agent_test_bundle/tests/test_agt_approval_flow.py
       - pytest:market_agent_test_bundle/tests/test_agt_approval_api.py::test_approve_requires_admin_scope_capability_and_fresh_market
+      - pytest:market_agent_test_bundle/tests/test_review4_approval_recheck.py
       - pytest:market_agent_test_bundle/tests/test_rel_degradation_ladder.py
     gaps:
       - "Telegram and Slack notifiers are stubs; the webhook and log notifiers are the supported channels (AGT-04)"

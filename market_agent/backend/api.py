@@ -694,6 +694,8 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
                 raise DependencyUnavailableError("approval store configuration is invalid") from None
         if gateway is None:
             raise DependencyUnavailableError("approval store is not configured")
+        # The server-side market price for the approval re-check (the container
+        # wires the Hyperliquid snapshot); a gateway's own source wins.
         source = getattr(resolved_container, "approval_price_source", None)
         if source is not None:
             from market_agent.approvals import with_price_source
@@ -702,12 +704,15 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         return gateway
 
     def approval_call(action: Any) -> dict[str, Any]:
-        from market_agent.approvals import ApprovalError, ApprovalNotFound
+        from market_agent.approvals import ApprovalError, ApprovalNotFound, ApprovalRecheckFailed
 
         try:
             return action()
         except ApprovalNotFound:
             raise NotFoundError("approval request was not found") from None
+        except ApprovalRecheckFailed as error:
+            raise ConflictError(f"approval refused: {error.code}",
+                                {"reason": error.code, "reasons": list(error.reasons)}) from None
         except ApprovalError as error:
             raise ConflictError(f"approval refused: {error.code}", {"reason": error.code}) from None
 
@@ -718,6 +723,12 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         if not isinstance(note, str) or len(note) > 500:
             raise ValidationError("approval note must be a string of at most 500 characters")
         return raw
+
+    def approval_nonce_id(request: Request) -> str | None:
+        """A stable id of the single-use admin nonce for the journal (a digest, not the nonce)."""
+
+        nonce = request.headers.get("X-Admin-Nonce", "")
+        return "nonce-" + sha256(nonce.encode("utf-8")).hexdigest()[:24] if nonce else None
 
     @app.get("/v1/approvals", tags=["approvals"])
     def list_approvals(status: str = Query(default="pending", pattern="^(pending|approved|rejected|expired|cancelled|all)$"),
@@ -744,6 +755,10 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         except ValueError:
             raise ValidationError("approval body must be a JSON object") from None
         gateway = require_approvals()
+        # A price in the body is a development/test convenience only: the
+        # gateway re-checks against its server-side price source and ignores
+        # a client price whenever one is configured and always in strict mode.
+        strict = strict_environment(resolved_container.settings.environment)
         quote = None
         if "market_price" in body or "market_as_of" in body:
             try:
@@ -754,9 +769,11 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             except (KeyError, TypeError, ValueError):
                 raise ValidationError("market_price and market_as_of must be a positive price and a timestamp") from None
         trace_id = get_request_trace(request).trace_id
+        nonce_id = approval_nonce_id(request)
 
         def decide() -> dict[str, Any]:
-            outcome = gateway.approve(approval_id, principal=principal.name, quote=quote, note=body.get("note", ""))
+            outcome = gateway.approve(approval_id, principal=principal.name, quote=quote, note=body.get("note", ""),
+                                      nonce_id=nonce_id, strict=strict)
             security.audit.write("approval_approved", principal=principal.name, action="approval.approve",
                                  trace_id=trace_id)
             return redact(outcome.record.public())
@@ -773,9 +790,11 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
             raise ValidationError("approval body must be a JSON object") from None
         gateway = require_approvals()
         trace_id = get_request_trace(request).trace_id
+        nonce_id = approval_nonce_id(request)
 
         def decide() -> dict[str, Any]:
-            record = gateway.reject(approval_id, principal=principal.name, note=body.get("note", ""))
+            record = gateway.reject(approval_id, principal=principal.name, note=body.get("note", ""),
+                                    nonce_id=nonce_id)
             security.audit.write("approval_rejected", principal=principal.name, action="approval.reject",
                                  trace_id=trace_id)
             return redact(record.public())
