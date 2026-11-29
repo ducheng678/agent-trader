@@ -8,9 +8,11 @@ from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from typing import Literal
 
 from market_agent.openai_usage import workflow_model_pricing
+from market_agent.providers.policy import model_policy
 
 
-WORKFLOW_PRICING_VERSION = "openai-standard-2026-08-01"
+# AGT-10: from config/model_policy.json (workflow.pricing_version).
+WORKFLOW_PRICING_VERSION = model_policy().workflow_pricing_version
 _TOKENS_PER_MILLION = Decimal(1_000_000)
 SHORT_CONTEXT_MAX_TOKENS = 272_000
 # Responses API request envelopes add provider-owned keys around the rendered

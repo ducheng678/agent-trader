@@ -7,10 +7,10 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 482,
-  "model": 7,
+  "env": 485,
+  "model": 11,
   "order": 13,
-  "route": 36,
+  "route": 40,
   "secret": 29,
   "tool": 1,
   "watcher": 19
@@ -926,6 +926,12 @@
   "env:IRNA_URLS": [
    "watchers/irna_watcher.py"
   ],
+  "env:LIVE_PROMPT_RELEASE": [
+   "market_agent/prompt_bundles.py"
+  ],
+  "env:LIVE_PROMPT_ROLLOUT_PATH": [
+   "market_agent/prompt_rollout.py"
+  ],
   "env:LLM_DAILY_BUDGET_USD": [
    "market_agent/ops/trader_metrics.py"
   ],
@@ -1138,6 +1144,9 @@
   ],
   "env:MNI_URLS": [
    "watchers/mni_watcher.py"
+  ],
+  "env:MODEL_POLICY_PATH": [
+   "market_agent/providers/policy.py"
   ],
   "env:NYT_FEEDS": [
    "watchers/nyt_watcher.py"
@@ -1961,32 +1970,48 @@
   "env:WSJ_URLS": [
    "watchers/wsj_watcher.py"
   ],
+  "model:claude-haiku-5-5": [
+   "config/model_policy.json"
+  ],
   "model:claude-opus-5-5": [
+   "config/model_policy.json",
    "market_agent/evaluation/judge.py"
   ],
+  "model:claude-sonnet-5-5": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5-mini": [
+   "config/model_policy.json"
+  ],
   "model:gpt-5.4": [
-   "market_agent/agent_runtime.py (OPENAI_ACTIVE_MODEL)",
-   "market_agent/agent_runtime.py (OPENAI_PASSIVE_MODEL)"
+   "config/model_policy.json"
   ],
   "model:gpt-5.4-mini": [
-   "market_agent/agent_runtime.py (OPENAI_FALLBACK_MODEL)"
+   "config/model_policy.json"
   ],
   "model:gpt-5.6-luna": [
+   "config/model_policy.json",
    "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_LUNA_MODEL_ID)",
    "market_agent/workflow_model_routing.py",
    "prompts/default-v1.json"
   ],
   "model:gpt-5.6-sol": [
+   "config/model_policy.json",
    "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_SOL_MODEL_ID)",
    "market_agent/workflow_model_routing.py",
    "prompts/default-v1.json"
   ],
   "model:gpt-5.6-terra": [
+   "config/model_policy.json",
    "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_TERRA_MODEL_ID)",
    "market_agent/workflow_model_routing.py",
    "prompts/default-v1.json"
   ],
   "model:text-embedding-3-small": [
+   "config/model_policy.json",
    "market_agent/backend/settings.py (MARKET_AGENT_EMBEDDING_MODEL_ID)"
   ],
   "order:HyperliquidExecutor._add_isolated_margin_if_needed": [
@@ -2055,6 +2080,9 @@
   "route:backend:GET /v1/prompt-releases/current": [
    "market_agent/backend/api.py"
   ],
+  "route:backend:GET /v1/prompt-releases/rollout": [
+   "market_agent/backend/api.py"
+  ],
   "route:backend:GET /v1/tasks/{job_id}": [
    "market_agent/backend/api.py"
   ],
@@ -2076,7 +2104,16 @@
   "route:backend:POST /v1/approvals/{approval_id}:reject": [
    "market_agent/backend/api.py"
   ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:abort": [
+   "market_agent/backend/api.py"
+  ],
   "route:backend:POST /v1/prompt-releases/{release_id}:activate": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:canary": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:shadow": [
    "market_agent/backend/api.py"
   ],
   "route:backend:POST /v1/prompt-releases:rollback": [

@@ -6,7 +6,10 @@
 | --- | --- | --- |
 | Agent runtime | `market_agent/agent_runtime.py` | Orchestrates the discretionary LLM workflow. |
 | Model routing | `market_agent/model_routing.py` | Selects model and reasoning effort without changing the model contract. |
-| Prompt and context | `market_agent/prompt_context.py` | Builds stable prompt prefixes and dynamic market context. |
+| Prompt and context | `market_agent/prompt_context.py` | Renders the live engine's prompts from the active prompt release and adds dynamic market context. |
+| Prompt bundles | `market_agent/prompt_bundles.py`, `prompts/` | Loads the versioned prompt text (agent prompts in `prompts/agents/`, live engine prompts in `prompts/live/`) and refuses text that does not match `prompts/MANIFEST.sha256` in strict mode. |
+| Prompt rollout | `market_agent/prompt_rollout.py` | Release state machine draft -> shadow -> canary(fraction) -> active with rollback to the previous active release. |
+| Model policy and providers | `config/model_policy.json`, `market_agent/providers/` | Model IDs, prices, effort settings; OpenAI and Anthropic adapters; the evaluation gate for fallback models. |
 | Tool calling | `market_agent/tool_calling.py` | Defines tool schemas and handles model tool-call execution. |
 | Memory and state | `market_agent/memory_state.py` | Owns file-backed helper context and state hydration. |
 | Retrieval and RAG | `market_agent/retrieval_rag.py` | Produces local/news retrieval context for the model. |
@@ -24,7 +27,7 @@
 | Message queue boundary | `market_agent/backend/message_bus.py` | Typed event envelope and swappable message-bus interface. |
 | Logging and monitoring | `market_agent/backend/observability.py` | JSON logs, request correlation, Prometheus text metrics, and timings. |
 | Error boundary | `market_agent/backend/errors.py` | Typed domain errors mapped to consistent API responses. |
-| LLM task adapter | `market_agent/backend/agent_service.py` | Lazily adapts `DiscretionaryLLMEngine.get_playbook` to an async task. |
+| Legacy playbook task | `market_agent/backend/agent_service.py` | Registers the `generate_playbook` queue task. The backend container runs it through `ProductionWorkflowApplication.get_playbook` (the governed workflow without a Harness receipt), not through `DiscretionaryLLMEngine`; the engine is used only when the service is built without an application factory. Disabled by default in staging and production. |
 | Harness lifecycle | `market_agent/workflow_harness.py` | Owns the append-only run state machine, budgets, loop protection, trusted receipts, and fail-closed terminal transitions. |
 | Harness application | `market_agent/workflow_harness_application.py` | Bridges a committed run to the coordinated workflow without allowing model output to choose control flow. |
 | Coordinated workflow | `market_agent/workflow_production_application.py` | Composes model routing, stable prompt releases, bounded context, capability grants, reflection, memory retrieval, cache policy, and final host writes. |
@@ -32,6 +35,10 @@
 | Memory and RAG | `market_agent/workflow_long_term_memory.py`, `market_agent/workflow_memory_*` | Separates event, knowledge, and decision records; host-only writes; lifecycle forgetting; bounded retrieval summaries. |
 | Safe answer cache | `market_agent/workflow_historical_answer_cache.py`, `market_agent/workflow_semantic_*` | Gates fixed and semantic informational reuse by tenant, versions, metadata, expiry, and strict similarity. |
 | Workflow queue adapter | `market_agent/backend/harness_service.py` | Validates queued `WorkflowRequest` values and resumes the same Harness run after worker recovery. |
+| Approvals | `market_agent/approvals.py` | Escalations and exceptional actions end in `needs_approval`; an admin approval re-runs the risk gate and guardian and yields a single-use intent; a timeout cancels. Governed path only. |
+| Execution safety | `market_agent/execution/` | Pre-trade risk guard, halt and kill switch, order journal, startup reconciliation, single-instance lock. The live trader and `web_trade` reach the exchange through `HyperliquidExecutor`, which runs the guard on every exposure-increasing order; the funding bot honours the shared halt and leverage cap. |
+| Security agents | `market_agent/security/` | Ingest Sentinel, data-only framing, Action Guardian (enforcing on the governed path, shadow on the live path), Memory Warden, watchtower, policy loader. |
+| Convergence bridge | `market_agent/convergence/` | `DECISION_SOURCE=legacy\|shadow\|governed`: who decides live orders, with shadow journaling and comparison. |
 
 ## API
 
@@ -46,11 +53,20 @@
 | `GET` | `/v1/workflows/{run_id}` | Fetch the authoritative Harness projection. |
 | `POST` | `/v1/workflows/{run_id}:cancel` | Record a controlled cancellation intent. |
 | `GET` | `/v1/workflows/{run_id}/events` | Read the append-only Harness event stream. |
+| `GET` | `/v1/prompt-releases/current` | The active prompt release. |
+| `GET` | `/v1/prompt-releases/rollout` | Rollout state: active, previous, shadow, canary and its fraction. |
+| `POST` | `/v1/prompt-releases/{release_id}:shadow` | Put a release in shadow (admin capability). |
+| `POST` | `/v1/prompt-releases/{release_id}:canary?fraction=` | Route a fraction of runs to a shadowed release; needs a passing evaluation report (admin capability). |
+| `POST` | `/v1/prompt-releases/{release_id}:abort` | Return a shadow or canary release to draft (admin capability). |
+| `POST` | `/v1/prompt-releases/{release_id}:activate` | Promote the canary; in strict mode only a canary can be activated, and only with a passing evaluation report (admin capability). |
+| `POST` | `/v1/prompt-releases:rollback` | Return to the previous active release (admin capability). |
+| `GET` | `/v1/approvals`, `/v1/approvals/{approval_id}` | Pending and decided approvals. |
+| `POST` | `/v1/approvals/{approval_id}:approve`, `:reject` | Decide an approval (admin scope and single-use nonce). |
 | `GET` | `/metrics` | Prometheus-compatible operational metrics. |
 
-Authenticated endpoints use `Authorization: Bearer <MARKET_AGENT_API_TOKEN>`. The token is required in production, staging, and whenever the API binds to a non-loopback host. Send `Idempotency-Key` or `idempotency_key` in the JSON request body when a caller may retry a submission. If both locations are present, their normalized values must match. A matching replay returns the original job even while new submissions are being rejected by backpressure.
+Authenticated endpoints use `Authorization: Bearer <token>`: a per-principal scoped token from `MARKET_AGENT_API_TOKENS_FILE` (hash a token with `python -m market_agent.backend.api_security hash-token`), or the legacy single `MARKET_AGENT_API_TOKEN`. A token is required in production, staging, and whenever the API binds to a non-loopback host. Mutating admin routes also need an admin capability with a single-use nonce. Send `Idempotency-Key` or `idempotency_key` in the JSON request body when a caller may retry a submission. If both locations are present, their normalized values must match. A matching replay returns the original job even while new submissions are being rejected by backpressure.
 
-The initial registered task is `generate_playbook`. It accepts the existing LLM runtime inputs (`user_query`, `event_tape`, `trigger_reason`, and the optional context fields), then returns the existing validated playbook and report. It does not place an order or enable live trading.
+The initial registered task is `generate_playbook`. It accepts the existing LLM runtime inputs (`user_query`, `event_tape`, `trigger_reason`, and the optional context fields), runs them through the governed workflow (`ProductionWorkflowApplication.get_playbook`), and returns a validated playbook and report. It does not place an order or enable live trading.
 
 ## Governed Workflow Control Plane
 
@@ -84,6 +100,11 @@ are present, so orchestration cannot mark an unguided legacy process ready.
 Prompt release activations and rollbacks emit the low-cardinality
 `market_agent_prompt_release_actions_total` metric keyed only by action; release
 identifiers remain in the durable prompt audit rather than metric labels.
+A base release and its agent prompts (`prompts/agents/<release>.json`) switch
+together, so a rollback restores both. The rollout store records each
+release's text digest when it is registered; if the prompt files change under
+a registered release, strict mode refuses to start. See
+[docs/prompt-releases.md](docs/prompt-releases.md).
 
 Every workflow request carries the middleware-generated W3C trace through the
 queue payload, Harness stream, coordinated agents, audit events, cache and memory
@@ -97,7 +118,7 @@ available through the generic public task-submission endpoint.
 ## Running Locally
 
 ```bash
-pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 MARKET_AGENT_API_TOKEN=local-token python -m market_agent.backend
 ```
 

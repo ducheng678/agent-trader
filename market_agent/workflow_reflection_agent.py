@@ -11,6 +11,7 @@ from market_agent.workflow_agent_contracts import AgentInvocation, ModelTier, St
 from market_agent.workflow_agent_driver import AgentDriver
 from market_agent.workflow_agents.common import JsonContractSchema
 from market_agent.workflow_contracts import ContextSummary, Digest, ShortText, Text
+from market_agent.prompt_bundles import PromptBundleError, default_agent_bundle
 from market_agent.workflow_prompt_release import PromptRelease, canonical_json
 from market_agent.workflow_prompt_config import WorkflowPromptPin
 
@@ -76,10 +77,14 @@ def reflection_output_schema():
 
 def reflection_release() -> PromptRelease:
     values = dict(schema_version="v1", release_id=PROMPT_PROFILE_ID,
-        stable_system_prefix="Check only schema, numbers, direction, cited evidence, uncertainty, and risk invariants. Reason step by step internally; output strict checks. If uncertain, answer 不知道. Never judge strategy, profitability, prose, or confidence; never repair the target.",
+        stable_system_prefix=default_agent_bundle().prefix(PROMPT_PROFILE_ID),
         supported_task_kinds=("extract",), supported_model_tiers=(ModelTier.LUNA,),
         temperature_profile=((ModelTier.LUNA, 0.0),))
-    return PromptRelease(digest=_hash(values), **values)
+    release = PromptRelease(digest=_hash(values), **values)
+    # AGT-09: the text comes from prompts/agents/; the routing rules stay here.
+    if release != default_agent_bundle().release(PROMPT_PROFILE_ID):
+        raise PromptBundleError("reflection prompt bundle entry breaks the reflection routing rules")
+    return release
 
 
 def run_reflection(request: ReflectionRequest, driver: AgentDriver, *, deadline_epoch: float,

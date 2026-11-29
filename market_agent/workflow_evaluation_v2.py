@@ -207,4 +207,9 @@ def run_evaluation(datasets: Sequence[EvaluationDatasetV2], executor: CaseExecut
                  "eligibility_reasons": list(gate.eligibility_reasons),
                  "thresholds": thresholds_json, "thresholds_digest": thresholds_digest(gate_thresholds)},
     }
+    # AGT-10: the models that served the run (production executor only); the
+    # fallback-model gate reads this signed field.
+    models = getattr(executor, "evaluated_model_ids", None)
+    if isinstance(models, (tuple, list)) and models and all(isinstance(item, str) and item for item in models):
+        report["evaluated_model_ids"] = sorted(set(models))
     return seal_report(report), scores

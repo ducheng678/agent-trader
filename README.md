@@ -24,25 +24,77 @@ nohup .venv/bin/python -u unified_market_agent.py >> logs/unified_market_agent_c
 
 ## LLM Architecture
 
-The trading agent remains OpenAI-only. Internally, LangChain `ChatOpenAI`
-uses the OpenAI Responses API for structured output, Web Search, reasoning,
-and chart-image input. LangGraph orchestrates individual model calls and the
-passive event-judgment -> conditional technical-pricing flow.
+Two decision paths exist. The **live path** (`unified_market_agent.py` and the
+`market_agent/agent_*.py` mixins) calls the single-prompt
+`DiscretionaryLLMEngine` and places orders. The **governed workflow**
+(`market_agent/workflow_*`) runs specialists under a Harness and produces a
+trade intent; it decides live orders only when `DECISION_SOURCE=governed`
+(see Safeguards below).
+
+Trading decisions use OpenAI models. LangChain `ChatOpenAI` calls the
+Responses API for structured output, web search, reasoning and chart-image
+input on the live path; LangGraph orchestrates the passive event-judgment ->
+conditional technical-pricing flow. Anthropic Claude is the second provider:
+the evaluation judge uses it when `ANTHROPIC_API_KEY` is set, and the sentinel
+adjudicator and guardian reviewer also need the optional `anthropic` package
+(not in `requirements.lock`; without it they fail closed).
+`market_agent/providers/` has an adapter for each provider, each SDK imported
+lazily.
+
+- **Model policy.** Every model ID, its per-token prices (with `price_as_of`,
+  source and whether it was verified), and the effort setting live in
+  `config/model_policy.json`. A fallback model serves in strict mode only with
+  a signed evaluation report for (prompt digest, model ID).
+- **Prompt releases.** Prompt text lives in `prompts/` and is verified against
+  `prompts/MANIFEST.sha256`; a release moves draft -> shadow -> canary ->
+  active, each step after shadow needing a passing evaluation report. See
+  [docs/prompt-releases.md](docs/prompt-releases.md).
 
 Existing `OPENAI_*` environment variables, startup commands, JSON Schemas,
 and `DiscretionaryLLMEngine` callers remain compatible.
 
-## Offline evaluation
+## Evaluation
 
-The push/PR workflow checks the committed recorded dataset and scoring code.
-It does not run the agent or approve a release. The output explicitly reports
-release_eligible=false. Public CI cannot run a host-attested evaluation without
-a configured workflow executor, prompt authority, and model credentials.
+Pull requests run the scripted smoke evaluation: the real governed workflow
+with a deterministic scripted model (`market_agent.evaluation.factories:scripted_executor`).
+It checks the pipeline and the gate; it is never release eligible.
 
-For a real release decision, run market_agent.evaluation_cli with
---execution-mode executed, an explicit --executor-factory, and the current
-host-attested code revision, prompt-release hash, and model-policy hash.
-Recorded results are always rejected by the release gate.
+A release decision needs the production executor on a host with model
+credentials, the release suites on the holdout split, three runs per case and
+an HMAC-signed report:
+
+```bash
+python -m market_agent.evaluation_cli run \
+  --executor-factory market_agent.evaluation.factories:production_executor \
+  --splits holdout --runs 3
+```
+
+Prompt activation (and canary) is refused without such a report for the
+release's digest. Recorded results are always rejected by the release gate.
+
+## Safeguards on the live path
+
+These run on every order the live trader places, whatever the model says:
+
+| Safeguard | Where | What it does |
+| --- | --- | --- |
+| Pre-trade risk guard | `market_agent/execution/risk_guard.py` | Checks every exposure-increasing order against leverage, notional, position, order-rate, daily-loss and drawdown limits (`RISK_*`); a breached loss limit halts trading |
+| Halt and kill switch | `python -m market_agent.execution halt\|resume\|status\|cancel-all\|flatten` | A halt blocks risk increases on every path, including `web_trade` and the funding bot; closes are never blocked |
+| Order journal | `market_agent/execution/order_journal.py` | Hash-chained, signed record of every order (mandatory in strict mode); startup reconciles unresolved orders and halts risk increases until resolved |
+| Lost-response handling | `market_agent/exchange.py` | Client order IDs; an unconfirmed outcome is looked up, never resent, and halts trading if it stays unknown |
+| Single instance | `market_agent/execution/process_guard.py` | One trader per account and network; SIGTERM stops at a loop boundary |
+| Ingest Sentinel and data-only framing | `market_agent/security/ingest_sentinel.py`, `market_agent/security/framing.py` | Screens watcher events and news before they reach a prompt; untrusted text is wrapped as data |
+| Action Guardian | `market_agent/security/action_guardian.py` | Vetoes risk-increasing intents; enforces on the governed path, runs in **shadow** (logs only) on the live path |
+| Watchtower | `python -m market_agent.security.watchtower` | Separate detector process that can halt trading but never resume it |
+| Startup validation | `market_agent/runtime_config.py` | The trader refuses to start with unsafe or contradictory safety settings |
+
+The convergence bridge (`DECISION_SOURCE`, `market_agent/convergence/`)
+chooses who decides: `legacy` (default, the single-prompt engine), `shadow`
+(the governed workflow runs alongside and is journaled and compared, `python -m market_agent.convergence report`),
+or `governed` (needs a policy `convergence` section and a Harness-verified
+intent per risk-increasing order). Human approval with timeout-means-cancel
+(`market_agent/approvals.py`) applies to the governed path only: on the live
+path with `DECISION_SOURCE=legacy` there is no approval step.
 
 ## Install
 
@@ -51,8 +103,11 @@ Use Python 3.11+.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 ```
+
+`requirements.lock` is hash-locked and used everywhere (CI, Docker, systemd);
+`requirements.txt` lists the direct dependencies it is compiled from.
 
 System tools expected by the proxy scripts:
 
@@ -129,6 +184,9 @@ Start the trading agent in a separate process:
 nohup .venv/bin/python -u unified_market_agent.py >> logs/unified_market_agent_console.log 2>&1 &
 ```
 
+For supervised deployment (Docker compose for development, systemd units with
+restart policy and health checks for production) see [deploy/README.md](deploy/README.md).
+
 Do not leave the watcher or trading agent stdout/stderr attached to an interactive PTY. If terminal output is not consumed and the PTY buffer fills, writes to stdout/stderr can block the process main loop. For the watcher this can stop source polling and `events.jsonl` writes; for the agent this can stop reading new `events.jsonl` entries.
 
 ## Proxy Refresh Behavior
@@ -168,7 +226,7 @@ scripts/proxy/uninstall_mihomo_refresh_cron.sh
 ## Migration To A New Machine
 
 1. Clone the repository.
-2. Install Python dependencies with `pip install -r requirements.txt`.
+2. Install Python dependencies with `python -m pip install --require-hashes -r requirements.lock`.
 3. Copy or recreate `.env`.
 4. Start Mihomo with `scripts/proxy/start_mihomo.sh`.
 5. Install refresh cron with `scripts/proxy/install_mihomo_refresh_cron.sh`.
@@ -220,7 +278,7 @@ pytest -q \
 
 The agent runtime is decomposed into named modules for runtime, model routing, tool calling, prompt/context engineering, memory/state, RAG, and structured output. A FastAPI production backend adds authenticated asynchronous task submission, idempotency, SQLite WAL task/event persistence, a bounded TTL cache, bounded task admission, classified retries, a message-bus boundary, structured logs, health checks, and Prometheus metrics. The built-in executor is a single-process baseline; horizontal deployment requires the documented external database, cache, and broker adapters.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module ownership, API contracts, configuration, and deployment replacement points.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module ownership, API contracts, configuration, and deployment replacement points, and [docs/PRODUCTION_BLUEPRINT.md](docs/PRODUCTION_BLUEPRINT.md) for the production plan and its status.
 
 Run locally after installing the root requirements:
 

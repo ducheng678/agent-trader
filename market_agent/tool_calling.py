@@ -120,7 +120,8 @@ CIRCUIT_OPEN = "circuit_open"
 # are never served by a fallback model, whatever OPENAI_FALLBACK_PHASES says.
 DECISION_PHASES = frozenset({"playbook", "passive_technical_pricing", "passive_event_judge"})
 DEFAULT_FALLBACK_PHASES = frozenset({"market_news_context"})
-DEFAULT_FALLBACK_MODEL = "gpt-5.4-mini"
+# AGT-10: the model ID comes from config/model_policy.json (live.fallback_model).
+DEFAULT_FALLBACK_MODEL = __import__("market_agent.providers.policy", fromlist=["model_policy"]).model_policy().live_fallback_model
 _MAX_RETRY_AFTER_SECONDS = 120.0
 
 

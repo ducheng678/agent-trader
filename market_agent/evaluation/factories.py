@@ -257,7 +257,13 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
     # The production composition wires the exact response cache with audit,
     # so cache writes are observable; it has no memory writer (completion hook
     # is a no-op here) and no tool dispatcher, so those outcomes are not.
-    return WorkflowCaseExecutor(application, executor_kind="production", tap=_LazyTap(),
-                                close=lambda: shutil.rmtree(workdir, ignore_errors=True),
-                                fault_registry=faults, memory_corpus=_memory_corpus(options),
-                                audit_reader=audit_reader(audit_store), observable_outcomes=("cache_written",))
+    executor = WorkflowCaseExecutor(application, executor_kind="production", tap=_LazyTap(),
+                                    close=lambda: shutil.rmtree(workdir, ignore_errors=True),
+                                    fault_registry=faults, memory_corpus=_memory_corpus(options),
+                                    audit_reader=audit_reader(audit_store), observable_outcomes=("cache_written",))
+    # AGT-10: the models that served this run, recorded in the signed report
+    # so the fallback gate can require (prompt digest, model ID) coverage. To
+    # evaluate a fallback model, point the tier it replaces at it for the run.
+    executor.evaluated_model_ids = tuple(sorted({
+        settings.workflow_sol_model_id, settings.workflow_terra_model_id, settings.workflow_luna_model_id}))
+    return executor
