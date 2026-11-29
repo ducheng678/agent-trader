@@ -69,6 +69,11 @@ class WatcherMetrics:
         self.events = r.counter("watcher_events_emitted_total", "New events appended to the event log", ("source",))
         self.inflight = r.gauge("watcher_polls_inflight", "Polls currently running")
         self.cycles = r.counter("watcher_loop_cycles_total", "Iterations of the watcher scheduling loop")
+        self.attributes_not_copied = r.counter(
+            "watcher_attributes_not_copied_total",
+            "Watcher attributes a poll child could not hand back to the parent, by reason",
+            ("reason",),
+        )
 
 
 _lock = threading.Lock()
@@ -127,6 +132,12 @@ def record_poll_failure(source: str, duration_seconds: Optional[float] = None, *
         m.timeouts.inc(labels=labels)
     if duration_seconds is not None:
         m.duration.observe(max(0.0, float(duration_seconds)), labels)
+
+
+@_never_raise
+def record_attribute_not_copied(reason: str) -> None:
+    """``watcher_attributes_not_copied_total{reason}`` (REL-06): poll-child state that was not handed back."""
+    metrics().attributes_not_copied.inc(labels={"reason": str(reason or "unknown")[:40]})
 
 
 @_never_raise

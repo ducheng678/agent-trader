@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 560,
+  "env": 563,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -1085,10 +1085,16 @@
   "env:MARKET_AGENT_API_MAX_BODY_BYTES": [
    "market_agent/backend/settings.py"
   ],
+  "env:MARKET_AGENT_API_MAX_TIMED_OUT_HANDLERS": [
+   "market_agent/backend/settings.py"
+  ],
   "env:MARKET_AGENT_API_PORT": [
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_READINESS_TIMEOUT_SECONDS": [
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_API_ROUTE_TIMEOUTS": [
@@ -1536,6 +1542,9 @@
    "watchers/watcher_proxy_config.py"
   ],
   "env:RATE_LIMITS_ENABLED": [
+   "market_agent/ops/rate_limit.py"
+  ],
+  "env:RATE_LIMIT_FALLBACK_PROCESSES": [
    "market_agent/ops/rate_limit.py"
   ],
   "env:RECENT_EVENT_BUFFER_SIZE": [

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
 import fnmatch
+import functools
+import inspect
 import json
 from hashlib import sha256
 import logging
 import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,6 +21,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.routing import APIRoute
 
 from market_agent.backend.api_contracts import (
     ErrorResponse,
@@ -295,6 +301,117 @@ def _build_security(container: BackendContainer) -> ApiSecurity:
     )
 
 
+class ReadinessProbe:
+    """REL-05: readiness that the request thread pool cannot starve.
+
+    ``container.readiness()`` is synchronous (database, Redis and registry
+    probes). It runs on this probe's own single thread, never on the shared
+    worker pool that timed-out synchronous handlers can fill, and the async
+    route waits at most ``timeout`` seconds for it, answering 503 when the
+    probe does not finish. Concurrent readiness requests share the probe in
+    flight (single flight), so a hung probe never piles up threads.
+    """
+
+    def __init__(self, check: Any, *, timeout: float) -> None:
+        self._check = check
+        self.timeout = max(0.01, float(timeout))
+        self._lock = threading.Lock()
+        self._inflight: concurrent.futures.Future[Any] | None = None
+
+    def _run(self, future: "concurrent.futures.Future[Any]") -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            future.set_result(self._check())
+        except BaseException as error:  # noqa: BLE001 - reported to the awaiting route
+            future.set_exception(error)
+
+    def _future(self) -> "concurrent.futures.Future[Any]":
+        with self._lock:
+            if self._inflight is None or self._inflight.done():
+                future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+                # A daemon thread of its own: a hung probe never blocks shutdown or the worker pool.
+                threading.Thread(target=self._run, args=(future,), name="readiness-probe", daemon=True).start()
+                self._inflight = future
+            return self._inflight
+
+    async def components(self) -> dict[str, str] | None:
+        """The readiness components, or ``None`` when the probe did not finish in time."""
+        future = asyncio.wrap_future(self._future())
+        try:
+            return dict(await asyncio.wait_for(asyncio.shield(future), timeout=self.timeout))
+        except asyncio.TimeoutError:
+            future.add_done_callback(_discard_task_result)
+            return None
+
+
+class HandlerSlot:
+    """One request's synchronous handler work, seen from :class:`HandlerTimeoutMiddleware`.
+
+    :class:`TrackedRoute` counts the synchronous endpoint while its worker
+    thread runs it; once the request has timed out, the slot stays in the
+    middleware's set of timed-out handlers until that thread returns.
+    """
+
+    __slots__ = ("running", "timed_out", "_owner", "_lock")
+
+    def __init__(self, owner: "HandlerTimeoutMiddleware") -> None:
+        self.running = 0
+        self.timed_out = False
+        self._owner = owner
+        self._lock = threading.Lock()
+
+    def enter(self) -> None:
+        with self._lock:
+            self.running += 1
+
+    def exit(self) -> None:
+        with self._lock:
+            self.running = max(0, self.running - 1)
+            finished = self.running == 0 and self.timed_out
+        if finished:
+            self._owner._release(self)
+
+    def mark_timed_out(self) -> bool:
+        """Mark the request timed out; True while its handler thread is still running."""
+        with self._lock:
+            self.timed_out = True
+            return self.running > 0
+
+
+_handler_slot: contextvars.ContextVar[HandlerSlot | None] = contextvars.ContextVar(
+    "market_agent_handler_slot", default=None)
+
+
+def _tracked_endpoint(endpoint: Any) -> Any:
+    """Wrap a synchronous endpoint so its worker-thread run is counted in the request's slot."""
+
+    if inspect.iscoroutinefunction(inspect.unwrap(endpoint)) or not callable(endpoint):
+        return endpoint
+    if inspect.isgeneratorfunction(inspect.unwrap(endpoint)):
+        return endpoint
+
+    @functools.wraps(endpoint)
+    def tracked(*args: Any, **kwargs: Any) -> Any:
+        slot = _handler_slot.get()
+        if slot is None:
+            return endpoint(*args, **kwargs)
+        slot.enter()
+        try:
+            return endpoint(*args, **kwargs)
+        finally:
+            slot.exit()
+
+    return tracked
+
+
+class TrackedRoute(APIRoute):
+    """The app's route class: synchronous endpoints report when their worker thread finishes."""
+
+    def __init__(self, path: str, endpoint: Any, **kwargs: Any) -> None:
+        super().__init__(path, _tracked_endpoint(endpoint), **kwargs)
+
+
 class HandlerTimeoutMiddleware:
     """REL-05: answer 504 when a route's handler outlives its configured timeout.
 
@@ -306,18 +423,74 @@ class HandlerTimeoutMiddleware:
     result discarded, and can stop early by checking
     :func:`request_deadline_exceeded`. A response already started (streaming)
     is left to finish. Health routes have no timeout.
+
+    A timed-out synchronous handler keeps its worker thread until it returns.
+    At most ``api_max_timed_out_handlers`` such handlers may still be running;
+    while the cap is reached every new non-health request is answered 503
+    (``handler_capacity_exhausted``, counted in
+    ``market_agent_http_timed_out_handler_rejections_total``) instead of
+    queueing behind them. Health routes are never refused here.
     """
 
-    def __init__(self, app: Any, *, settings: Any) -> None:
+    def __init__(self, app: Any, *, settings: Any, metrics: Any = None) -> None:
         self.app = app
         self.settings = settings
+        self.metrics = metrics
+        self.max_timed_out = max(1, int(getattr(settings, "api_max_timed_out_handlers", 16) or 16))
+        self._timed_out: set[HandlerSlot] = set()
+        self._slots_lock = threading.Lock()
+
+    @property
+    def timed_out_running(self) -> int:
+        with self._slots_lock:
+            return len(self._timed_out)
+
+    def _gauge(self) -> None:
+        if self.metrics is not None:
+            try:
+                self.metrics.set_gauge("market_agent_http_timed_out_handlers_running", self.timed_out_running)
+            except Exception:  # noqa: BLE001 - metrics never fail a request
+                _logger.debug("timed-out handler gauge failed", exc_info=True)
+
+    def _hold(self, slot: HandlerSlot) -> None:
+        with self._slots_lock:
+            self._timed_out.add(slot)
+        self._gauge()
+
+    def _release(self, slot: HandlerSlot) -> None:
+        """Called from the worker thread when a timed-out handler finally returns."""
+        with self._slots_lock:
+            self._timed_out.discard(slot)
+        self._gauge()
+
+    async def _reject_overloaded(self, scope: Any, send: Any) -> None:
+        if self.metrics is not None:
+            try:
+                self.metrics.increment("market_agent_http_timed_out_handler_rejections_total")
+            except Exception:  # noqa: BLE001
+                _logger.debug("timed-out handler rejection metric failed", exc_info=True)
+        state = scope.setdefault("state", {})
+        body = json.dumps(jsonable_encoder(ErrorResponse(
+            error="handler_capacity_exhausted",
+            message="too many timed-out request handlers are still running",
+            request_id=str(state.get("request_id", "") or ""),
+            details={"timed_out_handlers_running": self.timed_out_running, "limit": self.max_timed_out},
+        ))).encode("utf-8")
+        await send({"type": "http.response.start", "status": 503,
+                    "headers": [(b"content-type", b"application/json"), (b"retry-after", b"1"),
+                                (b"content-length", str(len(body)).encode("ascii"))]})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
         method = str(scope.get("method", "GET")).upper()
-        timeout = route_timeout(self.settings, method, str(scope.get("path", "")))
+        path = str(scope.get("path", ""))
+        if not _is_health_path(path) and self.timed_out_running >= self.max_timed_out:
+            await self._reject_overloaded(scope, send)
+            return
+        timeout = route_timeout(self.settings, method, path)
         if timeout is None:
             await self.app(scope, receive, send)
             return
@@ -334,7 +507,13 @@ class HandlerTimeoutMiddleware:
                 started = True
             await send(message)
 
-        task = asyncio.ensure_future(self.app(scope, receive, guarded_send))
+        slot = HandlerSlot(self)
+        token = _handler_slot.set(slot)
+        try:
+            # The task copies this context, so the endpoint's worker thread sees the slot.
+            task = asyncio.ensure_future(self.app(scope, receive, guarded_send))
+        finally:
+            _handler_slot.reset(token)
         done, _ = await asyncio.wait({task}, timeout=timeout)
         if task in done:
             task.result()
@@ -346,6 +525,11 @@ class HandlerTimeoutMiddleware:
         state["handler_timed_out"] = True
         task.cancel()
         task.add_done_callback(_discard_task_result)
+        if slot.mark_timed_out():
+            # A synchronous handler's thread runs on; it holds a slot until it returns.
+            self._hold(slot)
+            if slot.running == 0:  # it returned meanwhile
+                self._release(slot)
         body = json.dumps(jsonable_encoder(ErrorResponse(
             error="handler_timeout", message="request handler timed out",
             request_id=str(state.get("request_id", "") or ""), details={"timeout_seconds": timeout},
@@ -386,11 +570,17 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
         openapi_url="/openapi.json" if development else None,
         redoc_url=None,
     )
+    app.router.route_class = TrackedRoute
     app.state.container = resolved_container
     app.state.security = security
     # Innermost (added before the request-context middleware below), so a 504
     # still gets the request ID, trace headers, metrics and audit record.
-    app.add_middleware(HandlerTimeoutMiddleware, settings=resolved_container.settings)
+    app.add_middleware(HandlerTimeoutMiddleware, settings=resolved_container.settings,
+                       metrics=getattr(resolved_container, "metrics", None))
+    readiness_probe = ReadinessProbe(
+        lambda: resolved_container.readiness(),
+        timeout=float(getattr(resolved_container.settings, "api_readiness_timeout_seconds", 5.0) or 5.0))
+    app.state.readiness_probe = readiness_probe
 
     @app.middleware("http")
     async def attach_request_context(request: Request, call_next: Any):
@@ -621,9 +811,15 @@ def create_app(container: BackendContainer | None = None) -> FastAPI:
     async def healthz() -> HealthResponse:
         return HealthResponse(status="ok", components={"service": "ok"})
 
+    # REL-05: async, and its probes run on their own thread with a deadline, so
+    # timed-out synchronous handlers filling the worker pool cannot hang it.
     @app.get("/health/ready", response_model=HealthResponse, tags=["health"])
-    def ready(response: Response) -> HealthResponse:
-        components = resolved_container.readiness()
+    async def ready(response: Response) -> HealthResponse:
+        components = await readiness_probe.components()
+        if components is None:
+            resolved_container.metrics.increment("market_agent_readiness_probe_timeouts_total")
+            response.status_code = 503
+            return HealthResponse(status="degraded", components={"readiness_probe": "timeout"})
         status, code = readiness_status(components)
         response.status_code = code
         return HealthResponse(status=status, components=components)

@@ -37,7 +37,21 @@ like a provider 429. Nothing queues without bound.
 **Shared state.** Buckets live in this process by default. With
 ``MARKET_AGENT_REDIS_URL`` set (the backend's Redis), they live in Redis and
 every process shares them (one atomic Lua script per take). A Redis error falls
-back to the local buckets for that call, so a Redis outage still limits.
+back to the local buckets for that call, so a Redis outage still limits. A
+local bucket only sees its own process, so during the fallback every bucket is
+shrunk to ``1 / RATE_LIMIT_FALLBACK_PROCESSES`` (default 4) of the shared
+limit: N processes together then stay under the configured limit instead of
+multiplying it by N. ``rate_limit_redis_fallback`` is 1 while the last take
+fell back, and ``rate_limit_redis_fallback_total`` counts the takes.
+
+**Protective debt.** The protective lane may borrow at most one bucket (the
+floor is minus the capacity, and one charge never exceeds the capacity), so
+the debt is bounded. When the debt cap is reached the exit waits at most
+``protective_max_wait_seconds`` (hard-capped at
+:data:`PROTECTIVE_MAX_WAIT_CAP_SECONDS`, 2 s) and is then sent anyway without
+being charged further. Why: an exchange-side rate limit only delays or rejects
+the request (it is retried), whereas a reduce-only exit or stop refused here
+leaves a position unprotected, which is strictly worse.
 
 **Switch.** ``RATE_LIMITS_ENABLED=true|false`` forces enforcement on or off.
 Unset, it is on everywhere except ``MARKET_AGENT_ENVIRONMENT=test|testing``
@@ -65,6 +79,10 @@ _logger = logging.getLogger("market_agent.ops.rate_limit")
 
 ENABLED_ENV = "RATE_LIMITS_ENABLED"
 REDIS_URL_ENV = "MARKET_AGENT_REDIS_URL"
+FALLBACK_PROCESSES_ENV = "RATE_LIMIT_FALLBACK_PROCESSES"
+DEFAULT_FALLBACK_PROCESSES = 4
+# The protective lane never waits longer than this, whatever is configured.
+PROTECTIVE_MAX_WAIT_CAP_SECONDS = 2.0
 _DISABLED_ENVIRONMENTS = frozenset({"test", "testing"})
 REDIS_KEY_PREFIX = "market_agent:rate_limit"
 
@@ -218,16 +236,53 @@ return '0'
 """
 
 
+def fallback_processes(env: Optional[Mapping[str, str]] = None) -> int:
+    """``RATE_LIMIT_FALLBACK_PROCESSES``: processes expected to share one limit (default 4, at least 1)."""
+    source = os.environ if env is None else env
+    raw = str(source.get("RATE_LIMIT_FALLBACK_PROCESSES", "") or "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_FALLBACK_PROCESSES
+    except ValueError:
+        value = DEFAULT_FALLBACK_PROCESSES
+    return max(1, min(1024, value))
+
+
+def scale_charge(charge: Charge, share: float) -> Charge:
+    """``charge`` against a bucket ``share`` (0..1] the size: capacity, refill and floor scale, the cost
+    is capped at the smaller usable amount (one oversized request still passes once the bucket is full)."""
+    share = min(1.0, max(1e-6, float(share)))
+    capacity = charge.capacity * share
+    floor = charge.floor * share
+    usable = capacity - max(0.0, floor)
+    if usable <= 0.0:
+        floor, usable = 0.0, capacity
+    return Charge(charge.key, capacity, charge.rate_per_second * share, min(charge.cost, usable), floor)
+
+
+def _record_fallback(active: bool, *, count: bool = False) -> None:
+    try:
+        from market_agent.ops import trader_metrics
+
+        trader_metrics.set_rate_limit_redis_fallback(active)
+        if count:
+            trader_metrics.record_rate_limit_redis_fallback()
+    except Exception:  # noqa: BLE001 - metrics never break limiting
+        _logger.debug("rate limit fallback metric failed", exc_info=True)
+
+
 class RedisBucketStore:
-    """Buckets shared by every process through Redis; a Redis error falls back to local buckets."""
+    """Buckets shared by every process through Redis; a Redis error falls back to local buckets
+    holding ``1 / processes`` of each limit (``RATE_LIMIT_FALLBACK_PROCESSES``)."""
 
     def __init__(self, client: Any, *, prefix: str = REDIS_KEY_PREFIX,
-                 fallback: Optional[LocalBucketStore] = None) -> None:
+                 fallback: Optional[LocalBucketStore] = None, processes: Optional[int] = None) -> None:
         self._client = client
         self._prefix = prefix
         self._fallback = fallback or LocalBucketStore()
         self._script: Any = None
         self.errors = 0
+        self.processes = fallback_processes() if processes is None else max(1, int(processes))
+        self.in_fallback = False
 
     def take(self, charges: Sequence[Charge], now: float) -> float:
         try:
@@ -239,13 +294,20 @@ class RedisBucketStore:
                              repr(charge.floor)])
             raw = self._script(keys=[f"{self._prefix}:{charge.key}" for charge in charges], args=args)
             value = raw.decode("ascii") if isinstance(raw, bytes) else str(raw)
-            return max(0.0, float(value))
+            result = max(0.0, float(value))
         except Exception as error:  # noqa: BLE001 - Redis down: still limit, locally
             self.errors += 1
             if self.errors == 1 or self.errors % 100 == 0:
-                _logger.warning("rate limit Redis unavailable (%s); using process-local buckets",
-                                type(error).__name__)
-            return self._fallback.take(charges, now)
+                _logger.warning("rate limit Redis unavailable (%s); using process-local buckets at 1/%d of "
+                                "each limit", type(error).__name__, self.processes)
+            self.in_fallback = True
+            _record_fallback(True, count=True)
+            share = 1.0 / self.processes
+            return self._fallback.take([scale_charge(charge, share) for charge in charges], now)
+        if self.in_fallback:
+            self.in_fallback = False
+            _record_fallback(False)
+        return result
 
 
 def redis_store_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[RedisBucketStore]:
@@ -532,6 +594,9 @@ class RateLimitRegistry:
         limits = self.exchange_limits()
         wait = (max_wait_seconds if max_wait_seconds is not None
                 else _seconds(limits, f"{lane}_max_wait_seconds", 5 if lane != INFO else 10))
+        if lane == PROTECTIVE:
+            # An exit waits briefly at the debt cap, never longer: a late exit beats a refused one.
+            wait = min(max(0.0, float(wait)), PROTECTIVE_MAX_WAIT_CAP_SECONDS)
         charges = self.exchange_charges(lane, max(1.0, float(weight)))
         try:
             return self.limiter.acquire(charges, max_wait_seconds=wait, label=f"exchange {lane} {label}".strip(),
@@ -540,7 +605,8 @@ class RateLimitRegistry:
             if lane != PROTECTIVE:
                 self.count(f"exchange_{lane}_rejected")
                 raise
-        # Protective traffic is never refused: send it and record the overdraft.
+        # Protective traffic is never refused: send it and record the overdraft. It is not charged, so
+        # the debt stays bounded at one bucket (the exchange's own limit can only delay it).
         self.count("exchange_protective_overdraft")
         _logger.warning("exchange protective lane over its debt limit; sending %s anyway", label or "request")
         return float(wait)

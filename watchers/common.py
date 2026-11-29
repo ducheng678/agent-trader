@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from xml.etree.ElementTree import ParseError
 
 from .dedup import BoundedKeyIndex
+from .poll_isolation import register_fork_lock
 from .safe_fetch import safe_xml_fromstring
 
 import requests
@@ -112,7 +113,7 @@ class StateStore:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"seen": {}, "cursors": {}}
-        self._lock = threading.RLock()
+        self._lock = register_fork_lock(threading.RLock())
         self._load()
 
     def _load(self) -> None:
@@ -181,7 +182,7 @@ class StateStore:
             clone = object.__new__(StateStore)
             clone.path = self.path
             clone.data = copy.deepcopy(self.data)
-            clone._lock = threading.RLock()
+            clone._lock = register_fork_lock(threading.RLock())
             return clone
 
     def export_source_state(self, source: str) -> dict[str, Any]:
@@ -215,7 +216,7 @@ class JsonlWriter:
         from market_agent.security.event_signing import resolve_signing
 
         self.path = path
-        self._lock = threading.RLock()
+        self._lock = register_fork_lock(threading.RLock())
         if signing_key is not None:
             self._signing_key: Optional[bytes] = signing_key
         else:

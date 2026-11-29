@@ -32,6 +32,8 @@ from typing import Any, Iterable, Optional
 
 from market_agent.ops import watcher_metrics
 
+from .poll_isolation import register_fork_lock
+
 STALE_INTERVALS = 3
 
 
@@ -112,7 +114,7 @@ class HeartbeatTracker:
         )
         self.started_at = time.time()
         self._sources: dict[str, SourceHeartbeat] = {}
-        self._lock = threading.RLock()
+        self._lock = register_fork_lock(threading.RLock())
         self._last_write = 0.0
 
     # ------------------------------------------------------------------ recording
