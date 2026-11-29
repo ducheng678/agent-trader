@@ -65,6 +65,12 @@ controls:
   C-HARNESS-TRUST:
     description: Harness receipts and the confidence artifact verify only against the compiled default key plus a public-only trusted-keys file; strict hosts refuse an untrusted signer; owner-only file key or key-service signer; completion evidence re-checked by the host
     implemented_by: [market_agent/workflow_execution_backend.py, market_agent/workflow_confidence_calibration.py, deployment/host/signers.py, deployment/host/confidence.py, deployment/host/completion.py]
+  C-HUMAN-APPROVAL:
+    description: Escalated or exceptional governed intents end terminal-safe (needs_approval, no trade); a durable request is decided only by an admin-scoped principal with a single-use nonce, before expiry and after a fresh market re-check; a timeout cancels
+    implemented_by: [market_agent/approvals.py, market_agent/workflow_playbook_assembler.py, market_agent/workflow_graph.py, market_agent/backend/api.py]
+  C-DEGRADATION-LADDER:
+    description: Governed-workflow degradation ladder (full, reduced, minimal, no-trade) with automatic triggers and quiet-window recovery; the risk gate, Guardian, freshness and trigger checks run at every rung
+    implemented_by: [market_agent/workflow_degradation.py, market_agent/workflow_graph.py]
   C-KEY-CUSTODY:
     description: Signing key from an owner-only file; agent wallet required instead of the account key
     implemented_by: [market_agent/execution/key_custody.py, market_agent/execution/risk_guard.py]
@@ -386,7 +392,10 @@ threats:
       - "env:WHITEHOUSE_URLS"
       - "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS"
       - "env:WORKFLOW_MARKET_SNAPSHOT_SOURCE"
+      - "env:WORKFLOW_DEGRADATION_*"
+      - "env:WORKFLOW_GRAPH_CHECKPOINT_*"
       - "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS"
+      - "env:WORKFLOW_SPECIALIST_CONCURRENCY"
       - "env:WSJ_*"
       - "route:backend:POST /v1/prompt-releases*"
     controls: [C-PROMPT-RELEASE, C-SEC-POLICY, C-RUNTIME-CONFIG]
@@ -1068,5 +1077,24 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_rel03_live_resilience.py::test_breaker_opens_on_a_timeout_storm_and_the_playbook_is_not_downgraded
       - pytest:market_agent_test_bundle/tests/test_chaos_suite.py
     gaps: ["governed mode translates only execute-now intents; observation scenarios become no-trade"]
+    owner: trading-security
+    reviewed: 2026-11-29
+  - id: T-EOP-09
+    stride: elevation_of_privilege
+    title: An exceptional trade intent executes without a timely human approval, or an approval is forged, replayed or applied to a moved market
+    surfaces:
+      - "env:WORKFLOW_APPROVAL_*"
+      - "secret:WORKFLOW_APPROVAL_WEBHOOK_SECRET"
+      - "route:backend:GET /v1/approvals"
+      - "route:backend:GET /v1/approvals/{approval_id}"
+      - "route:backend:POST /v1/approvals/{approval_id}:approve"
+      - "route:backend:POST /v1/approvals/{approval_id}:reject"
+    controls: [C-HUMAN-APPROVAL, C-CAPABILITIES, C-DEGRADATION-LADDER]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_agt_approval_flow.py
+      - pytest:market_agent_test_bundle/tests/test_agt_approval_api.py::test_approve_requires_admin_scope_capability_and_fresh_market
+      - pytest:market_agent_test_bundle/tests/test_rel_degradation_ladder.py
+    gaps:
+      - "Telegram and Slack notifiers are stubs; the webhook and log notifiers are the supported channels (AGT-04)"
     owner: trading-security
     reviewed: 2026-11-29

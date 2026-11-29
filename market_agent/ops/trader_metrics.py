@@ -120,6 +120,11 @@ class TraderMetrics:
             "security_policy_info", "1 for the security policy preset and hash this process runs with", ("preset", "hash")
         )
         self._policy_labels: Optional[dict[str, str]] = None
+        # Governed workflow degradation ladder (REL-08)
+        self.workflow_degradation_level = r.gauge(
+            "workflow_degradation_level",
+            "Governed-workflow degradation rung: 0 full, 1 reduced, 2 minimal, 3 no-trade",
+        )
         # Models
         self.llm_calls = r.counter("llm_calls_total", "Model calls by model and outcome", ("model", "outcome"))
         self.llm_call_duration = r.histogram(
@@ -414,6 +419,12 @@ def record_security_verdict(stage: str, action: str, *, trace_id: Optional[str] 
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+@_never_raise
+def set_workflow_degradation_level(level: int) -> None:
+    """Export the governed-workflow degradation rung (0 full .. 3 no-trade)."""
+    metrics().workflow_degradation_level.set(float(max(0, min(3, int(level)))))
 
 
 @_never_raise
