@@ -873,22 +873,22 @@
    "market_agent/convergence/chaos.py"
   ],
   "env:HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "env:HYPERLIQUID_HTTP_POOL_CONNECTIONS": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:HYPERLIQUID_HTTP_POOL_MAXSIZE": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:HYPERLIQUID_INFO_MAX_RETRIES": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:HYPERLIQUID_INFO_RETRY_DELAY_SECONDS": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:HYPERLIQUID_INFO_TIMEOUT_SECONDS": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:HYPERLIQUID_MIN_TRADE_NOTIONAL_USD": [
    "web_trade/backend/web_trade/service.py"
@@ -897,7 +897,7 @@
    "check_hyperliquid_all_positions_fixed.py"
   ],
   "env:HYPERLIQUID_SLIPPAGE": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "env:HYPERLIQUID_TRANSIENT_ERROR_SLEEP_SECONDS": [
    "unified_market_agent.py"
@@ -1152,13 +1152,13 @@
    "market_agent/backend/settings.py"
   ],
   "env:MAX_PLANNED_LOSS_USD": [
-   "market_agent/agent_materialization.py"
+   "market_agent/approvals.py"
   ],
   "env:MAX_SEEN_PER_SOURCE": [
    "watchers/common.py"
   ],
   "env:MAX_TRADE_LOSS_USD": [
-   "market_agent/agent_materialization.py"
+   "market_agent/materialization/pricing.py"
   ],
   "env:MIHOMO_ALLOW_LAN": [
    "scripts/proxy/render_mihomo_config.py"
@@ -1221,13 +1221,13 @@
    "market_agent/agent_runtime.py"
   ],
   "env:OPENAI_CHART_IMAGE_DETAIL": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:OPENAI_CHART_IMAGE_HEIGHT_PX": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:OPENAI_CHART_IMAGE_WIDTH_PX": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:OPENAI_FALLBACK_MODEL": [
    "market_agent/agent_runtime.py"
@@ -1371,7 +1371,7 @@
    "market_agent/agent_runtime.py"
   ],
   "env:PLANNED_MAX_LOSS_USD": [
-   "market_agent/agent_materialization.py"
+   "market_agent/materialization/pricing.py"
   ],
   "env:PLAYBOOK_AUDIT_LOG_PATH": [
    "scripts/dry_run_passive_prefetch_timing.py"
@@ -1653,7 +1653,7 @@
    "market_agent/security/drill_injector.py"
   ],
   "env:SECURITY_DRILL_GATEWAY_LOG": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/guards.py"
   ],
   "env:SECURITY_DRILL_KEY_FILE": [
    "market_agent/security/drill_injector.py"
@@ -2069,34 +2069,34 @@
    "market_agent/backend/settings.py (MARKET_AGENT_EMBEDDING_MODEL_ID)"
   ],
   "order:HyperliquidExecutor._add_isolated_margin_if_needed": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor._entry_limit_with_qty_backoff": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor._market_open_with_qty_backoff": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.apply_requested_leverage": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.cancel_entry_order": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.place_reduce_only_limit_order": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.place_reduce_only_tpsl_order": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidExecutor.reduce_position": [
-   "market_agent/exchange.py"
+   "market_agent/execution/gateway/orders.py"
   ],
   "order:HyperliquidHedgeExecutor.close_hedge": [
    "funding_fee_avoidance/executor.py"

@@ -4,7 +4,10 @@ Two feeds produce :class:`TradeOutcome` records keyed by trace id and
 decision id:
 
 * **realised**: the live loop calls :func:`notify_risk_session_ended` when a
-  risk session ends (``agent_execution_loop.step_risk_session``). When the
+  risk session ends (``agent_execution_loop.step_risk_session``) with every
+  fill that tick processed, including fills recovered by the user-fills
+  backfill, so a close the websocket missed records its real fill price
+  rather than the last price. When the
   position is flat, the outcome (R multiple, PnL, holding time, maximum
   adverse/favourable excursion from the session's price history, exit reason)
   is appended to the JSONL log at ``OUTCOME_RECORDER_PATH``. With the
