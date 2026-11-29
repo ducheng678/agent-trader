@@ -819,12 +819,15 @@ threats:
       - "model:text-embedding-3-small"
       - "tool:web_search"
       - "env:*BUDGET*"
+      - "env:LLM_LIVE_RESERVED_USD"
       - "env:OPENAI_*"
     controls: [C-BUDGET, C-LOOP-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
       - pytest:market_agent_test_bundle/tests/test_obs05_budgets.py
       - pytest:market_agent_test_bundle/tests/test_p5int_budget_wiring.py
+      - pytest:market_agent_test_bundle/tests/test_review5_budget_ledger.py
+      - pytest:market_agent_test_bundle/tests/test_review5_provider_routing.py
       - pytest:market_agent_test_bundle/tests/test_workflow_loop_guard.py
       - pytest:market_agent_test_bundle/tests/test_workflow_circuit_breaker.py
     gaps: ["SEC-08 watcher and model rate limits (policy rate_limits is data only)"]

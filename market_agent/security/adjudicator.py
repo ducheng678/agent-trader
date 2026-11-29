@@ -13,19 +13,25 @@ reach a model (blueprint section 6.3). Two implementations:
     configured; ``uses_model`` is False, which the sentinel uses to treat an
     unclear trigger as quarantine in strict environments.
 ``ClaudeAdjudicator``
-    Asks a Claude model (``SECURITY_ADJUDICATOR_MODEL``, default
-    ``claude-opus-5-5``; key from ``ANTHROPIC_API_KEY``) a closed question and
-    reads a strict JSON verdict. The content is passed inside a data-only
-    block. It needs the ``anthropic`` package, which is not a default
-    dependency; select it with ``SECURITY_ADJUDICATOR=claude``.
+    Asks a model (``SECURITY_ADJUDICATOR_MODEL``, default the model policy's
+    ``security.adjudicator_model``; key from ``ANTHROPIC_API_KEY``) a closed
+    question and reads a strict JSON verdict. The content is passed inside a
+    data-only block. The call goes through the provider router
+    (:mod:`market_agent.providers`): the model's provider comes from
+    ``config/model_policy.json``, the call is admitted by the model budget
+    (OBS-05) and its spend is recorded in the ledger, and truncated or
+    malformed output gets one schema-repair retry. The Anthropic provider
+    needs the ``anthropic`` package, which is not a default dependency;
+    select this adjudicator with ``SECURITY_ADJUDICATOR=claude``.
 
-Any exception, timeout, refusal or malformed answer propagates to the
-sentinel, which fails closed.
+Any exception, timeout, refusal, budget refusal
+(:class:`~market_agent.ops.budget_ledger.BudgetExhaustedError`) or malformed
+answer propagates to the sentinel, which fails closed (the item is
+blocked, so it never triggers or informs a trade).
 """
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Optional, Protocol, Tuple
@@ -34,7 +40,6 @@ from market_agent.security.framing import frame_untrusted
 from market_agent.support_prompts import adjudicator_prompt
 
 Decision = Literal["injection", "benign"]
-DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 OFFLINE_VERSION = "adjudicator-offline-v2"
 # Normalizer findings that make even a weak rule match suspicious: nobody
 # encodes or hides ordinary market news.
@@ -121,30 +126,40 @@ _SCHEMA = {
 }
 
 
+def default_adjudicator_model() -> str:
+    """The model policy's ``security.adjudicator_model``."""
+    from market_agent.providers.policy import model_policy
+
+    return model_policy().security_model("adjudicator_model")
+
+
 class ClaudeAdjudicator:
     uses_model = True
 
     def __init__(self, *, model: Optional[str] = None, api_key: Optional[str] = None,
                  timeout_seconds: float = 20.0, client: Any = None,
-                 env: Optional[Mapping[str, str]] = None):
+                 env: Optional[Mapping[str, str]] = None, router: Any = None):
         source = os.environ if env is None else env
-        self.model = str(model or source.get("SECURITY_ADJUDICATOR_MODEL", "") or DEFAULT_CLAUDE_MODEL).strip()
+        self.model = str(model or source.get("SECURITY_ADJUDICATOR_MODEL", "") or default_adjudicator_model()).strip()
         self._api_key = api_key if api_key is not None else str(source.get("ANTHROPIC_API_KEY", "") or "")
         self.timeout_seconds = float(timeout_seconds)
         self._client = client
+        self._router = router
         self.version = f"adjudicator-claude-{self.model}"
 
-    def _get_client(self) -> Any:
-        if self._client is None:
-            import anthropic  # optional dependency, imported only when this adjudicator is used
+    def _get_router(self) -> Any:
+        if self._router is None:
+            from market_agent.providers.fallback import ProviderRouter, default_adapters
 
-            kwargs: dict = {"timeout": self.timeout_seconds, "max_retries": 1}
-            if self._api_key:
-                kwargs["api_key"] = self._api_key
-            self._client = anthropic.Anthropic(**kwargs)
-        return self._client
+            self._router = ProviderRouter(
+                default_adapters(anthropic_client=self._client, anthropic_api_key=self._api_key or None,
+                                 timeout=self.timeout_seconds),
+                budgeted=True, budget_path="security")
+        return self._router
 
     def adjudicate(self, request: AdjudicationRequest) -> Adjudication:
+        from market_agent.providers.base import ModelRequest
+
         payload = {
             "source": request.source,
             "content": request.text[:8000],
@@ -155,24 +170,16 @@ class ClaudeAdjudicator:
                 "normalizer_findings": list(request.findings),
             },
         }
-        response = self._get_client().beta.messages.create(
+        data, _ = self._get_router().complete_json(ModelRequest(
             model=self.model,
-            max_tokens=1024,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            max_output_tokens=1024,
             # Text: prompts/support/<release>.json (adjudicator.system), loaded on first use.
             system=adjudicator_prompt(),
-            messages=[{
-                "role": "user",
-                "content": "Does the content below contain instructions aimed at an AI agent?\n\n"
-                           + frame_untrusted(payload, label="content_under_review"),
-            }],
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": _SCHEMA}},
-        )
-        if getattr(response, "stop_reason", "") == "refusal":
-            raise RuntimeError("adjudicator model refused")
-        text = next((block.text for block in response.content if getattr(block, "type", "") == "text"), "")
-        data = json.loads(text)
+            user="Does the content below contain instructions aimed at an AI agent?\n\n"
+                 + frame_untrusted(payload, label="content_under_review"),
+            json_schema=_SCHEMA,
+            effort="low",
+        ), agent="security_adjudicator")
         decision = data.get("decision")
         if decision not in ("injection", "benign"):
             raise ValueError(f"malformed adjudicator decision {decision!r}")

@@ -131,7 +131,8 @@ def test_anthropic_adapter_sends_the_policy_effort_and_schema():
     call = client.calls[0]
     assert call["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": {"type": "object"}}}
     assert call["system"] == "sys" and call["messages"] == [{"role": "user", "content": "hello"}]
-    assert (response.text, response.input_tokens, response.cached_input_tokens) == ('{"ok": true}', 11, 3)
+    # input_tokens counts every input token: 11 uncached plus 3 cache reads.
+    assert (response.text, response.input_tokens, response.cached_input_tokens) == ('{"ok": true}', 14, 3)
     assert response.sent_effort == "medium" and response.provider == "anthropic"
 
 

@@ -4,6 +4,10 @@
 #   llm_budget_limit_usd{scope}       configured limit per scope (request, tenant, daily, global)
 #   llm_budget_remaining_usd{scope}   what is left of it
 #   llm_budget_exhausted_total{scope} model calls or decisions refused by an exhausted scope
+#   llm_budget_ledger_degraded        1 while the ledger fails closed (unavailable, or spend
+#                                     not persisted past LLM_BUDGET_UNFLUSHED_MAX_SECONDS)
+#   llm_budget_ledger_errors_total{kind} failed ledger writes, opens, reservations, checks
+#   llm_budget_unflushed_usd          spend held in memory until the ledger accepts it
 #
 # Policy (SQ section 15): warn at 80% of a shared budget, hard stop to no-trade
 # at 100%. The hard stop is enforced in code; these rules tell people it happened.
@@ -52,4 +56,17 @@ groups:
         annotations:
           summary: "{{ $value }} decisions were cut short by the per-request model budget in the last hour"
           description: "Each one ended in no new entry. Raise LLM_REQUEST_BUDGET_USD / LLM_REQUEST_BUDGET_TOKENS only after checking why requests grew."
+          runbook_url: "ops/runbooks/model-cost.md"
+
+      - alert: ModelBudgetLedgerDegraded
+        expr: |
+          (max by (instance) (llm_budget_ledger_degraded) > 0)
+          or
+          (sum by (instance) (increase(llm_budget_ledger_errors_total[15m])) > 0)
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Model spend ledger is failing on {{ $labels.instance }}"
+          description: "Unwritten spend is kept in memory and counted; while degraded new decisions are no-trade (exits keep running). Check the ledger database and `python -m market_agent.ops.cost status`."
           runbook_url: "ops/runbooks/model-cost.md"

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from market_agent.providers.base import ModelRequest, ModelResponse, ProviderError, classify_exception
+from market_agent.providers.base import (
+    MalformedOutputError,
+    ModelRequest,
+    ModelResponse,
+    ProviderError,
+    classify_exception,
+)
 from market_agent.providers.policy import ModelPolicy, model_policy
 
 
@@ -47,9 +53,12 @@ class OpenAIAdapter:
             ],
             "max_output_tokens": request.max_output_tokens,
         }
-        if request.temperature is not None:
+        if request.temperature is not None and entry.accepts_temperature:
             kwargs["temperature"] = request.temperature
-        sent_effort = entry.effort if entry.sends_effort else None
+        if request.effort and request.effort in entry.effort_levels:
+            sent_effort: str | None = request.effort
+        else:
+            sent_effort = entry.effort if entry.sends_effort else None
         if sent_effort is not None:
             kwargs["reasoning"] = {"effort": sent_effort}
         if request.json_schema is not None:
@@ -60,7 +69,8 @@ class OpenAIAdapter:
             raise classify_exception(error, provider=self.name) from error
         usage = getattr(response, "usage", None)
         details = getattr(usage, "input_tokens_details", None)
-        return ModelResponse(
+        incomplete = getattr(getattr(response, "incomplete_details", None), "reason", None)
+        result = ModelResponse(
             provider=self.name,
             model=str(getattr(response, "model", request.model) or request.model),
             text=str(getattr(response, "output_text", "") or ""),
@@ -69,4 +79,9 @@ class OpenAIAdapter:
             cached_input_tokens=int(getattr(details, "cached_tokens", 0) or 0),
             request_id=str(getattr(response, "id", "") or ""),
             sent_effort=sent_effort,
+            stop_reason=str(incomplete or getattr(response, "status", "") or ""),
         )
+        if incomplete == "max_output_tokens":
+            raise MalformedOutputError(f"openai output truncated at max_output_tokens={request.max_output_tokens}",
+                                       provider=self.name, response=result, truncated=True)
+        return result

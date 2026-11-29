@@ -49,7 +49,7 @@ role markers, tight-stop and size nudges. Model-generated evidence skips the
 rules that match the shape of structured model output.
 
 Configuration: ``SECURITY_GUARDIAN_REVIEWER`` (``off`` default, or
-``anthropic``), ``SECURITY_GUARDIAN_MODEL`` (default ``claude-opus-5-5``),
+``anthropic``), ``SECURITY_GUARDIAN_MODEL`` (default the model policy's ``security.guardian_model``),
 ``SECURITY_GUARDIAN_TIMEOUT_SECONDS``, ``SECURITY_GUARDIAN_MAX_EVIDENCE_AGE_SECONDS``,
 ``SECURITY_GUARDIAN_MIN_INDEPENDENT_SOURCES``, ``SECURITY_GUARDIAN_MAX_INTENTS_PER_HOUR``.
 The model reviewer adds one model call (up to the timeout) before an entry.
@@ -76,7 +76,6 @@ from market_agent.support_prompts import guardian_reviewer_prompt
 
 DETECTOR_VERSION = "action-guardian-rules-2"
 POLICY_VERSION = "action-guardian-policy-1"
-DEFAULT_GUARDIAN_MODEL = "claude-opus-5-5"
 GUARDIAN_MODES = ("off", "shadow", "enforce")
 DEFAULT_GUARDIAN_MODE = "shadow"
 
@@ -492,47 +491,60 @@ def interpret_reviewer_answer(answer: Any, *, subject_id: str, model: str) -> Se
     )
 
 
+def default_guardian_model() -> str:
+    """The model policy's ``security.guardian_model``."""
+    from market_agent.providers.policy import model_policy
+
+    return model_policy().security_model("guardian_model")
+
+
 class AnthropicGuardianReviewer:
     """Claude as the second-opinion reviewer (a different model family from the
-    OpenAI generator by design). Uses the official ``anthropic`` SDK, imported
-    lazily; when the SDK or ``ANTHROPIC_API_KEY`` is missing every review fails
-    closed. Install with ``pip install anthropic`` to enable it."""
+    OpenAI generator by design).
+
+    The call goes through the provider router (:mod:`market_agent.providers`):
+    the provider comes from the model policy, the call is admitted by the
+    model budget (OBS-05) and its spend recorded, and a truncated or malformed
+    answer gets one schema-repair retry. When the SDK or ``ANTHROPIC_API_KEY``
+    is missing, or the budget refuses the call, the review raises and the
+    Guardian fails closed (the risk-increasing intent does not proceed).
+    Install with ``pip install anthropic`` to enable it."""
 
     name = "anthropic"
 
-    def __init__(self, *, model: Optional[str] = None, timeout_seconds: float = 20.0, client: Any = None) -> None:
-        self.model = model or os.getenv("SECURITY_GUARDIAN_MODEL", DEFAULT_GUARDIAN_MODEL) or DEFAULT_GUARDIAN_MODEL
+    def __init__(self, *, model: Optional[str] = None, timeout_seconds: float = 20.0, client: Any = None,
+                 router: Any = None) -> None:
+        self.model = model or os.getenv("SECURITY_GUARDIAN_MODEL", "") or default_guardian_model()
         self.timeout_seconds = float(timeout_seconds)
         self._client = client
+        self._router = router
 
-    def _get_client(self) -> Any:
-        if self._client is None:
-            if not os.getenv("ANTHROPIC_API_KEY"):
+    def _get_router(self) -> Any:
+        if self._router is None:
+            from market_agent.providers.fallback import ProviderRouter, default_adapters
+
+            if self._client is None and not os.getenv("ANTHROPIC_API_KEY"):
                 raise RuntimeError("ANTHROPIC_API_KEY is not set")
-            import anthropic
-
-            self._client = anthropic.Anthropic(timeout=self.timeout_seconds, max_retries=1)
-        return self._client
+            self._router = ProviderRouter(default_adapters(anthropic_client=self._client,
+                                                           timeout=self.timeout_seconds),
+                                          budgeted=True, budget_path="security")
+        return self._router
 
     def review(self, packet: Mapping[str, Any]) -> Any:
-        client = self._get_client()
-        response = client.messages.create(
+        from market_agent.providers.base import ModelRequest
+
+        router = self._get_router()
+        data, _ = router.complete_json(ModelRequest(
             model=self.model,
-            max_tokens=2048,
+            max_output_tokens=2048,
             # Text: prompts/support/<release>.json (guardian_reviewer.system), loaded on first use.
             system=guardian_reviewer_prompt(),
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": GUARDIAN_OUTPUT_SCHEMA}},
-            messages=[{
-                "role": "user",
-                "content": "<trade_intent_data>\n" + json.dumps(packet, ensure_ascii=False, sort_keys=True)
-                           + "\n</trade_intent_data>",
-            }],
-        )
-        if getattr(response, "stop_reason", None) == "refusal":
-            raise RuntimeError("reviewer refused")
-        text = "".join(getattr(block, "text", "") for block in getattr(response, "content", []) or []
-                       if getattr(block, "type", "") == "text")
-        return json.loads(text)
+            user="<trade_intent_data>\n" + json.dumps(packet, ensure_ascii=False, sort_keys=True)
+                 + "\n</trade_intent_data>",
+            json_schema=GUARDIAN_OUTPUT_SCHEMA,
+            effort="low",
+        ), agent="security_guardian")
+        return data
 
 
 def reviewer_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[GuardianReviewer]:
@@ -542,7 +554,7 @@ def reviewer_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[Guard
     if choice != "anthropic":
         return None
     timeout = _env_float(source, "SECURITY_GUARDIAN_TIMEOUT_SECONDS", 20.0)
-    return AnthropicGuardianReviewer(model=str(source.get("SECURITY_GUARDIAN_MODEL", "") or DEFAULT_GUARDIAN_MODEL),
+    return AnthropicGuardianReviewer(model=str(source.get("SECURITY_GUARDIAN_MODEL", "") or default_guardian_model()),
                                      timeout_seconds=timeout)
 
 

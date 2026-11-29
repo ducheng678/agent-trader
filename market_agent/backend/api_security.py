@@ -100,6 +100,24 @@ class TokenRegistryError(ValueError):
     pass
 
 
+def validate_principal_name(value: Any) -> str:
+    """The stripped principal name, or :class:`TokenRegistryError` for a reserved one.
+
+    A principal name is also its model-budget tenant (OBS-05), so it may not
+    take a tenant name the system uses (``live``, ``shadow``, ``system``,
+    anything starting with ``_``): a principal named ``live`` would spend
+    the live trader's budget.
+    """
+    from market_agent.ops.budget_ledger import is_reserved_tenant
+
+    name = str(value or "").strip()
+    if not name:
+        raise TokenRegistryError("each token needs a principal")
+    if is_reserved_tenant(name):
+        raise TokenRegistryError(f"principal name {name!r} is reserved for the system's own budget tenants")
+    return name
+
+
 class TokenRegistry:
     """Bearer-token digest → principal. Lookup compares every digest in constant time."""
 
@@ -137,7 +155,7 @@ class TokenRegistry:
             unknown = scopes - SCOPES - {ALL_SCOPES}
             if unknown:
                 raise TokenRegistryError(f"unknown scopes in API token file: {sorted(unknown)}")
-            name = str(raw["principal"]).strip()
+            name = validate_principal_name(raw["principal"])
             names.add(name)
             entries.append((digest, Principal(name=name, scopes=scopes)))
         return cls(entries)

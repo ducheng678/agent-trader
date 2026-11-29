@@ -31,6 +31,8 @@ SCHEMA_VERSION = "model-policy-v1"
 PROVIDERS = frozenset({"openai", "anthropic"})
 _PRICE_FIELDS = frozenset({"input", "cached_input", "cache_write", "cache_write_1h", "output"})
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+# The model IDs of the security and evaluation reviewers (``security`` block).
+SECURITY_MODEL_KEYS = ("judge_model", "adjudicator_model", "guardian_model")
 
 
 class ModelPolicyError(RuntimeError):
@@ -60,6 +62,26 @@ class ModelEntry:
 
         return self.effort in _EFFORTS
 
+    @property
+    def effort_levels(self) -> frozenset[str]:
+        """Effort levels a request may ask for (the policy effort plus ``effort_levels``)."""
+        listed = self.raw.get("effort_levels") or ()
+        levels = {level for level in listed if level in _EFFORTS}
+        if self.effort in _EFFORTS:
+            levels.add(str(self.effort))
+        return frozenset(levels)
+
+    def capability(self, name: str, default: bool = True) -> bool:
+        """A ``capabilities`` flag of the entry (e.g. ``temperature``); absent flags take ``default``."""
+        capabilities = self.raw.get("capabilities") or {}
+        value = capabilities.get(name, default) if isinstance(capabilities, Mapping) else default
+        return bool(value)
+
+    @property
+    def accepts_temperature(self) -> bool:
+        """False for models that reject sampling parameters; the adapters then never send them."""
+        return self.capability("temperature")
+
 
 @dataclass(frozen=True, slots=True)
 class ModelPolicy:
@@ -86,6 +108,19 @@ class ModelPolicy:
             return self.workflow_tiers[tier]
         except KeyError as error:
             raise ModelPolicyError(f"workflow tier {tier!r} is not in the model policy") from error
+
+    def security_model(self, name: str) -> str:
+        """``security.<name>`` (``judge_model``, ``adjudicator_model``, ``guardian_model``).
+
+        The adjudicator and guardian fall back to ``judge_model`` when the
+        policy names none of their own.
+        """
+        value = str(self.security.get(name, "") or "")
+        if not value and name != "judge_model":
+            value = str(self.security.get("judge_model", "") or "")
+        if not value:
+            raise ModelPolicyError(f"the model policy names no security {name}")
+        return value
 
     @property
     def live_fallback_model(self) -> str:
@@ -141,6 +176,9 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
         effort = entry.get("effort")
         if effort is not None and effort != "env" and effort not in _EFFORTS:
             raise ModelPolicyError(f"model {model_id} effort is invalid")
+        capabilities = entry.get("capabilities", {})
+        if not isinstance(capabilities, dict) or any(type(value) is not bool for value in capabilities.values()):
+            raise ModelPolicyError(f"model {model_id} capabilities must be boolean flags")
         models[model_id] = ModelEntry(
             model_id=model_id, provider=provider, pinned=entry["pinned"], verified=entry["verified"],
             price_as_of=entry["price_as_of"], price_source=entry["price_source"],
@@ -162,8 +200,9 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
         if live.get(name) and live[name] not in models:
             raise ModelPolicyError(f"live {name} is not in the model policy")
     security = content.get("security") or {}
-    if security.get("judge_model") and security["judge_model"] not in models:
-        raise ModelPolicyError("security judge model is not in the model policy")
+    for name in SECURITY_MODEL_KEYS:
+        if security.get(name) and security[name] not in models:
+            raise ModelPolicyError(f"security {name} is not in the model policy")
     embedding = workflow.get("embedding_model")
     if embedding not in models:
         raise ModelPolicyError("workflow embedding model is not in the model policy")

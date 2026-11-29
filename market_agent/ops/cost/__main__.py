@@ -1,6 +1,7 @@
 """``python -m market_agent.ops.cost``: budget status and invoice reconciliation (OBS-05).
 
-Exit codes for ``reconcile``: 0 within tolerance, 1 a discrepancy, 2 the
+Exit codes for ``reconcile``: 0 within tolerance, 1 a discrepancy (or a row
+the export reports without a cost, unless ``--allow-unverifiable``), 2 the
 export or the ledger could not be read.
 """
 
@@ -35,6 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     rec.add_argument("--from", dest="from_day", help="first UTC day (default: the export's first day)")
     rec.add_argument("--to", dest="to_day", help="last UTC day (default: the export's last day)")
     rec.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    rec.add_argument("--allow-unverifiable", action="store_true",
+                     help="accept day/model rows the export reports without a cost (tokens-only usage export)")
     status = commands.add_parser("status", help="budget limits, spend so far and the hard-stop verdict")
     status.add_argument("--tenant", default=budget_ledger.LIVE_TENANT)
     return parser
@@ -61,7 +64,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ledger = _ledger(args.ledger_db)
         result = reconcile(ledger.daily_totals(start_day=args.from_day, end_day=args.to_day), lines,
                            tolerance_usd=args.tolerance_usd, tolerance_pct=args.tolerance_pct,
-                           from_day=args.from_day, to_day=args.to_day)
+                           from_day=args.from_day, to_day=args.to_day,
+                           allow_unverifiable=args.allow_unverifiable)
     except (InvoiceFormatError, OSError, ValueError) as exc:
         sys.stderr.write(f"reconcile: {exc}\n")
         return 2

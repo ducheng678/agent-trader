@@ -1,6 +1,6 @@
 {
   "schema_version": "model-policy-v1",
-  "policy_version": "2026-11-29.1",
+  "policy_version": "2026-11-29.2",
   "notes": "AGT-10. The single source of model IDs, prices and effort settings. Prices are USD per 1M tokens (web search per 1K calls). An entry with verified false was not confirmed against the provider's documentation: platform.openai.com, openai.com and developers.openai.com were unreachable from the build environment (proxy 403) on 2026-11-29. Confirm every OpenAI entry on the provider's model and pricing pages, then set verified true with the date. Change this file only through review; the evaluation binding hashes it.",
   "providers": {
     "openai": {
@@ -125,6 +125,8 @@
     },
     "claude-opus-5-5": {
       "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
       "role": "evaluation judge, security reviewers, second-provider fallback candidate",
       "pinned": true,
       "pin_note": "Since the 4.6 generation Claude model IDs carry no date; the provider does not change the weights or configuration behind an existing ID (Model IDs and versioning page).",
@@ -139,6 +141,8 @@
     },
     "claude-sonnet-5-5": {
       "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
       "role": "second-provider fallback candidate",
       "pinned": true,
       "pin_note": "Undated pinned ID (see claude-opus-5-5).",
@@ -152,6 +156,8 @@
     },
     "claude-haiku-5-5": {
       "provider": "anthropic",
+      "capabilities": {"temperature": false},
+      "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
       "role": "second-provider fallback candidate for extraction-tier nodes",
       "pinned": true,
       "pin_note": "Undated pinned ID (see claude-opus-5-5).",
@@ -191,6 +197,9 @@
     "fallback_rule": "The fallback model serves only the listed phases, never the playbook decision, and in strict mode only with a signed, release-eligible evaluation report for (live prompt digest, fallback model ID)."
   },
   "security": {
-    "judge_model": "claude-opus-5-5"
+    "judge_model": "claude-opus-5-5",
+    "adjudicator_model": "claude-opus-5-5",
+    "guardian_model": "claude-opus-5-5",
+    "note": "Evaluation judge (EVAL_JUDGE_MODEL), ingest adjudicator (SECURITY_ADJUDICATOR_MODEL) and action-guardian reviewer (SECURITY_GUARDIAN_MODEL). An override must name a model in this file; each call goes through market_agent.providers with budget admission."
   }
 }

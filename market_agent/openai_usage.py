@@ -131,6 +131,50 @@ def get_openai_model_pricing(model: str) -> Optional[Dict[str, float]]:
     return None
 
 
+def _usage_int(usage: Mapping[str, Any], key: str) -> int:
+    try:
+        return max(0, int(usage.get(key, 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def estimate_policy_usage_cost(model: str, usage: Mapping[str, Any]) -> Optional[float]:
+    """USD for one call of any provider's model, from its ``config/model_policy.json`` entry.
+
+    ``usage``: ``input_tokens`` (every input token, cached and cache-written
+    ones included), ``cached_input_tokens`` (cache reads),
+    ``cache_write_tokens`` (5-minute cache writes), ``cache_write_1h_tokens``
+    and ``output_tokens``. A model with ``short``/``long`` bands is priced at
+    ``long`` above its ``long_context_threshold_tokens``. ``None`` when the
+    model is not in the policy.
+    """
+    entry = model_policy().models.get(str(model or "").strip())
+    if entry is None or not entry.pricing:
+        return None
+    input_tokens = _usage_int(usage, "input_tokens")
+    if "standard" in entry.pricing:
+        band = "standard"
+    elif {"short", "long"} <= set(entry.pricing):
+        threshold = int(entry.raw.get("long_context_threshold_tokens", 0) or 0)
+        band = "long" if threshold and input_tokens > threshold else "short"
+    else:
+        band = sorted(entry.pricing)[0]
+    prices = entry.pricing[band]
+    cached = min(input_tokens, _usage_int(usage, "cached_input_tokens"))
+    write_5m = min(input_tokens - cached, _usage_int(usage, "cache_write_tokens"))
+    write_1h = min(input_tokens - cached - write_5m, _usage_int(usage, "cache_write_1h_tokens"))
+    uncached = input_tokens - cached - write_5m - write_1h
+    base = prices.get("input", Decimal("0"))
+    total = (
+        Decimal(uncached) * base
+        + Decimal(cached) * prices.get("cached_input", base)
+        + Decimal(write_5m) * prices.get("cache_write", base)
+        + Decimal(write_1h) * prices.get("cache_write_1h", prices.get("cache_write", base))
+        + Decimal(_usage_int(usage, "output_tokens")) * prices.get("output", Decimal("0"))
+    ) / Decimal(1_000_000)
+    return float(total)
+
+
 def get_openai_web_search_tool_price_usd_per_1k_decimal() -> Decimal:
     raw_price = os.getenv("OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD", str(model_policy().web_search_price_per_1k)).strip()
     try:

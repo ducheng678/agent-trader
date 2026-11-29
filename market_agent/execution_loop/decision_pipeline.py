@@ -22,6 +22,11 @@ class DecisionPipelineMixin:
     ) -> None:
         """query_new_playbook under the event's trace ID, with a decision metric."""
         kind = "passive" if reason == "passive_event_trigger" else "active"
+        if self._budget_backoff_active():
+            # A known hard stop: skip silently until the next re-check, so a
+            # loop with no playbook does not spin on the ledger every tick.
+            self._last_playbook_query_outcome = "skipped"
+            return
         read_at = self._pop_event_read_time(event) if isinstance(event, dict) else None
         started = time.monotonic()
         self._last_playbook_query_outcome = None
@@ -35,15 +40,16 @@ class DecisionPipelineMixin:
                 # OBS-05 hard stop: an exhausted tenant, daily or global budget
                 # means no new decision (no model call, no new entry); the risk
                 # session keeps managing stops, take-profits and exits.
-                blocked = budget_ledger.decision_block_reason(budget_ledger.LIVE_TENANT)
+                blocked = budget_ledger.decision_block_reason(budget_ledger.LIVE_TENANT, record=False)
                 if blocked:
-                    print_line(f"[budget_hard_stop] reason={reason} {blocked} decision=no_trade")
+                    self._note_budget_block(blocked, reason)
                     self._last_playbook_query_outcome = "skipped"
                     if reason == "active_periodic_refresh":
                         self.next_active_query_due_at = time.time() + max(
                             1.0, float(getattr(self, "active_query_interval_seconds", 180.0) or 180.0)
                         )
                 else:
+                    self._budget_block_key = None
                     # One request budget for every model call of this decision.
                     with budget_ledger.request_scope(tenant=budget_ledger.LIVE_TENANT, trace_id=bound_trace_id):
                         self.query_new_playbook(
@@ -60,6 +66,25 @@ class DecisionPipelineMixin:
                 kind=kind,
             )
             self._submit_shadow_decision(outcome, (time.monotonic() - started) * 1000.0)
+
+    # A budget hard stop is re-checked at the next budget-period boundary or
+    # after this many seconds, whichever is first.
+    BUDGET_RECHECK_SECONDS = 60.0
+
+    def _budget_backoff_active(self) -> bool:
+        return time.time() < float(getattr(self, "_budget_recheck_at", 0.0) or 0.0)
+
+    def _note_budget_block(self, blocked: str, reason: str) -> None:
+        """Back off after a hard stop; count and log it once per budget period (scope and UTC day/month)."""
+        scope = blocked.split(":", 1)[1] if ":" in blocked else blocked
+        now = time.time()
+        period, boundary = budget_ledger.budget_period(scope, now)
+        self._budget_recheck_at = min(boundary, now + float(self.BUDGET_RECHECK_SECONDS))
+        if getattr(self, "_budget_block_key", None) != period:
+            self._budget_block_key = period
+            budget_ledger.record_refusal(scope, f"live decisions stop until {period} ends or the budget is raised")
+            print_line(f"[budget_hard_stop] reason={reason} {blocked} decision=no_trade "
+                       f"recheck_in={self._budget_recheck_at - now:.0f}s")
 
     def _install_decision_source(
         self,
