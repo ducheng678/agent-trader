@@ -30,6 +30,14 @@ A factory is called with one optional ``options`` mapping:
 (``"abstain"`` or ``"error"``), ``code_revision`` and ``rag_corpus`` (a
 ``corpus.jsonl``; default ``evals/datasets/rag-memory-v2/corpus.jsonl``).
 
+``production_live_executor`` / ``scripted_live_executor``
+    The live single-prompt engine (``DiscretionaryLLMEngine``) on the
+    ``decision-e2e`` and ``event-relevance`` cases
+    (:mod:`market_agent.evaluation.live_harness`), with the deployed OpenAI
+    client or the scripted live client. Reports bind the live bundle digest;
+    only :data:`LIVE_PRODUCTION_FACTORY` can satisfy the live prompt gate
+    (:func:`market_agent.evaluation.gates.live_report_refusals`).
+
 The report records the factory's import path (not anything the factory
 sets); only :data:`PRODUCTION_FACTORY` can produce a release-eligible report.
 """
@@ -57,14 +65,16 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CODE_REVISION_ENV = "MARKET_AGENT_EVAL_CODE_REVISION"
 PRODUCTION_FACTORY = "market_agent.evaluation.factories:production_executor"
 SCRIPTED_FACTORY = "market_agent.evaluation.factories:scripted_executor"
+LIVE_PRODUCTION_FACTORY = "market_agent.evaluation.factories:production_live_executor"
+LIVE_SCRIPTED_FACTORY = "market_agent.evaluation.factories:scripted_live_executor"
 
 
 def executor_kind_for_factory(reference: str | None) -> str:
     """Executor kind derived from the factory import path the runner loaded."""
 
-    if reference == PRODUCTION_FACTORY:
+    if reference in (PRODUCTION_FACTORY, LIVE_PRODUCTION_FACTORY):
         return "production"
-    if reference == SCRIPTED_FACTORY:
+    if reference in (SCRIPTED_FACTORY, LIVE_SCRIPTED_FACTORY):
         return "scripted"
     return "test"
 
@@ -288,3 +298,19 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
     executor.evaluated_model_ids = tuple(sorted({
         settings.workflow_sol_model_id, settings.workflow_terra_model_id, settings.workflow_luna_model_id}))
     return executor
+
+
+def production_live_executor(options: Mapping[str, Any] | None = None) -> Any:
+    """Live engine with the deployed OpenAI client (EVAL-08 live track; needs credentials)."""
+
+    from market_agent.evaluation.live_harness import production_live_executor as build
+
+    return build(options)
+
+
+def scripted_live_executor(options: Mapping[str, Any] | None = None) -> Any:
+    """Live engine with the scripted live client (offline; never satisfies the live gate)."""
+
+    from market_agent.evaluation.live_harness import scripted_live_executor as build
+
+    return build(options)

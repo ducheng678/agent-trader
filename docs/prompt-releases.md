@@ -103,12 +103,22 @@ log a `prompt_release_degraded` event, and the trader exports
 restart. Live `rollback` refuses a target that is withdrawn or whose file no
 longer has the recorded digest.
 
-**Live promotions need two people.** The live engine has no executed
-evaluation harness, so no evaluation report binds a live bundle digest. A
-live release enters canary or becomes active only with a two-person approval
-of `(release_id, bundle_digest)` in `prompts/live/ACTIVE` (a signed,
-release-eligible report for the digest is also accepted, for when a live
-harness exists):
+**Live promotions need a passing live-engine report and two people (EVAL-08).**
+A live release enters canary or becomes active only with both:
+
+1. a passing, HMAC-signed evaluation report of the live engine for the
+   bundle digest, produced on the evaluation host with
+   `python -m market_agent.evaluation_cli run --suites decision-e2e,event-relevance --splits holdout
+   --executor-factory market_agent.evaluation.factories:production_live_executor --runs 3`
+   (`market_agent.evaluation.live_harness`: the live engine's own passive
+   judge, pricing and playbook calls). The gate
+   (`market_agent.evaluation.gates.live_report_refusals`) re-checks the
+   signature, the bundle digest in `binding.prompt_release_hash`, the
+   production live factory, the recorded model IDs, runs, thresholds and the
+   holdout sizes; the scripted live factory never satisfies it; and
+2. a two-person approval of `(release_id, bundle_digest)` in
+   `prompts/live/ACTIVE`, which is an additional requirement, not a
+   substitute for the report:
 
 ```json
 {
@@ -131,8 +141,10 @@ release in the same reviewed way and update `LIVE_PROMPT_RELEASE` and
 
 Known limits: a shadow release is not run on live traffic automatically;
 evaluate it with `market_agent.evaluation_cli` and the convergence replay.
-The live engine has no executed evaluation harness yet; live promotions use
-the two-person approval in `prompts/live/ACTIVE` instead (above). The news-context
+The live engine's outputs carry no citations or claims, so decision cases that
+require them fail in the live harness until the live prompt returns cited
+reasons; the nightly workflow runs the live harness on the smoke fixture
+with the scripted live client. The news-context
 helper, the injection adjudicator, the Action Guardian reviewer and the
 evaluation judge framing moved verbatim to `prompts/support/support-v1.json`
 (the rendered prompts are byte-identical, pinned by a digest test). Prompts

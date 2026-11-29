@@ -192,7 +192,10 @@ def test_live_promotion_needs_a_two_person_approval(tmp_path, monkeypatch):
                                           "approvers": ["alice", "Alice"]}]})
     _write_active(root, "live-r2", R2_DIGEST, [
         {"release_id": "live-r3", "bundle_digest": r3_digest, "approvers": ["alice", "bob"], "reason": "test"}])
-    assert _live_gate(r3_digest, "live-r3", prompts_root=root) == (True, "approved by alice, bob")
+    # EVAL-08: the approval is required in addition to a passing live report, never instead of one.
+    allowed, reason = _live_gate(r3_digest, "live-r3", prompts_root=root)
+    assert not allowed and "no passing signed live-engine evaluation report" in reason
+    assert "two-person approval" not in reason
     # The approval binds the digest: other text under the same ID is not approved.
     assert not _live_gate("f" * 64, "live-r3", prompts_root=root)[0]
 

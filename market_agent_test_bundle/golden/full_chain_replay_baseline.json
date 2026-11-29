@@ -6,6 +6,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -468,6 +470,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -620,6 +624,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -772,6 +778,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -924,6 +932,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1076,6 +1086,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1228,6 +1240,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1380,6 +1394,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1532,6 +1548,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1684,6 +1702,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -1836,6 +1856,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -2298,6 +2320,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -2450,6 +2474,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -2602,6 +2628,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -2754,6 +2782,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -2906,6 +2936,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -3058,6 +3090,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -3210,6 +3244,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -3362,6 +3398,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -3514,6 +3552,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -3666,6 +3706,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -3890,6 +3932,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4002,6 +4046,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4114,6 +4160,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4226,6 +4274,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4338,6 +4388,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4450,6 +4502,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4562,6 +4616,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -4787,6 +4843,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -4900,6 +4958,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5013,6 +5073,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5126,6 +5188,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5239,6 +5303,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5352,6 +5418,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5465,6 +5533,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -5690,6 +5760,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5803,6 +5875,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -5916,6 +5990,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6029,6 +6105,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6142,6 +6220,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6255,6 +6335,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6368,6 +6450,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -6593,6 +6677,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6706,6 +6792,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6819,6 +6907,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -6932,6 +7022,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7045,6 +7137,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7158,6 +7252,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7271,6 +7367,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -7496,6 +7594,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7609,6 +7709,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7722,6 +7824,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7835,6 +7939,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -7948,6 +8054,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8061,6 +8169,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8174,6 +8284,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -8399,6 +8511,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8512,6 +8626,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8625,6 +8741,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8738,6 +8856,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8851,6 +8971,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -8964,6 +9086,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -9077,6 +9201,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9302,6 +9427,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9413,6 +9539,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9524,6 +9651,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9635,6 +9763,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9746,6 +9875,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9857,6 +9987,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -9968,6 +10099,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10193,6 +10325,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10304,6 +10437,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10415,6 +10549,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10526,6 +10661,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10637,6 +10773,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10748,6 +10885,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -10859,6 +10997,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11084,6 +11223,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11195,6 +11335,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11306,6 +11447,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11417,6 +11559,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11528,6 +11671,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11639,6 +11783,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -11750,6 +11895,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -11974,6 +12120,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -12085,6 +12232,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12195,6 +12343,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12305,6 +12454,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12415,6 +12565,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12525,6 +12676,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12635,6 +12787,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -12859,6 +13012,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -12970,6 +13124,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13080,6 +13235,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13190,6 +13346,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13300,6 +13457,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13410,6 +13568,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13520,6 +13679,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -13744,6 +13905,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -13856,6 +14019,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -13968,6 +14133,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14080,6 +14247,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14192,6 +14361,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14304,6 +14475,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14416,6 +14589,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -14641,6 +14816,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14754,6 +14931,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14867,6 +15046,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -14980,6 +15161,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15093,6 +15276,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15206,6 +15391,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15319,6 +15506,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -15544,6 +15733,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15657,6 +15848,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15770,6 +15963,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15883,6 +16078,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -15996,6 +16193,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16109,6 +16308,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16222,6 +16423,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -16447,6 +16650,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16560,6 +16765,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16673,6 +16880,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16786,6 +16995,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -16899,6 +17110,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17012,6 +17225,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17125,6 +17340,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -17350,6 +17567,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17463,6 +17682,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17576,6 +17797,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17689,6 +17912,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17802,6 +18027,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -17915,6 +18142,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18028,6 +18257,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created",
@@ -18253,6 +18484,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18366,6 +18599,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18479,6 +18714,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18592,6 +18829,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18705,6 +18944,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18818,6 +19059,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -18931,6 +19174,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19156,6 +19400,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19267,6 +19512,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19378,6 +19624,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19489,6 +19736,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19600,6 +19848,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19711,6 +19960,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -19822,6 +20072,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20047,6 +20298,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20158,6 +20410,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20269,6 +20522,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20380,6 +20634,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20491,6 +20746,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20602,6 +20858,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20713,6 +20970,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -20938,6 +21196,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21049,6 +21308,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21160,6 +21420,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21271,6 +21532,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21382,6 +21644,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21493,6 +21756,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21604,6 +21868,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -21828,6 +22093,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -21939,6 +22205,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22049,6 +22316,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22159,6 +22427,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22269,6 +22538,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22379,6 +22649,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22489,6 +22760,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22713,6 +22985,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "position_management_immediate_no_change",
       "risk_session_tpsl_orders_placed",
@@ -22824,6 +23097,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -22934,6 +23208,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -23044,6 +23319,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -23154,6 +23430,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -23264,6 +23541,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -23374,6 +23652,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -23484,6 +23764,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -23613,6 +23894,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -23699,6 +23981,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -23785,6 +24068,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -23871,6 +24155,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -23957,6 +24242,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24043,6 +24329,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24129,6 +24416,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24215,6 +24503,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24301,6 +24590,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24387,6 +24677,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -24499,6 +24791,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -24550,6 +24843,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -24660,6 +24955,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -24789,6 +25085,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24875,6 +25172,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -24961,6 +25259,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25047,6 +25346,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25133,6 +25433,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25219,6 +25520,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25305,6 +25607,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25391,6 +25694,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25477,6 +25781,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -25563,6 +25868,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -25675,6 +25982,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -25726,6 +26034,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -25836,6 +26146,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -25965,6 +26276,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26051,6 +26363,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26137,6 +26450,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26223,6 +26537,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26309,6 +26624,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26395,6 +26711,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26481,6 +26798,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26567,6 +26885,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26653,6 +26972,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -26739,6 +27059,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -26851,6 +27173,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -26902,6 +27225,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -27012,6 +27337,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -27141,6 +27467,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27227,6 +27554,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27313,6 +27641,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27399,6 +27728,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27485,6 +27815,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27571,6 +27902,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27657,6 +27989,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27743,6 +28076,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27829,6 +28163,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -27915,6 +28250,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -28027,6 +28364,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -28078,6 +28416,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -28188,6 +28528,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -28317,6 +28658,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28403,6 +28745,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28489,6 +28832,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28575,6 +28919,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28661,6 +29006,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28747,6 +29093,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28833,6 +29180,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -28919,6 +29267,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29005,6 +29354,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29091,6 +29441,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -29203,6 +29555,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -29254,6 +29607,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -29364,6 +29719,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -29493,6 +29849,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29579,6 +29936,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29665,6 +30023,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29751,6 +30110,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29837,6 +30197,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -29923,6 +30284,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30009,6 +30371,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30095,6 +30458,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30181,6 +30545,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30267,6 +30632,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -30379,6 +30746,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -30430,6 +30798,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -30540,6 +30910,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -30669,6 +31040,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30755,6 +31127,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30841,6 +31214,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -30927,6 +31301,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31013,6 +31388,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31099,6 +31475,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31185,6 +31562,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31271,6 +31649,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31357,6 +31736,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31443,6 +31823,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -31555,6 +31937,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -31606,6 +31989,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -31716,6 +32101,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -31845,6 +32231,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -31931,6 +32318,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32017,6 +32405,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32103,6 +32492,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32189,6 +32579,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32275,6 +32666,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32361,6 +32753,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32447,6 +32840,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32533,6 +32927,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -32619,6 +33014,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -32731,6 +33128,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -32782,6 +33180,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -32892,6 +33292,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -33021,6 +33422,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33107,6 +33509,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33193,6 +33596,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33279,6 +33683,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33365,6 +33770,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33451,6 +33857,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33537,6 +33944,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33623,6 +34031,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33709,6 +34118,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -33795,6 +34205,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -33907,6 +34319,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -33958,6 +34371,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -34068,6 +34483,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -34197,6 +34613,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34283,6 +34700,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34369,6 +34787,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34455,6 +34874,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34541,6 +34961,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34627,6 +35048,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34713,6 +35135,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34799,6 +35222,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34885,6 +35309,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -34971,6 +35396,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -35083,6 +35510,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -35134,6 +35562,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -35244,6 +35674,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -35373,6 +35804,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35459,6 +35891,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35545,6 +35978,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35631,6 +36065,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35717,6 +36152,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35803,6 +36239,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35889,6 +36326,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -35975,6 +36413,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36061,6 +36500,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36147,6 +36587,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -36259,6 +36701,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -36310,6 +36753,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -36420,6 +36865,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -36549,6 +36995,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36635,6 +37082,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36721,6 +37169,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36807,6 +37256,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36893,6 +37343,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -36979,6 +37430,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37065,6 +37517,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37151,6 +37604,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37237,6 +37691,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37323,6 +37778,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -37435,6 +37892,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -37486,6 +37944,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -37596,6 +38056,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -37725,6 +38186,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37811,6 +38273,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37897,6 +38360,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -37983,6 +38447,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38069,6 +38534,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38155,6 +38621,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38241,6 +38708,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38327,6 +38795,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38413,6 +38882,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38499,6 +38969,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -38611,6 +39083,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -38662,6 +39135,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -38772,6 +39247,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -38901,6 +39377,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -38987,6 +39464,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39073,6 +39551,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39159,6 +39638,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39245,6 +39725,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39331,6 +39812,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39417,6 +39899,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39503,6 +39986,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39589,6 +40073,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -39675,6 +40160,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -39787,6 +40274,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -39838,6 +40326,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -39948,6 +40438,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -40077,6 +40568,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40163,6 +40655,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40249,6 +40742,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40335,6 +40829,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40421,6 +40916,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40507,6 +41003,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40593,6 +41090,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40679,6 +41177,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40765,6 +41264,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -40851,6 +41351,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -40963,6 +41465,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -41014,6 +41517,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -41124,6 +41629,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -41253,6 +41759,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41339,6 +41846,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41425,6 +41933,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41511,6 +42020,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41597,6 +42107,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41683,6 +42194,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41769,6 +42281,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41855,6 +42368,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -41941,6 +42455,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42027,6 +42542,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -42139,6 +42656,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -42190,6 +42708,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -42300,6 +42820,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -42429,6 +42950,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42515,6 +43037,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42601,6 +43124,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42687,6 +43211,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42773,6 +43298,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42859,6 +43385,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -42945,6 +43472,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43031,6 +43559,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43117,6 +43646,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43203,6 +43733,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -43315,6 +43847,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -43366,6 +43899,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "management_execution_result",
       "risk_session_tpsl_orders_placed",
       "risk_session_created"
@@ -43476,6 +44011,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -43605,6 +44141,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43691,6 +44228,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43777,6 +44315,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43863,6 +44402,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -43949,6 +44489,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -44035,6 +44576,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -44121,6 +44663,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -44207,6 +44750,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -44293,6 +44837,7 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
       "management_execution_result"
     ],
     "case": {
@@ -44379,6 +44924,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -44491,6 +45038,7 @@
       "entry_plan_materialized",
       "llm_call_debug",
       "playbook_selected",
+      "trade_intent",
       "position_basis_cleared",
       "management_execution_result",
       "entry_plan_materialized",
@@ -44542,6 +45090,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -44644,6 +45194,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -44732,6 +45284,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -44818,6 +45372,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -44920,6 +45476,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",
@@ -45008,6 +45566,8 @@
       "llm_call_debug",
       "playbook_selected",
       "playbook_immediate_action_ignored",
+      "trade_intent",
+      "exceptional_action_unapproved",
       "position_basis_updated",
       "management_execution_result",
       "position_basis_updated",

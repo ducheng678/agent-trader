@@ -483,41 +483,53 @@ class UnavailableLivePrompts:
 
 def _live_gate(bundle_digest: str, release_id: str | None = None, *,
                prompts_root: Path | None = None) -> tuple[bool, str]:
-    """Strict mode: what lets a live release enter canary or become active.
+    """Strict mode: what lets a live release enter canary or become active (EVAL-08, AGT-09).
 
-    The live engine has no executed evaluation harness, so no evaluation
-    report binds a live bundle digest today. A live promotion therefore needs
-    a two-person approval of ``(release_id, bundle_digest)`` recorded in the
-    reviewed file ``prompts/live/ACTIVE``. A signed, release-eligible report
-    for the digest (``prompt_release_hash``) is also accepted, for when a
-    live evaluation harness exists.
+    Both are required:
+
+    * a passing, HMAC-signed evaluation report of the live engine for this
+      bundle digest (``python -m market_agent.evaluation_cli run
+      --executor-factory market_agent.evaluation.factories:production_live_executor``;
+      accepted by :func:`market_agent.evaluation.gates.live_report_refusals`,
+      which binds ``binding.prompt_release_hash`` to the digest and records the
+      model IDs), found in ``MARKET_AGENT_PROMPT_GATE_REPORT_DIR`` (default
+      ``evals/reports``); and
+    * a two-person approval of ``(release_id, bundle_digest)`` in the
+      reviewed file ``prompts/live/ACTIVE``.
+
+    The approval is an additional requirement, never a substitute for the
+    report. Entering shadow is not gated (that is how a release is evaluated).
     """
 
     import os
 
-    from market_agent.evaluation.gates import REPOSITORY_ROOT, find_passing_report, gate_bypass_allowed
+    from market_agent.evaluation.gates import REPOSITORY_ROOT, find_passing_live_report, gate_bypass_allowed
     from market_agent.prompt_bundles import PromptBundleError, load_live_active
     from market_agent.security.environment import environment_name
 
     environment = environment_name()
     if gate_bypass_allowed(environment):
         return True, f"gate bypass allowed in environment {environment!r}"
-    reason = "no release named"
-    if release_id is not None:
+    missing: list[str] = []
+    approval = None
+    if release_id is None:
+        missing.append("no release named")
+    else:
         try:
             approval = load_live_active(prompts_root=prompts_root).approval(release_id, bundle_digest)
         except PromptBundleError as error:
-            approval, reason = None, str(error)
+            missing.append(str(error))
         else:
-            reason = f"no two-person approval of {release_id} {bundle_digest[:12]} in prompts/live/ACTIVE"
-        if approval is not None:
-            return True, f"approved by {', '.join(approval.approvers)}"
+            if approval is None:
+                missing.append(f"no two-person approval of {release_id} {bundle_digest[:12]} in prompts/live/ACTIVE")
     configured = os.getenv("MARKET_AGENT_PROMPT_GATE_REPORT_DIR", "").strip()
     report_dir = Path(configured) if configured else REPOSITORY_ROOT / "evals" / "reports"
-    report = find_passing_report(report_dir, bundle_digest, environment=environment)
+    report = find_passing_live_report(report_dir, bundle_digest, environment=environment)
     if report is None:
-        return False, f"{reason}; no passing release-eligible report for {bundle_digest[:12]} in {report_dir}"
-    return True, str(report)
+        missing.append(f"no passing signed live-engine evaluation report for {bundle_digest[:12]} in {report_dir}")
+    if missing or approval is None:
+        return False, "; ".join(missing)
+    return True, f"report {report}; approved by {', '.join(approval.approvers)}"
 
 
 def verified_live_target(release_id: str, recorded_digest: str, *, prompts_root: Path | None = None) -> None:

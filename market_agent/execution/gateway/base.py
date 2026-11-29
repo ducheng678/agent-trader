@@ -25,6 +25,7 @@ class ExecutorBase:
     _wallet: Any
     _risk_order_nonce: int
     risk_guard: Optional[PreTradeGuard]
+    intent_id: str = ""  # TradeIntent of the order being placed; the execution loop sets it around each call
 
     if TYPE_CHECKING:
         # Methods one gateway layer calls on another (defined in the mixins).
