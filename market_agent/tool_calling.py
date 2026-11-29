@@ -92,7 +92,9 @@ def _response_cost_usd(model: str, response: Any) -> float:
 # through ``_responses_create_with_retry``:
 #
 # * an error taxonomy (``classify_provider_error``) decides whether an attempt
-#   may be retried: transient errors (timeout, connection, 429, 408, 409, 5xx)
+#   may be retried: transient errors (timeout, connection, 429, 408, 409, 5xx,
+#   and failed responses / stream errors whose provider code is
+#   ``server_error``, ``rate_limit_exceeded`` or a timeout)
 #   retry with full-jitter exponential backoff that honours ``Retry-After``;
 #   persistent errors (authentication, permission, unknown model, other 4xx,
 #   unknown exception types) and logic errors (schema, validation, parse)
@@ -177,11 +179,64 @@ def _retry_after_seconds(exc: BaseException) -> Optional[float]:
         return None
 
 
+# Provider error codes (``response.error.code`` of a failed Responses-API
+# response, ``code`` of a status-less ``openai.APIError`` from a stream error
+# event) that name a transient condition. Every other code is persistent.
+_TRANSIENT_CODE_REASONS = {
+    "server_error": "server_error",
+    "internal_error": "server_error",
+    "internal_server_error": "server_error",
+    "server_overloaded": "server_error",
+    "overloaded": "server_error",
+    "service_unavailable": "server_error",
+    "bad_gateway": "server_error",
+    "rate_limit_exceeded": "rate_limit",
+    "rate_limit": "rate_limit",
+    "rate_limited": "rate_limit",
+    "too_many_requests": "rate_limit",
+}
+
+
+def classify_provider_code(code: str) -> Tuple[str, str]:
+    """``(error_class, reason)`` for a provider error code."""
+    normalized = str(code or "").strip().lower()
+    if normalized in _TRANSIENT_CODE_REASONS:
+        return TRANSIENT, _TRANSIENT_CODE_REASONS[normalized]
+    if "timeout" in normalized or "timed_out" in normalized:
+        return TRANSIENT, "timeout"
+    if normalized in {"insufficient_quota", "billing_hard_limit_reached"}:
+        return PERSISTENT, "quota"
+    return PERSISTENT, "provider_error"
+
+
+def _provider_error_code(exc: BaseException) -> Optional[str]:
+    """The provider error code carried by ``exc``, if any.
+
+    ``ProviderResponseError.provider_error_code`` (the LangChain runtime's typed
+    failed response); a ``ValueError`` wrapping a ``ResponseError``/dict with a
+    code, as ``langchain_openai`` raises it; ``code`` of an ``openai.APIError``.
+    """
+    direct = getattr(exc, "provider_error_code", None)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    if isinstance(exc, ValueError) and len(exc.args) == 1:
+        from market_agent.langchain_runtime import provider_error_fields
+
+        fields = provider_error_fields(exc.args[0])
+        if fields is not None:
+            return fields[0]
+    if "APIError" in {klass.__name__ for klass in type(exc).__mro__}:
+        code = getattr(exc, "code", None)
+        if isinstance(code, str) and code.strip():
+            return code.strip()
+    return None
+
+
 def classify_provider_error(exc: BaseException) -> Tuple[str, str, Optional[float]]:
     """``(error_class, reason, retry_after_seconds)`` for one failed provider attempt.
 
-    Duck-typed on status codes and class names, so it works for the OpenAI
-    SDK, httpx and LangChain wrappers without importing them.
+    Duck-typed on status codes, provider error codes and class names, so it
+    works for the OpenAI SDK, httpx and LangChain wrappers without importing them.
     """
     import concurrent.futures
     import socket
@@ -191,8 +246,17 @@ def classify_provider_error(exc: BaseException) -> Tuple[str, str, Optional[floa
     names = {klass.__name__ for klass in type(exc).__mro__}
     retry_after = _retry_after_seconds(exc)
     status = _status_code(exc)
+    if "APIResponseValidationError" in names:
+        # The SDK could not parse a response it received: not a transport fault.
+        return LOGIC, "validation", None
+    code = _provider_error_code(exc) if status is None else None
+    if code is not None:
+        error_class, reason = classify_provider_code(code)
+        return error_class, reason, retry_after if error_class == TRANSIENT else None
     if status is not None:
         if status == 429:
+            if classify_provider_code(_provider_error_code(exc) or "")[1] == "quota":
+                return PERSISTENT, "quota", None  # out of credit: retrying cannot help
             return TRANSIENT, "rate_limit", retry_after
         if status == 408:
             return TRANSIENT, "timeout", retry_after
@@ -222,6 +286,10 @@ def classify_provider_error(exc: BaseException) -> Tuple[str, str, Optional[floa
         return TRANSIENT, "connection", retry_after
     if names & {"BadRequestError", "UnprocessableEntityError"}:
         return PERSISTENT, "client_error", None
+    if "APIError" in names and status is None:
+        # A status-less ``openai.APIError`` without a code is a stream error
+        # event: the server failed mid-response.
+        return TRANSIENT, "server_error", retry_after
     if isinstance(exc, (ValueError, TypeError, KeyError)) or "ValidationError" in names:
         return LOGIC, "validation", None
     return PERSISTENT, "unclassified", None

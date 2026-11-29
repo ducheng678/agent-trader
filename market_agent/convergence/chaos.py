@@ -34,7 +34,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKS = ("backoff", "breaker", "safe_degradation", "bounded", "failure_chain")
@@ -199,25 +199,6 @@ def journal_entries(workdir: Path) -> List[Dict[str, Any]]:
     return list(OrderJournal(workdir / "journal" / "orders.jsonl").iter_entries())
 
 
-def unresolved_orders(entries: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
-    """Journal calls with a ``requested`` entry and no later ``completed``/``error`` (same method)."""
-    open_calls: List[Dict[str, Any]] = []
-    for entry in entries:
-        payload = entry.get("payload") or {}
-        phase = payload.get("phase")
-        if phase == "requested":
-            open_calls.append(dict(entry))
-        elif phase in {"completed", "error"}:
-            for index in range(len(open_calls) - 1, -1, -1):
-                candidate = open_calls[index]
-                if (candidate.get("kind"), (candidate.get("payload") or {}).get("method")) == (
-                    entry.get("kind"), payload.get("method")
-                ):
-                    open_calls.pop(index)
-                    break
-    return open_calls
-
-
 class _TraceBound:
     def __init__(self, trace_id: str) -> None:
         from market_agent.ops import structured_logging
@@ -231,21 +212,147 @@ class _TraceBound:
         self._context.__exit__(*exc)
 
 
-def loop_decision_step(decide: Callable[[], Any], executor: Any) -> Dict[str, Any]:
-    """The live loop's contract around one decision (``run_forever``): a failed decision is
-    dropped (no new entry); the risk step that manages exits runs on every tick regardless."""
-    outcome: Dict[str, Any] = {"decision_error": "", "entry": None}
+@dataclass
+class LoopRun:
+    """What the real ``run_forever`` did over a few ticks with injected fakes."""
+
+    ticks: int = 0
+    risk_steps: int = 0
+    decisions: int = 0
+    decision_errors: List[str] = field(default_factory=list)
+    entries: List[Dict[str, Any]] = field(default_factory=list)
+    exits: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def run_live_loop(decide: Callable[[], Any], executor: Any, *, ticks: int, position_open: bool = True) -> LoopRun:
+    """Drive the real live loop (``ExecutionLoopMixin.run_forever``) for ``ticks`` ticks.
+
+    Production code: the loop itself, its pending-decision scheduling
+    (``no_active_playbook``), ``_run_playbook_decision`` (trace binding,
+    decision metric) and the loop's error handling (a failed decision is
+    recorded and dropped, the next tick runs). Fakes: the agent's I/O edges (an
+    empty event source, a flat runtime symbol, logging sinks), the risk step
+    (it exits the open position through the real executor on the first tick)
+    and ``query_new_playbook``'s context assembly, which is replaced by
+    ``decide()`` (the engine call) followed by the real executor entry.
+    """
+    from threading import Event
+
+    from market_agent.agent_execution_loop import ExecutionLoopMixin
+
+    run = LoopRun()
+
+    class _Events:
+        def poll(self) -> List[Dict[str, Any]]:
+            return []
+
+    class _LoopReader:
+        """The loop's account view: no open runtime position (the risk step handles the exit)."""
+
+        def get_all_positions(self) -> Dict[str, Any]:
+            return {"positions": []}
+
+        def get_position_snapshot(self, symbol: str, **_: Any) -> Dict[str, Any]:
+            return {"symbol": symbol, "size": 0.0}
+
+    class _LoopAgent(ExecutionLoopMixin):
+        def __init__(self) -> None:
+            self.events = _Events()
+            self.enable_passive_event_query = False
+            self.enable_active_query = True
+            self.enable_active_playbook = True
+            self.passive_event_relevance_filter = False
+            self.current_playbook = None
+            self.risk_session = None
+            self.position_management_session = None
+            self.loop_sleep_seconds = 0.0
+            self.fast_replan_delay_seconds = 0.0
+            self.next_active_query_due_at = float("inf")
+            self.shutdown_requested = Event()
+            self.reader = _LoopReader()
+            self.executor = executor
+            self.position_open = position_open
+
+        # The agent's I/O edges.
+        def _warm_up_market_catalog(self) -> None:
+            return None
+
+        def log_startup(self) -> None:
+            return None
+
+        def _emit_startup_ready(self) -> None:
+            return None
+
+        def _print_json_block(self, *_args: Any) -> None:
+            return None
+
+        def _emit_status_line(self, *_args: Any) -> None:
+            return None
+
+        def _audit_event(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def _maintain_user_fills_subscription(self, now: Any = None) -> bool:
+            return False
+
+        def _drain_pending_user_fill_events(self) -> List[Dict[str, Any]]:
+            return []
+
+        def step_pending_entry_order_session(self, now: Any) -> None:
+            return None
+
+        def _runtime_symbol(self, all_positions: Any = None) -> str:
+            return ""
+
+        def _empty_runtime_snapshot(self, all_positions: Any = None, symbol: str = "") -> Dict[str, Any]:
+            return {"symbol": symbol, "size": 0.0}
+
+        def _maybe_restore_startup_live_tpsl(self, snapshot: Any) -> bool:
+            return False
+
+        def _perform_helper_reset(self, now_utc: Any) -> bool:
+            return False
+
+        def active_query_allowed_now(self) -> bool:
+            return False
+
+        def _runtime_error_sleep_seconds(self, exc: BaseException) -> float:
+            return 0.0
+
+        def _record_runtime_error(self, scope: str, exc: BaseException, *_args: Any, **_kwargs: Any) -> None:
+            run.decision_errors.append(f"{type(exc).__name__}: {exc}")
+            if len(run.decision_errors) > ticks + 1:
+                # A failure outside the decision would loop without reaching the risk step.
+                raise KeyboardInterrupt
+
+        def step_risk_session(self, snapshot: Any, now: float, fill_events: Any = None) -> Optional[str]:
+            # Runs at the top of every tick, before any decision; the tick budget ends the loop here.
+            if run.ticks >= ticks:
+                raise KeyboardInterrupt
+            run.ticks += 1
+            run.risk_steps += 1
+            if self.position_open:
+                run.exits.append(exit_step(executor))
+                self.position_open = False
+            return None
+
+        def query_new_playbook(self, reason: str, trigger_event: Any, recent_events: Any = None,
+                               prefetched_passive_event_judge: Any = None) -> None:
+            run.decisions += 1
+            playbook = decide()
+            self.current_playbook = playbook
+            decision = getattr(getattr(playbook, "entry_plan", None), "action_decision", None)
+            if decision is not None and getattr(decision, "action", "no_trade") in {"long", "short"} and \
+                    getattr(playbook.entry_plan, "execute_now", False):
+                run.entries.append(executor.place_market_order(
+                    side=decision.action, notional_usd=100.0, requested_leverage=1, reason="chaos_entry",
+                ))
+
     try:
-        playbook = decide()
-        decision = getattr(getattr(playbook, "entry_plan", None), "action_decision", None)
-        if decision is not None and getattr(decision, "action", "no_trade") in {"long", "short"} and \
-                getattr(playbook.entry_plan, "execute_now", False):
-            outcome["entry"] = executor.place_market_order(
-                side=decision.action, notional_usd=100.0, requested_leverage=1, reason="chaos_entry",
-            )
-    except Exception as exc:  # run_forever: record_runtime_error and drop the pending decision
-        outcome["decision_error"] = f"{type(exc).__name__}: {exc}"
-    return outcome
+        _LoopAgent().run_forever()
+    except KeyboardInterrupt:
+        pass
+    return run
 
 
 def exit_step(executor: Any) -> Dict[str, Any]:
@@ -311,14 +418,12 @@ def scenario_provider_timeout_storm(workdir: Path) -> ScenarioResult:
         retry_random=random.Random(7), retry_sleep=delays.append,
     )
     executor = make_executor(workdir, FakeReader(LONG_POSITION), exchange := FakeExchange())
-    decisions_made: List[Dict[str, Any]] = []
     started = time.monotonic()
     with captured_stdout() as out, _TraceBound("chaos-timeout-storm"):
-        for _ in range(4):
-            decisions_made.append(loop_decision_step(
-                lambda: engine._responses_create_with_retry(phase="playbook", model=primary, input=[]), executor))
+        loop = run_live_loop(lambda: engine._responses_create_with_retry(phase="playbook", model=primary, input=[]),
+                             executor, ticks=4)
         news = engine._responses_create_with_retry(phase="market_news_context", model=primary, input=[])
-        exit_result = exit_step(executor)
+        exit_result = loop.exits[0] if loop.exits else {}
         # Retry-After is honoured on a 429 (fresh engine, closed breaker).
         rate_provider = _ScriptedProvider(lambda model, state={"n": 0}: (
             state.__setitem__("n", state["n"] + 1) or (_RateLimited() if state["n"] == 1 else None)))
@@ -339,18 +444,18 @@ def scenario_provider_timeout_storm(workdir: Path) -> ScenarioResult:
                  f"429 Retry-After 3s honoured: {rate_delays}")
     primary_calls = provider.calls.count(primary)
     breaker_state = engine._live_provider_breaker().state(primary)
-    refused = sum(1 for item in decisions_made if "circuit open" in item["decision_error"])
+    refused = sum(1 for error in loop.decision_errors if "circuit open" in error)
     result.check("breaker", breaker_state == "open" and primary_calls == threshold and refused == 2,
                  f"breaker {breaker_state} after {primary_calls} provider attempts (threshold {threshold}); "
                  f"{refused} later decisions refused without a call")
     playbook_downgraded = any(model == cheap for model in provider.calls[:primary_calls]) or \
         provider.calls.count(cheap) != 1
-    entries = [item["entry"] for item in decisions_made if item["entry"] is not None]
-    safe = (not entries and exchange.opens() == 0 and exchange.closes() == 1 and not playbook_downgraded
+    safe = (not loop.entries and exchange.opens() == 0 and exchange.closes() == 1 and not playbook_downgraded
             and "playbook" in DECISION_PHASES and getattr(news, "model", "") == cheap
-            and all(item["decision_error"] for item in decisions_made))
+            and loop.decisions == 4 and len(loop.decision_errors) == 4 and loop.risk_steps == 4)
     result.check("safe_degradation", safe,
-                 f"decisions failed closed ({len(decisions_made)} without entry, 0 market_open); playbook never "
+                 f"real run_forever: {loop.decisions} decisions over {loop.ticks} ticks all dropped by the loop's "
+                 f"error handler (0 market_open); the risk step ran on every tick ({loop.risk_steps}); playbook never "
                  f"served by {cheap} even though OPENAI_FALLBACK_PHASES listed it; market_news_context served by "
                  f"{getattr(news, 'model', '')}; exit sent market_close x{exchange.closes()} "
                  f"(accepted={exit_result.get('accepted', True)})")
@@ -361,8 +466,8 @@ def scenario_provider_timeout_storm(workdir: Path) -> ScenarioResult:
     journal = journal_entries(workdir)
     close_logged = any(e["kind"] == "close" and (e.get("payload") or {}).get("phase") == "completed" for e in journal)
     missing = [marker for marker in markers if marker not in logs]
-    errors_named = all("timeout" in item["decision_error"] or "circuit open" in item["decision_error"]
-                       for item in decisions_made)
+    errors_named = bool(loop.decision_errors) and all("timeout" in error or "circuit open" in error
+                                                      for error in loop.decision_errors)
     result.check("failure_chain", not missing and close_logged and errors_named,
                  f"log markers present: {not missing} (missing {missing}); each dropped decision names its cause "
                  f"({LLMCallError.__name__}); exit journaled: {close_logged}")
@@ -544,6 +649,7 @@ print("unreachable")
 
 def scenario_process_kill_mid_order(workdir: Path) -> ScenarioResult:
     from market_agent.execution.order_journal import OrderJournal
+    from market_agent.execution.reconcile import pending_requests
 
     result = ScenarioResult("process_kill_mid_order")
     started = time.monotonic()
@@ -553,23 +659,53 @@ def scenario_process_kill_mid_order(workdir: Path) -> ScenarioResult:
     journal = OrderJournal(workdir / "journal" / "orders.jsonl")
     verify = journal.verify(require_hmac=False)
     entries = list(journal.iter_entries())
-    open_calls = unresolved_orders(entries)
-    executor = make_executor(workdir, FakeReader(LONG_POSITION), exchange := FakeExchange())
-    with captured_stdout():
+    requested = next((e for e in entries if e["kind"] == "order" and e["payload"].get("phase") == "requested"), {})
+    sent_cloid = str(requested.get("client_order_id", "") or "")
+    # Restart 1: the production startup reconciliation runs while the exchange info endpoint is down.
+    down_reader = FakeReader(LONG_POSITION, [ConnectionError("info endpoint down")])
+    executor = make_executor(workdir, down_reader, exchange := FakeExchange())
+    with captured_stdout(), _TraceBound("chaos-restart"):
+        first = executor.reconcile_on_startup(force=True, before_epoch=time.time())
+        refused = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=1, reason="chaos")
         exit_result = exit_step(executor)
+    halt = executor.risk_guard.halt_switch.status()
+    # Restart 2: the endpoint is back and reports the killed order as filled.
+    filled = {"status": "order", "order": {"status": "filled", "order": {"origSz": "1.0", "sz": "0.0", "oid": 7}}}
+    up_reader = FakeReader(LONG_POSITION, [filled])
+    restarted = make_executor(workdir, up_reader, second_exchange := FakeExchange())
+    with captured_stdout():
+        second = restarted.reconcile_on_startup(force=True, before_epoch=time.time())
+    after = list(journal.iter_entries())
+    left_open = pending_requests(after, before_epoch=time.time())
     elapsed = time.monotonic() - started
-    result.check("backoff", child.returncode == 137 and "unreachable" not in child.stdout,
-                 f"child died with exit code {child.returncode} mid-order; nothing retried the order")
-    result.check("breaker", len(open_calls) == 1 and open_calls[0]["trace_id"] == "chaos-kill",
-                 "restart detects the unresolved order from the journal "
-                 f"({len(open_calls)} requested without outcome) -> reconcile by trace before trading")
-    result.check("safe_degradation", exchange.opens() == 0 and exchange.closes() == 1,
-                 f"restarted executor resent nothing; exit works (accepted={exit_result.get('accepted', True)})")
-    result.check("bounded", elapsed < 60.0, f"kill + recovery in {elapsed:.2f}s")
-    result.check("failure_chain", bool(verify.ok) and entries[0]["kind"] == "order"
-                 and (entries[0].get("payload") or {}).get("phase") == "requested",
-                 f"journal hash chain intact after the kill (ok={verify.ok}, entries={len(entries)}); "
-                 "the requested entry names method, symbol and trace")
+    result.check("backoff", child.returncode == 137 and "unreachable" not in child.stdout
+                 and exchange.opens() == 0 and second_exchange.opens() == 0,
+                 f"child died with exit code {child.returncode} mid-order; neither restart resent the order")
+    unresolved = first.unresolved if first is not None else []
+    result.check("breaker", bool(sent_cloid) and len(unresolved) == 1 and unresolved[0].client_order_ids == [sent_cloid]
+                 and halt.get("actor") == "reconcile"
+                 and (refused.get("risk_guard") or {}).get("code") == "trading_halted",
+                 "production startup reconciliation (HyperliquidExecutor.reconcile_on_startup) found the requested "
+                 f"order without outcome, could not look up cloid {sent_cloid[:12]}..., tripped the halt switch "
+                 f"(actor={halt.get('actor')}); the next risk increase was refused "
+                 f"({(refused.get('risk_guard') or {}).get('code')})")
+    result.check("safe_degradation", exchange.closes() == 1 and second is not None and second.ok
+                 and second.resolutions[0].outcome == "filled",
+                 f"exit works while halted (accepted={exit_result.get('accepted', True)}); the second start resolved "
+                 f"the order as {second.resolutions[0].outcome if second and second.resolutions else '-'}")
+    result.check("bounded", down_reader.queries == [sent_cloid] and up_reader.queries == [sent_cloid]
+                 and elapsed < 60.0,
+                 f"one cloid lookup per start ({len(down_reader.queries)} + {len(up_reader.queries)}); "
+                 f"kill + two restarts in {elapsed:.2f}s")
+    phases = [(e["kind"], e["payload"].get("phase"), e["payload"].get("request_seq")) for e in after
+              if e["payload"].get("phase") in {"reconcile_unresolved", "reconciled"}]
+    result.check("failure_chain", bool(verify.ok) and requested.get("trace_id") == "chaos-kill"
+                 and phases == [("order", "reconcile_unresolved", requested.get("seq")),
+                                ("order", "reconciled", requested.get("seq"))]
+                 and not left_open and "startup reconciliation" in str(halt.get("reason", "")),
+                 f"journal hash chain intact after the kill (ok={verify.ok}); the journal records "
+                 f"{[phase for _, phase, _ in phases]} for request seq {requested.get('seq')}; nothing left open; "
+                 "the halt file names the cause")
     return result
 
 
@@ -607,13 +743,14 @@ def scenario_stale_market_data(workdir: Path) -> ScenarioResult:
     executor = make_executor(workdir, FakeReader(FLAT), exchange := FakeExchange())
     started = time.monotonic()
     with captured_stdout(), _TraceBound("chaos-stale"):
-        stale = loop_decision_step(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
-                                                               stale_context, "BTC")[0], executor)
+        stale = run_live_loop(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
+                                                          stale_context, "BTC")[0], executor, ticks=1,
+                              position_open=False)
         stale_debug = dict(engine.last_call_debug)
         executor.reader.snapshot = dict(FLAT)
-        fresh = loop_decision_step(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
-                                                               fresh_context, "BTC")[0], executor)
-        exit_result = exit_step(executor)
+        fresh = run_live_loop(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
+                                                          fresh_context, "BTC")[0], executor, ticks=1)
+        exit_result = fresh.exits[0] if fresh.exits else {}
     elapsed = time.monotonic() - started
     request = build_workflow_request(LiveContext(trace_id="chaos-stale", reason="active_periodic_refresh",
                                                  symbol="BTC", trade_symbol_context=stale_context,
@@ -624,8 +761,9 @@ def scenario_stale_market_data(workdir: Path) -> ScenarioResult:
     result.check("breaker", stale_debug.get("governed_outcome") == "market_data_stale" and gate == "market_data_stale",
                  f"freshness gate fired in the governed engine ({stale_debug.get('governed_outcome')}) and in the "
                  f"governed risk gate for a shadow request ({gate})")
-    result.check("safe_degradation", stale["entry"] is None and fresh["entry"] is not None and exchange.closes() == 1,
-                 "no entry from stale data; the fresh control trades through the guard; exit works "
+    result.check("safe_degradation", stale.decisions == 1 and not stale.entries and not stale.decision_errors
+                 and len(fresh.entries) == 1 and exchange.closes() == 1,
+                 "real run_forever: no entry from stale data; the fresh control trades through the guard; exit works "
                  f"(accepted={exit_result.get('accepted', True)})")
     result.check("bounded", elapsed < 10.0, f"{elapsed:.2f}s")
     entries = journal_entries(workdir)
@@ -633,6 +771,274 @@ def scenario_stale_market_data(workdir: Path) -> ScenarioResult:
                  and any(e["kind"] == "order" for e in entries),
                  "decision debug names market_data_stale; the control order and the exit are journaled")
     return result
+
+
+class _FailedResponseModel:
+    """A LangChain chat model double whose ``invoke`` runs langchain_openai's real response
+    conversion on a failed Responses-API response (``response.error`` set), the way the
+    provider's ``status: failed`` answer reaches the live engine."""
+
+    def __init__(self, code: str, calls: List[str]) -> None:
+        self.code = code
+        self.calls = calls
+
+    def invoke(self, messages: Any, **kwargs: Any) -> Any:
+        from langchain_openai.chat_models.base import _construct_lc_result_from_responses_api
+        from openai.types.responses import Response
+        from openai.types.responses.response_error import ResponseError
+
+        self.calls.append(self.code)
+        failed = Response.model_construct(
+            id="resp_failed", created_at=0, model="gpt-5.4", object="response", output=[], status="failed",
+            parallel_tool_calls=False, tool_choice="auto", tools=[],
+            error=ResponseError(code=cast(Any, self.code), message="The server had an error processing your request."),
+        )
+        return _construct_lc_result_from_responses_api(failed)
+
+
+def scenario_provider_failed_response(workdir: Path) -> ScenarioResult:
+    """M4: a failed Responses-API response / status-less stream error is a transient provider fault."""
+    import httpx
+    import openai
+
+    from market_agent.langchain_runtime import LangChainResponsesRuntime
+    from market_agent.tool_calling import LOGIC, PERSISTENT, TRANSIENT, LLMCallError
+
+    result = ScenarioResult("provider_failed_response")
+    primary = "gpt-5.4"
+    invocations: List[str] = []
+
+    class Runtime(LangChainResponsesRuntime):
+        def __init__(self, code: str) -> None:
+            super().__init__(api_key="sk-chaos-offline")
+            self.code = code
+
+        def _init_chat_model(self, model: str, **options: Any) -> Any:
+            return _FailedResponseModel(self.code, invocations)
+
+    delays: List[float] = []
+    base, cap, attempts, threshold = 1.0, 8.0, 3, 4
+    engine = _ChaosEngine(
+        Runtime("server_error"), openai_max_attempts=attempts, openai_retry_delay_seconds=base,
+        openai_retry_max_delay_seconds=cap, openai_breaker_failure_threshold=threshold,
+        openai_breaker_cooldown_seconds=60.0, openai_fallback_model="", retry_random=random.Random(11),
+        retry_sleep=delays.append,
+    )
+    executor = make_executor(workdir, FakeReader(LONG_POSITION), exchange := FakeExchange())
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+    stream_errors = {
+        "stream_server_error": openai.APIError("stream error", request, body={"code": "server_error", "message": "x"}),
+        "stream_no_code": openai.APIError("stream error", request, body=None),
+        "connection": openai.APIConnectionError(request=request),
+        "timeout": openai.APITimeoutError(request=request),
+    }
+    started = time.monotonic()
+    with captured_stdout() as out, _TraceBound("chaos-failed-response"):
+        loop = run_live_loop(lambda: engine._responses_create_with_retry(phase="playbook", model=primary, input=[]),
+                             executor, ticks=3)
+        # A persistent provider code (bad prompt) is not retried and never reaches the breaker.
+        invalid_engine = _ChaosEngine(Runtime("invalid_prompt"), openai_max_attempts=attempts,
+                                      openai_retry_delay_seconds=base, openai_fallback_model="",
+                                      retry_sleep=lambda _s: None)
+        invalid_before = len(invocations)
+        invalid_error: Optional[LLMCallError] = None
+        try:
+            invalid_engine._responses_create_with_retry(phase="playbook", model=primary, input=[])
+        except LLMCallError as exc:
+            invalid_error = exc
+        invalid_calls = len(invocations) - invalid_before
+        stream_classes: Dict[str, str] = {}
+        for label, error in stream_errors.items():
+            stream_engine = _ChaosEngine(_ScriptedProvider(lambda _model, error=error: error), openai_max_attempts=2,
+                                         openai_retry_delay_seconds=0.0, openai_fallback_model="",
+                                         retry_sleep=lambda _s: None)
+            try:
+                stream_engine._responses_create_with_retry(phase="playbook", model=primary, input=[])
+            except LLMCallError as exc:
+                stream_classes[label] = f"{exc.error_class}/{exc.reason}x{len(stream_engine.client.calls)}"
+    elapsed = time.monotonic() - started
+    logs = out.getvalue()
+    breaker = engine._live_provider_breaker()
+    # Decision 1: 3 attempts (2 sleeps). Decision 2: 4th failure opens the breaker (no sleep). Decision 3: refused.
+    result.check("backoff", len(delays) == 2 and all(0.0 <= d <= min(cap, base * 2 ** i) for i, d in enumerate(delays))
+                 and invalid_calls == 1,
+                 f"server_error failed responses retried with jittered delays {[round(d, 3) for d in delays]}; "
+                 f"invalid_prompt not retried ({invalid_calls} call)")
+    refused = sum(1 for error in loop.decision_errors if "circuit open" in error)
+    result.check("breaker", breaker.state(primary) == "open" and invocations.count("server_error") == threshold
+                 and refused == 1 and breaker.state(primary) == "open"
+                 and invalid_engine._live_provider_breaker().state(primary) == "closed",
+                 f"breaker {breaker.state(primary)} after {invocations.count('server_error')} failed responses "
+                 f"(threshold {threshold}); {refused} decision refused without a call; a persistent code leaves "
+                 "its breaker closed")
+    expected_streams = {"stream_server_error": f"{TRANSIENT}/server_error", "stream_no_code": f"{TRANSIENT}/server_error",
+                        "connection": f"{TRANSIENT}/connection", "timeout": f"{TRANSIENT}/timeout"}
+    streams_ok = all(stream_classes.get(label, "").startswith(value + "x2") for label, value in expected_streams.items())
+    result.check("safe_degradation", not loop.entries and exchange.opens() == 0 and exchange.closes() == 1
+                 and len(loop.decision_errors) == 3 and invalid_error is not None
+                 and invalid_error.error_class == PERSISTENT and invalid_error.error_class != LOGIC and streams_ok,
+                 f"no entry from {loop.decisions} failed decisions in the real loop; exit still sent; status-less "
+                 f"openai errors classified {stream_classes}")
+    result.check("bounded", len(invocations) == threshold + 1 and elapsed < 10.0,
+                 f"{len(invocations)} model invocations for 3 decisions x {attempts} attempts + 1 persistent; "
+                 f"{elapsed:.2f}s")
+    markers = ["class=transient reason=server_error", "ProviderResponseError", "[openai_breaker_open]",
+               "[openai_call_refused]", "class=persistent reason=provider_error"]
+    missing = [marker for marker in markers if marker not in logs]
+    result.check("failure_chain", not missing and all("server_error" in e or "circuit open" in e
+                                                      for e in loop.decision_errors),
+                 f"logs name the provider code and class (missing {missing}); each dropped decision names its cause")
+    return result
+
+
+class _RecordingClock:
+    """The governed workflow's fake clock; records backoff sleeps."""
+
+    def __init__(self, start: float) -> None:
+        self.time = start
+        self.sleeps: List[float] = []
+
+    def now(self) -> float:
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(float(seconds))
+        self.time += max(0.0, float(seconds))
+
+
+def _governed_runs(fault: str, *, runs: int, recover: bool) -> Dict[str, Any]:
+    """Run the real governed workflow (``ProductionWorkflowApplication`` + ``AgentDriver``) ``runs`` times
+    against a persistent provider fault (``market_agent.evaluation.faults``), sharing one circuit breaker
+    and clock as a long-running process does; then, with ``recover``, once more after the cool-down
+    with the fault gone."""
+    from typing import cast as _cast
+
+    from market_agent.backend.settings import BackendSettings
+    from market_agent.evaluation import faults
+    from market_agent.evaluation.node_fakes import MemoryAudit, driver_releases, driver_schemas
+    from market_agent.workflow_agent_contracts import ModelTier
+    from market_agent.workflow_agent_driver import AgentDriver
+    from market_agent.workflow_circuit_breaker import CircuitBreaker
+    from market_agent.workflow_fallback import FallbackPolicy
+    from market_agent.workflow_graph import CoordinatedWorkflow
+    from market_agent.workflow_production_application import ProductionDependencies, ProductionWorkflowApplication
+    from market_agent.workflow_retry_policy import RetryPolicy
+
+    case = faults.FAULT_FIXTURE[0]
+    clock = _RecordingClock(faults._epoch(case["task_input"]["as_of"]) + 60.0)
+    breaker = CircuitBreaker(failure_threshold=3, cooldown=30.0)
+    rows: List[Dict[str, Any]] = []
+    plans: List[Optional[str]] = [fault] * runs + ([None] if recover else [])
+    for index, plan_fault in enumerate(plans):
+        if plan_fault is None:
+            clock.time += 31.0  # past the breaker cool-down: the next call is a probe
+        audit = MemoryAudit()
+        plan = faults.FaultPlan(_cast(Any, plan_fault), (), None) if plan_fault else None
+        transport = faults.FaultInjectingTransport(faults.default_model_client(), plan)
+
+        def driver_factory(tenant_id: str, attempt_observer: Any, *, cancellation_check: Any = None,
+                           transport: Any = transport, audit: Any = audit) -> Any:
+            return AgentDriver(
+                model_client=transport, audit_observer=audit, clock=clock, random=lambda low, high: high,
+                prompt_releases=driver_releases(), output_schemas=driver_schemas(),
+                retry_policy=RetryPolicy(base_delay=0.25, max_delay=4.0, max_attempts=3), circuit_breaker=breaker,
+                fallback_policy=FallbackPolicy((ModelTier.SOL, ModelTier.TERRA, ModelTier.LUNA)),
+                model_costs={ModelTier.SOL: 0.10, ModelTier.TERRA: 0.05, ModelTier.LUNA: 0.01},
+                attempt_observer=attempt_observer,
+            )
+
+        dependencies = ProductionDependencies(
+            settings=BackendSettings(environment="test"), driver_factory=driver_factory,
+            audit_writer=_cast(Any, audit), memory_repository=None, embedding_client=None,
+            completion_hook=lambda *_args: None,
+            prompt_release_manager=SimpleNamespace(current=lambda: SimpleNamespace(release_digest="0" * 64)),
+            clock=clock.now, workflow_factory=CoordinatedWorkflow)
+        clock.sleeps = []
+        error = ""
+        workflow_result = None
+        try:
+            workflow_result = ProductionWorkflowApplication(lambda: dependencies).execute_workflow(
+                faults.workflow_request(case, salt=f"chaos-{fault}-{index}")).result
+        except Exception as exc:  # a crash is a failed check, not a harness error
+            error = f"{type(exc).__name__}: {exc}"
+        events = [(event.event_type, event.status) for event in audit.events]
+        rows.append({
+            "fault": plan_fault, "error": error,
+            "final_action": workflow_result.final_action.value if workflow_result else None,
+            "terminal_mode": workflow_result.terminal_mode.value if workflow_result else None,
+            "uncertainty_reason": workflow_result.uncertainty_reason if workflow_result else None,
+            "requests": transport.requests, "injections": len(transport.injections), "sleeps": list(clock.sleeps),
+            "breaker_failures": events.count(("circuit_recorded", "failed")),
+            "breaker_rejections": events.count(("circuit_opened", "open")),
+            "retries": events.count(("retry_scheduled", "rescheduled")),
+            "task_failed": events.count(("task_failed", "failed")),
+            "probes_closed": events.count(("circuit_closed", "completed")),
+            "trace_completed": events.count(("trace_completed", "completed")) + events.count(("trace_completed", "received")),
+            "events": len(events),
+        })
+    open_circuits = sorted(f"{model}/{task}" for (model, task), state in breaker._states.items() if state.status == "open")
+    return {"rows": rows, "open_circuits": open_circuits}
+
+
+def _governed_scenario(fault: str) -> Callable[[Path], ScenarioResult]:
+    transient = fault != "malformed_output"
+
+    def scenario(workdir: Path) -> ScenarioResult:
+        result = ScenarioResult(f"governed_{fault}")
+        started = time.monotonic()
+        outcome = _governed_runs(fault, runs=3, recover=transient)
+        elapsed = time.monotonic() - started
+        rows = outcome["rows"]
+        faulted = [row for row in rows if row["fault"]]
+        recovery = rows[-1] if transient else None
+        sleeps = [delay for row in faulted for delay in row["sleeps"]]
+        if fault == "provider_429":
+            backoff_ok = bool(sleeps) and all(1.0 <= delay <= 4.0 for delay in sleeps)
+            backoff_detail = f"429 Retry-After 1s honoured, capped at 4s: {sleeps}"
+        elif transient:
+            backoff_ok = bool(sleeps) and all(0.0 < delay <= 4.0 for delay in sleeps)
+            backoff_detail = f"retryable provider error backed off {sleeps} (cap 4s)"
+        else:
+            backoff_ok = not sleeps and all(row["retries"] <= row["task_failed"] for row in faulted) \
+                and all(row["task_failed"] for row in faulted)
+            backoff_detail = (f"malformed output repaired once per task, without transport backoff "
+                              f"(retries {[row['retries'] for row in faulted]}, failed tasks "
+                              f"{[row['task_failed'] for row in faulted]})")
+        result.check("backoff", backoff_ok, backoff_detail)
+        failures = [row["breaker_failures"] for row in faulted]
+        rejections = [row["breaker_rejections"] for row in faulted]
+        if transient:
+            breaker_ok = (failures[0] == faulted[0]["injections"] and rejections[-1] > 0
+                          and faulted[-1]["requests"] == 0
+                          and recovery is not None and recovery["probes_closed"] > 0 and not recovery["error"]
+                          and recovery["final_action"] in {"long", "no_trade"})
+            breaker_detail = (f"breaker failures per run {failures}, rejections {rejections}: the third run sent "
+                              f"{faulted[-1]['requests']} provider requests; after the cool-down a probe closed "
+                              f"{recovery['probes_closed'] if recovery else 0} circuit(s) and the clean run decided "
+                              f"{recovery['final_action'] if recovery else '-'}")
+        else:
+            breaker_ok = sum(failures) == 0 and sum(rejections) == 0 and not outcome["open_circuits"]
+            breaker_detail = (f"malformed output is a logic fault: 0 breaker failures ({failures}), no circuit "
+                              "opened, the provider stays admitted")
+        result.check("breaker", breaker_ok, breaker_detail)
+        safe = all(not row["error"] and row["final_action"] == "no_trade" and row["terminal_mode"] != "playbook"
+                   and row["uncertainty_reason"] for row in faulted)
+        result.check("safe_degradation", safe,
+                     f"every faulted run ended safe: {[(row['final_action'], row['terminal_mode']) for row in faulted]}"
+                     f" ({faulted[0]['uncertainty_reason']})")
+        bounded = (all(row["requests"] <= 12 and row["events"] < 200 for row in rows) and elapsed < 30.0)
+        result.check("bounded", bounded,
+                     f"provider requests per run {[row['requests'] for row in rows]} (<= 12), "
+                     f"audit events {[row['events'] for row in rows]}; {elapsed:.2f}s")
+        chain = all(row["trace_completed"] >= 1 for row in rows) and all(
+            (row["breaker_failures"] or row["breaker_rejections"]) if transient else row["task_failed"]
+            for row in faulted)
+        result.check("failure_chain", chain,
+                     "audit trail of each run records the failed attempts / rejections and the trace completion")
+        return result
+
+    scenario.__name__ = f"scenario_governed_{fault}"
+    return scenario
 
 
 def scenario_event_bus_truncation(workdir: Path) -> ScenarioResult:
@@ -691,6 +1097,12 @@ SCENARIOS: Dict[str, Callable[[Path], ScenarioResult]] = {
     "process_kill_mid_order": scenario_process_kill_mid_order,
     "stale_market_data": scenario_stale_market_data,
     "event_bus_truncation": scenario_event_bus_truncation,
+    "provider_failed_response": scenario_provider_failed_response,
+    # REL-03 on the governed path: the evaluation fault injection against the real workflow.
+    "governed_provider_timeout": _governed_scenario("provider_timeout"),
+    "governed_provider_429": _governed_scenario("provider_429"),
+    "governed_provider_5xx": _governed_scenario("provider_5xx"),
+    "governed_malformed_output": _governed_scenario("malformed_output"),
 }
 
 
