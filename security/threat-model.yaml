@@ -693,8 +693,8 @@ threats:
       - "order:HyperliquidExecutor.place_reduce_only_limit_order"
       - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
       - "order:HyperliquidExecutor.reduce_position"
-      - "order:HyperliquidHedgeExecutor.close_hedge"
-      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:FundingHedgeGateway._open_hedge"
+      - "order:FundingHedgeGateway._send_ioc"
       - "order:WebTradeService.update_isolated_margin"
       - "authority:exchange"
       - "authority:exchange.read"
@@ -1079,8 +1079,8 @@ threats:
       - "order:HyperliquidExecutor.place_reduce_only_limit_order"
       - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
       - "order:HyperliquidExecutor.reduce_position"
-      - "order:HyperliquidHedgeExecutor.close_hedge"
-      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:FundingHedgeGateway._open_hedge"
+      - "order:FundingHedgeGateway._send_ioc"
       - "order:WebTradeService.update_isolated_margin"
       - "env:RISK_*"
       - "env:MAX_PLANNED_LOSS_*"
@@ -1105,8 +1105,8 @@ threats:
       - "order:HyperliquidExecutor.place_reduce_only_limit_order"
       - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
       - "order:HyperliquidExecutor.reduce_position"
-      - "order:HyperliquidHedgeExecutor.close_hedge"
-      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:FundingHedgeGateway._open_hedge"
+      - "order:FundingHedgeGateway._send_ioc"
       - "order:WebTradeService.update_isolated_margin"
       - "model:claude-haiku-5-5"
       - "model:claude-opus-5-5"
@@ -1183,8 +1183,8 @@ threats:
       - "order:HyperliquidExecutor.place_reduce_only_limit_order"
       - "order:HyperliquidExecutor.place_reduce_only_tpsl_order"
       - "order:HyperliquidExecutor.reduce_position"
-      - "order:HyperliquidHedgeExecutor.close_hedge"
-      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:FundingHedgeGateway._open_hedge"
+      - "order:FundingHedgeGateway._send_ioc"
       - "order:WebTradeService.update_isolated_margin"
       - "authority:exchange.trade"
     controls: [C-DRILL-LINEAGE]
@@ -1197,8 +1197,8 @@ threats:
     stride: elevation_of_privilege
     title: Two traders on one account, or a hedge executor, bypass the shared limits
     surfaces:
-      - "order:HyperliquidHedgeExecutor.close_hedge"
-      - "order:HyperliquidHedgeExecutor.open_hedge"
+      - "order:FundingHedgeGateway._open_hedge"
+      - "order:FundingHedgeGateway._send_ioc"
       - "order:WebTradeService.update_isolated_margin"
       - "env:FUNDING_*"
       - "secret:FUNDING_HEDGE_SECRET_KEY"
@@ -1212,6 +1212,11 @@ threats:
     tests:
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_second_trader_on_same_account_is_refused
       - pytest:funding_fee_avoidance/tests/test_executor.py
+      - pytest:market_agent_test_bundle/tests/test_p7_funding_gateway.py::test_a_halt_set_in_redis_blocks_a_hedge_open_but_not_a_close
+      - pytest:market_agent_test_bundle/tests/test_p7_funding_gateway.py::test_limits_come_from_the_security_policy
+      - pytest:market_agent_test_bundle/tests/test_p7_funding_gateway.py::test_every_hedge_order_is_journaled_in_the_hedge_accounts_journal
+      - pytest:market_agent_test_bundle/tests/test_p7_funding_gateway.py::test_hedge_guard_state_and_halt_are_per_account
+      - pytest:market_agent_test_bundle/tests/test_p7_single_order_path.py::test_no_sdk_exchange_import_outside_the_execution_gateway
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_second_host_is_blocked_while_the_lease_is_held
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_standby_takes_over_after_expiry_with_a_newer_token
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_stale_holders_orders_are_refused_by_fencing_exits_included

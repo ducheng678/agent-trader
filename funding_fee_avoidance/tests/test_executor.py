@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
@@ -16,8 +17,34 @@ DEADLINE = datetime(2099, 1, 1, tzinfo=timezone.utc)
 
 
 class Reader:
+    """Read-only info the gateway's pre-trade guard needs (hedge equity, mark price)."""
+
     account_address = PRIMARY
     base = "https://example.test"
+
+    def __init__(self, equity="1000", mark="100", position="0"):
+        self.equity = equity
+        self.mark = mark
+        self.position = position
+        self.info_calls = []
+
+    def post_info(self, payload):
+        self.info_calls.append(dict(payload))
+        if payload["type"] == "clearinghouseState":
+            assert payload["user"] == HEDGE, "the guard reads the hedge account, never the primary"
+            positions = []
+            if payload.get("dex") == "xyz" and self.position != "0":
+                positions = [{"position": {"coin": "xyz:SKHX", "szi": self.position}}]
+            return {"marginSummary": {"accountValue": self.equity}, "assetPositions": positions}
+        if payload["type"] == "metaAndAssetCtxs":
+            return [{"universe": [{"name": "xyz:SKHX"}]}, [{"markPx": self.mark}]]
+        if payload["type"] == "orderStatus":
+            return {"status": "unknownOid"}
+        raise AssertionError(f"unexpected info request {payload}")
+
+
+def env(**extra):
+    return {**os.environ, "FUNDING_HEDGE_SECRET_KEY": "secret", **extra}
 
 
 class Wallet:
@@ -92,7 +119,7 @@ def test_subaccount_executor_routes_actions_with_vault_address_only_to_hedge():
         Reader(),
         exchange_factory=factory,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
     cloid = stable_cloid("cycle", "open:1")
     result = executor.open_hedge(
@@ -127,7 +154,7 @@ def test_close_uses_sdk_reduce_only_market_close_boundary():
         Reader(),
         exchange_factory=lambda *args, **kwargs: fake,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
 
     executor.close_hedge(
@@ -155,7 +182,7 @@ def test_independent_wallet_signer_must_equal_hedge_address():
         Reader(),
         exchange_factory=lambda *args, **kwargs: FakeExchange(),
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
 
     with pytest.raises(RuntimeError, match="signer does not match"):
@@ -179,7 +206,7 @@ def test_leverage_configuration_failure_blocks_open_order():
         Reader(),
         exchange_factory=lambda *args, **kwargs: fake,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
 
     with pytest.raises(RuntimeError, match="failed to set hedge leverage"):
@@ -199,7 +226,7 @@ def test_expired_submit_deadline_blocks_position_changing_order():
         Reader(),
         exchange_factory=lambda *args, **kwargs: fake,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
 
     with pytest.raises(RuntimeError, match="deadline"):
@@ -231,7 +258,7 @@ def test_close_loads_active_hip3_dex_even_after_symbol_removed_from_allowlist():
         Reader(),
         exchange_factory=factory,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret"},
+        env=env(),
     )
     executor.close_hedge(
         "xyz:SKHX",
@@ -251,7 +278,7 @@ def _executor_with(env_extra, fake, cfg=None):
         Reader(),
         exchange_factory=lambda *args, **kwargs: fake,
         wallet_factory=lambda secret: Wallet(),
-        env={"FUNDING_HEDGE_SECRET_KEY": "secret", **env_extra},
+        env=env(**env_extra),
     )
 
 
@@ -262,8 +289,9 @@ def test_open_hedge_is_blocked_while_trading_is_halted_but_close_is_not(tmp_path
     HaltSwitch(halt_path).halt("drill")
     fake = FakeExchange()
     executor = _executor_with({"TRADING_HALT_PATH": str(halt_path)}, fake)
-    with pytest.raises(RuntimeError, match="trading halted"):
-        executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:1"), submit_deadline=DEADLINE)
+    result = executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:1"), submit_deadline=DEADLINE)
+    assert result.accepted is False
+    assert "trading halted" in result.error.lower()
     assert fake.calls == []
     executor.close_hedge("xyz:SKHX", Decimal("-2"), Decimal("2"), stable_cloid("c", "close:1"))
     assert fake.calls, "closing a hedge must still work during a halt"
@@ -278,6 +306,7 @@ def test_open_hedge_respects_the_shared_leverage_cap(tmp_path):
         fake,
         cfg=replace(config(), assumed_hedge_leverage=Decimal("5")),
     )
-    with pytest.raises(RuntimeError, match="RISK_MAX_LEVERAGE"):
-        executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:2"), submit_deadline=DEADLINE)
+    result = executor.open_hedge("xyz:SKHX", Decimal("-2"), stable_cloid("c", "open:2"), submit_deadline=DEADLINE)
+    assert result.accepted is False
+    assert "exceeds cap 3" in result.error
     assert fake.calls == []

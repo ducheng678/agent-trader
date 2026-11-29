@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 566,
+  "env": 568,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -848,6 +848,12 @@
   "env:FUNDING_HEDGE_RISK_BUFFER_RATE": [
    "funding_fee_avoidance/config.py"
   ],
+  "env:FUNDING_HEDGE_SIGNER": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "env:FUNDING_HEDGE_SIGNER_SOCKET": [
+   "market_agent/execution/gateway/funding.py"
+  ],
   "env:FUNDING_HEDGE_SLIPPAGE_RATE_PER_ORDER": [
    "funding_fee_avoidance/config.py"
   ],
@@ -1449,19 +1455,19 @@
    "market_agent/calibration.py"
   ],
   "env:ORDER_JOURNAL_ANCHOR_PATH": [
-   "market_agent/execution/order_journal.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:ORDER_JOURNAL_ENABLED": [
    "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_KEY_FILE": [
-   "market_agent/execution/order_journal.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:ORDER_JOURNAL_PATH": [
-   "market_agent/execution/order_journal.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:ORDER_JOURNAL_SHIP_CURSOR_PATH": [
-   "market_agent/execution/order_journal.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:ORDER_JOURNAL_SHIP_DIR": [
    "market_agent/execution/order_journal.py"
@@ -1653,7 +1659,7 @@
    "market_agent/risk_session/resting_orders.py"
   ],
   "env:RISK_GUARD_STATE_PATH": [
-   "market_agent/execution/risk_guard.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:RISK_LOOP_THREAD_ENABLED": [
    "unified_market_agent.py"
@@ -1929,7 +1935,7 @@
    "market_agent/ops/exit_gate/operators.py"
   ],
   "env:TRADER_LEASE_BACKEND": [
-   "market_agent/execution/lease.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "env:TRADER_LEASE_REDIS_URL": [
    "market_agent/execution/lease.py"
@@ -2284,6 +2290,12 @@
    "config/model_policy.json",
    "market_agent/backend/settings.py (MARKET_AGENT_EMBEDDING_MODEL_ID)"
   ],
+  "order:FundingHedgeGateway._open_hedge": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "order:FundingHedgeGateway._send_ioc": [
+   "market_agent/execution/gateway/funding.py"
+  ],
   "order:HyperliquidExecutor._add_isolated_margin_if_needed": [
    "market_agent/execution/gateway/orders.py"
   ],
@@ -2313,12 +2325,6 @@
   ],
   "order:HyperliquidExecutor.reduce_position": [
    "market_agent/execution/gateway/orders.py"
-  ],
-  "order:HyperliquidHedgeExecutor.close_hedge": [
-   "funding_fee_avoidance/executor.py"
-  ],
-  "order:HyperliquidHedgeExecutor.open_hedge": [
-   "funding_fee_avoidance/executor.py"
   ],
   "order:WebTradeService.update_isolated_margin": [
    "web_trade/backend/web_trade/service.py"
@@ -2468,7 +2474,7 @@
    "cross_asset/trend_fetcher.py"
   ],
   "secret:FUNDING_HEDGE_SECRET_KEY": [
-   "funding_fee_avoidance/executor.py"
+   "market_agent/execution/gateway/funding.py"
   ],
   "secret:GITHUB_TOKEN": [
    "market_agent/security/incident_pipeline.py"
