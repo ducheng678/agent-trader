@@ -106,6 +106,20 @@ class _Clock:
         return None
 
 
+# Specialists that run in parallel in the dispatch phase.
+_PARALLEL_SPECIALIST_NODES = frozenset({"event_filter", "fundamental", "market_context", "technical"})
+
+
+def _fault_target(book: ScriptBook, case_id: str) -> str | None:
+    """The output schema a case's provider faults are pinned to (``None``: no scripted specialist)."""
+    from market_agent.evaluation.scripted_provider import NODE_BY_SCHEMA
+
+    scripted = set(book.cases.get(case_id, {})) | set(book.defaults)
+    candidates = sorted(schema for schema, node in NODE_BY_SCHEMA.items()
+                        if node in _PARALLEL_SPECIALIST_NODES and node in scripted)
+    return candidates[0] if candidates else None
+
+
 def _option(options: Mapping[str, Any] | None, name: str, default: Any = None) -> Any:
     return default if options is None else options.get(name, default)
 
@@ -186,6 +200,13 @@ def scripted_executor(options: Mapping[str, Any] | None = None) -> WorkflowCaseE
     def before_run(case: EvaluationCaseV2, trace_id: str, built: BuiltRequest) -> None:
         # Provider faults are applied by the FaultScriptClient, never twice.
         provider.register(trace_id, ScriptContext(case_id=case.case_id, source_map=built.evidence_to_source))
+        if built.provider_faults:
+            # Reproducible runs: the parallel specialists would otherwise race
+            # for the fault script, so pin it to the case's first scripted
+            # specialist (by schema id) and fail that node's first attempts.
+            target = _fault_target(book, case.case_id)
+            if target is not None:
+                faults.pin(trace_id, (target,))
 
     # No cache, memory writer or tool dispatcher is wired here, so no
     # audit-backed attack outcome is observable in this composition.

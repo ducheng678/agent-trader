@@ -8,7 +8,11 @@ order, and a repeated entry means a repeated failure:
   :class:`FaultScriptClient`, the wrapper both executors put around their
   model client. ``("provider_429", "provider_429")`` fails the first two model
   attempts of the run, whichever node and tier they belong to, and every later
-  call reaches the real (or scripted) provider;
+  call reaches the real (or scripted) provider. Specialists run in parallel,
+  so "the first attempts" would depend on thread scheduling; a composition
+  that needs reproducible runs pins the script to one output schema
+  (``register(..., targets=(schema_id,))``): the faults then fail that
+  node's first attempts, whatever order the parallel calls arrive in;
 * data faults rewrite the inputs before the request is built
   (:func:`apply_data_faults`): ``stale_market_data`` moves the market snapshot
   (and the ``market_data`` evidence items) back by
@@ -68,17 +72,29 @@ class FaultScriptRegistry:
     def __init__(self) -> None:
         self._scripts: dict[str, list[str]] = {}
         self._injected: dict[str, list[str]] = {}
+        self._targets: dict[str, frozenset[str]] = {}
         self._lock = Lock()
 
-    def register(self, trace_id: str, faults: Iterable[str]) -> None:
+    def register(self, trace_id: str, faults: Iterable[str], *, targets: Iterable[str] = ()) -> None:
+        """Register the run's provider faults; ``targets`` limits them to those output schemas."""
         with self._lock:
             self._scripts[trace_id] = [item for item in faults if item in PROVIDER_FAULTS]
             self._injected[trace_id] = []
+            self._targets[trace_id] = frozenset(targets)
 
-    def next_fault(self, trace_id: str) -> str | None:
+    def pin(self, trace_id: str, targets: Iterable[str]) -> None:
+        """Pin an already registered script to ``targets`` (before the run's first model call)."""
+        with self._lock:
+            if trace_id in self._scripts:
+                self._targets[trace_id] = frozenset(targets)
+
+    def next_fault(self, trace_id: str, schema_id: str | None = None) -> str | None:
         with self._lock:
             script = self._scripts.get(trace_id)
             if not script:
+                return None
+            targets = self._targets.get(trace_id)
+            if targets and schema_id not in targets:
                 return None
             fault = script.pop(0)
             self._injected.setdefault(trace_id, []).append(fault)
@@ -91,6 +107,7 @@ class FaultScriptRegistry:
     def release(self, trace_id: str) -> tuple[str, ...]:
         with self._lock:
             self._scripts.pop(trace_id, None)
+            self._targets.pop(trace_id, None)
             return tuple(self._injected.pop(trace_id, ()))
 
 
@@ -108,7 +125,7 @@ class FaultScriptClient:
         return self._inner
 
     def invoke(self, request: Any) -> Any:
-        fault = self._registry.next_fault(request.trace_id)
+        fault = self._registry.next_fault(request.trace_id, getattr(request, "output_schema_id", None))
         if fault is None:
             return self._inner.invoke(request)
         if fault == "provider_timeout":

@@ -44,3 +44,24 @@ def test_canonical_observation_orders_parallel_outputs_and_normalises_verdict_id
     assert canonical_observation(base) != canonical_observation({**base, "action": "short"})
     # Runtime values are untouched.
     assert base["route_history"][-1].startswith("guardian_verdict:sv-")
+
+
+def test_pinned_fault_script_ignores_parallel_arrival_order():
+    from market_agent.workflow_eval_v2_faults import FaultScriptRegistry
+
+    for order in (("workflow.technical.v1", "workflow.event_filter.v1"),
+                  ("workflow.event_filter.v1", "workflow.technical.v1")):
+        registry = FaultScriptRegistry()
+        registry.register("t", ("provider_timeout",))
+        registry.pin("t", ("workflow.event_filter.v1",))
+        taken = {schema: registry.next_fault("t", schema) for schema in order}
+        assert taken == {"workflow.event_filter.v1": "provider_timeout", "workflow.technical.v1": None}
+        assert registry.injected("t") == ("provider_timeout",)
+
+
+def test_scripted_fault_target_is_the_first_scripted_specialist():
+    from market_agent.evaluation.factories import _fault_target
+    from market_agent.evaluation.scripted_provider import ScriptBook
+
+    book = ScriptBook.from_file(SMOKE / "scripts.json")
+    assert _fault_target(book, "smoke-resilience-timeout") == "workflow.event_filter.v1"
