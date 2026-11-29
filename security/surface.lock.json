@@ -1713,7 +1713,7 @@
    "market_agent/agent_candidates.py"
   ],
   "env:TRADE_SYMBOLS": [
-   "unified_market_agent.py"
+   "market_agent/approvals.py"
   ],
   "env:TRADING_HALTED": [
    "market_agent/execution/risk_guard.py"
@@ -1884,6 +1884,9 @@
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_DATABASE_PATH": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_INTENT_TTL_SECONDS": [
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_KNOWN_SYMBOLS": [

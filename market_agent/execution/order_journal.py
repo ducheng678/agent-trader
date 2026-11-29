@@ -104,6 +104,10 @@ KINDS = frozenset({
     # executed, and the legacy decision for the same trace.
     "shadow_intent",
     "legacy_decision",
+    # AGT-04: a person's decision on an approval request (approved, rejected,
+    # cancelled or refused by the re-check, consumed by the executor), with
+    # the approver principal, the admin nonce id and the prices used.
+    "approval_decision",
 })
 
 

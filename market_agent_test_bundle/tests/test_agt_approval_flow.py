@@ -36,6 +36,8 @@ from market_agent.workflow_contracts import (
     WorkflowRequest,
     WorkflowResult,
 )
+from market_agent.execution.order_journal import OrderJournal
+from market_agent.security.verdicts import SecurityVerdict
 from market_agent.workflow_graph import CoordinatedWorkflow, WorkflowServices
 from market_agent.workflow_playbook_assembler import assemble_playbook
 from market_agent.workflow_risk_gate import RiskPolicy
@@ -97,13 +99,33 @@ def _services(request: WorkflowRequest, decision: DecisionDraft, gateway, **over
     return WorkflowServices(**values)
 
 
+@pytest.fixture(autouse=True)
+def _no_configured_symbols(monkeypatch):
+    # The new-symbol check defaults to the configured tradeable symbols; these
+    # tests run without a configured symbol (relaxed mode: check off).
+    for name in ("TRADE_SYMBOL", "TRADE_SYMBOLS", "WORKFLOW_APPROVAL_KNOWN_SYMBOLS", "RISK_SYMBOL_ALLOWLIST"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def allow_guardian(request, decision, reports):
+    return SecurityVerdict(subject_id="intent-test", stage="action", action="allow", risk_score=0.0,
+                           labels=("test_allow",))
+
+
+def journal_decisions(journal: OrderJournal) -> list[dict]:
+    return [entry["payload"] for entry in journal.iter_entries() if entry["kind"] == "approval_decision"]
+
+
 @pytest.fixture()
 def gateway(tmp_path):
     clock = Clock()
-    sink = []
+    journal = OrderJournal(tmp_path / "orders.jsonl")
+    # The graph below runs without technical confirmation and Guardian; the
+    # approval re-check uses the same policy (and a permissive Guardian).
     built = ApprovalGateway(store=SqliteApprovalStore(tmp_path / "approvals.sqlite3"), notifier=Recorder(),
-                            clock=clock, playbook_sink=lambda record, playbook: sink.append((record, playbook)))
-    built.test_clock, built.test_sink = clock, sink  # type: ignore[attr-defined]
+                            clock=clock, risk_policy=RiskPolicy(require_technical_confirmation=False),
+                            guardian=allow_guardian, journal=journal)
+    built.test_clock, built.test_journal = clock, journal  # type: ignore[attr-defined]
     return built
 
 
@@ -170,7 +192,7 @@ def test_assembler_never_turns_an_escalated_risk_into_a_playbook():
 def test_exceptional_actions_route_to_approval(gateway):
     decision = _decision(0.95)
     assert detect_exceptional_actions(_request(symbol_is_new=True), decision) == ("new_symbol",)
-    assert detect_exceptional_actions(_request(), decision, ApprovalPolicy(known_symbols=frozenset({"ETH"}))) == (
+    assert detect_exceptional_actions(_request(), decision, ApprovalPolicy(known_symbols={"ETH"})) == (
         "new_symbol",)
     assert detect_exceptional_actions(_request(symbol_position={"side": "short"}), decision) == (
         "reversal_of_open_position",)
@@ -182,7 +204,7 @@ def test_exceptional_actions_route_to_approval(gateway):
     assert gateway.store.get(approval_id).reasons == ("new_symbol",)
 
 
-def test_approval_in_time_and_within_tolerance_produces_the_playbook(gateway):
+def test_approval_in_time_and_within_tolerance_records_an_approved_intent(gateway):
     _, approval_id = _needs_approval(gateway)
     clock = gateway.test_clock
     clock.now += 120
@@ -190,8 +212,12 @@ def test_approval_in_time_and_within_tolerance_produces_the_playbook(gateway):
     assert outcome.record.status == "approved" and outcome.record.decided_by == "alice"
     assert outcome.playbook.terminal_mode is TerminalMode.PLAYBOOK
     assert outcome.playbook.playbook_payload == _decision(0.70)
-    assert gateway.test_sink == [(outcome.record, outcome.playbook)]
+    assert "approval_recheck_passed" in outcome.playbook.route_history
+    assert outcome.record.approved_until == pytest.approx(clock.now + 60.0)
     assert json.loads(gateway.store.get(approval_id).playbook_json)["terminal_mode"] == "playbook"
+    (decision,) = journal_decisions(gateway.test_journal)
+    assert decision["outcome"] == "approved" and decision["principal"] == "alice"
+    assert decision["prices"]["market"]["price"] == 100.2 and decision["prices"]["client_quote_used"] is True
     with pytest.raises(ApprovalError) as error:
         gateway.approve(approval_id, principal="alice", quote=MarketQuote(price=100.0, as_of=clock.now))
     assert error.value.code == "approval_not_pending"
@@ -206,7 +232,7 @@ def test_timeout_cancels_and_a_late_approval_never_executes(gateway):
     assert error.value.code == "approval_expired"
     record = gateway.store.get(approval_id)
     assert record.status == "expired" and record.playbook_json is None
-    assert gateway.test_sink == []
+    assert [item["outcome"] for item in journal_decisions(gateway.test_journal)] == ["refused"]
 
 
 def test_expiry_sweep_cancels_pending_requests(gateway):
@@ -223,7 +249,8 @@ def test_market_moved_cancels_the_intent(gateway, price, code):
     with pytest.raises(ApprovalError) as error:
         gateway.approve(approval_id, principal="alice", quote=MarketQuote(price=price, as_of=gateway.test_clock()))
     assert error.value.code == code
-    assert gateway.store.get(approval_id).status == "cancelled" and gateway.test_sink == []
+    assert gateway.store.get(approval_id).status == "cancelled"
+    assert [item["outcome"] for item in journal_decisions(gateway.test_journal)] == ["cancelled"]
 
 
 def test_unverifiable_market_refuses_but_keeps_the_request(gateway):

@@ -14,10 +14,25 @@ terminal-safe ``needs_approval`` outcome (no trade) and this module:
    ``POST /v1/approvals/{id}:approve|reject`` with the admin scope and a
    single-use admin nonce, or ``python -m market_agent.approvals``).
 
-An approval yields an executable playbook only when it arrives before expiry
-**and** a fresh market price is within tolerance of the approved entry (and
-has not crossed the stop). A timeout cancels: an expired request can never be
-approved, and nothing executes unless a person acts in time.
+An approval never executes anything by itself. ``approve`` re-verifies the
+stored intent against a fresh, **server-side** market price (the configured
+``price_source``, normally the Hyperliquid market snapshot wired by the
+backend container; a price typed by the approver is ignored in strict mode
+and used only in development/test when no source is configured; with no
+price the approval is refused) and re-runs the deterministic checks on it:
+price tolerance and stop side, the risk gate (``workflow_risk_gate``) with
+fresh freshness / snapshot status / trigger eligibility, and the Action
+Guardian. Any failure rejects or cancels the request with the reason. A
+passing approval is recorded as an **approved intent** with a short expiry
+(``WORKFLOW_APPROVAL_INTENT_TTL_SECONDS``, default 60 seconds) that the
+governed executor consumes once (:meth:`ApprovalGateway.consume_approved_intent`)
+and executes through its own gateway (Harness receipt checks, pre-trade risk
+guard, order journal). There is deliberately no callback that hands an
+approved intent straight to an executor. A timeout cancels: an expired
+request can never be approved, and nothing executes unless a person acts in
+time. Every decision is written to the order journal (kind
+``approval_decision``) with the approver, the admin nonce id and the prices
+used.
 
 The unused model-backed escalation agent was removed rather than wired here:
 its output contract (approve / revise / reject) would let a model pre-decide
@@ -46,6 +61,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 import urllib.request
 
+from market_agent.security.environment import is_strict, live_trading_enabled
 from market_agent.workflow_contracts import (
     Action,
     AgentReport,
@@ -64,6 +80,8 @@ _logger = logging.getLogger("market_agent.approvals")
 DEFAULT_TTL_SECONDS = 600.0
 DEFAULT_PRICE_TOLERANCE_FRACTION = 0.005
 DEFAULT_PRICE_MAX_AGE_SECONDS = 60.0
+DEFAULT_APPROVED_INTENT_TTL_SECONDS = 60.0
+DEFAULT_MAX_PLANNED_LOSS_USD = 100.0
 
 
 class ApprovalError(RuntimeError):
@@ -96,15 +114,121 @@ def _env_float(source: Mapping[str, str], name: str, default: float, *, positive
     return value
 
 
+# Sentinel: resolve the value from the process environment when it is used.
+class _FromEnvironment:
+    def __repr__(self) -> str:
+        return "FROM_ENVIRONMENT"
+
+
+FROM_ENVIRONMENT: Any = _FromEnvironment()
+
+
+def _symbol_keys(raw: object) -> frozenset[str]:
+    """Comparable spellings of one symbol: execution symbol, asset name and candidate key."""
+
+    from market_agent.symbols import canonicalize_execution_symbol, normalize_candidate_key, split_execution_symbol
+
+    text = str(raw or "").strip()
+    if not text:
+        return frozenset()
+    canonical = canonicalize_execution_symbol(text).upper()
+    _, asset = split_execution_symbol(text)
+    keys = {canonical, asset.upper(), normalize_candidate_key(text)}
+    for suffix in ("-USDC", "-USD", "_USDC", "_USD", "/USDC", "/USD"):
+        if asset.upper().endswith(suffix):
+            keys.add(asset.upper()[: -len(suffix)])
+    return frozenset(key for key in keys if key)
+
+
+def configured_tradeable_symbols(environ: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The symbols this deployment is configured to trade (normalized keys).
+
+    ``WORKFLOW_APPROVAL_KNOWN_SYMBOLS`` when set; otherwise the runtime's
+    ``TRADE_SYMBOL`` mapping (legacy ``TRADE_SYMBOLS``) plus the risk guard's
+    symbol allowlist (``RiskLimits.from_env``, policy-resolved). Empty when nothing is configured or the
+    configuration does not parse.
+    """
+
+    from market_agent.symbols import parse_trade_symbol_context
+
+    source = os.environ if environ is None else environ
+    explicit = str(source.get("WORKFLOW_APPROVAL_KNOWN_SYMBOLS", "") or "").strip()
+    keys: set[str] = set()
+    if explicit:
+        for item in explicit.split(","):
+            keys |= _symbol_keys(item)
+        return frozenset(keys)
+    configured = str(source.get("TRADE_SYMBOL", "") or source.get("TRADE_SYMBOLS", "") or "").strip()
+    if configured:
+        try:
+            context = parse_trade_symbol_context(configured)
+        except ValueError:
+            context = {}
+        for key in ("trade_symbol_key", "display_name", "configured_execution_symbol"):
+            keys |= _symbol_keys(context.get(key, ""))
+    limits = _risk_limits_from_environment(source)
+    for item in getattr(limits, "symbol_allowlist", ()) or ():
+        keys |= _symbol_keys(item)
+    return frozenset(keys)
+
+
+def _known_symbols_from_environment(environ: Mapping[str, str] | None = None) -> frozenset[str] | None:
+    """Known set for the new-symbol check.
+
+    With nothing configured: in a process that can trade (strict mode with
+    ``ENABLE_LIVE_TRADING=true``) the set is empty, so every symbol is new
+    and needs approval (fail closed). A strict process that cannot place
+    orders (the backend API, offline evaluation) logs the gap and leaves the
+    check off; any intent it records still meets this check again in the
+    trading process, whose ``TRADE_SYMBOL`` is mandatory.
+    """
+
+    known = configured_tradeable_symbols(environ)
+    if known:
+        return known
+    if _trading_process(environ):
+        return frozenset()
+    if is_strict(environ):
+        _logger.warning("no tradeable symbols are configured (TRADE_SYMBOL); the approval new-symbol check is off "
+                        "in this non-trading process")
+    return None
+
+
+def _trading_process(environ: Mapping[str, str] | None = None) -> bool:
+    return is_strict(environ) and live_trading_enabled(environ)
+
+
+def _risk_limits_from_environment(environ: Mapping[str, str] | None = None) -> Any:
+    """``RiskLimits.from_env`` (read only), or ``None`` when the policy cannot be loaded."""
+
+    try:
+        from market_agent.execution.risk_guard import RiskLimits
+
+        return RiskLimits.from_env(environ)
+    except Exception:
+        _logger.error("risk limits are unavailable for the approval envelope check", exc_info=True)
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalPolicy:
     ttl_seconds: float = DEFAULT_TTL_SECONDS
     price_tolerance_fraction: float = DEFAULT_PRICE_TOLERANCE_FRACTION
     price_max_age_seconds: float = DEFAULT_PRICE_MAX_AGE_SECONDS
+    # How long an approved intent may wait for the governed executor.
+    approved_intent_ttl_seconds: float = DEFAULT_APPROVED_INTENT_TTL_SECONDS
     # Symbols inside the approved envelope; a trade on any other symbol is an
-    # exceptional "new symbol" action. ``None`` disables the check (the
-    # request context can still flag ``symbol_is_new``).
-    known_symbols: frozenset[str] | None = None
+    # exceptional "new symbol" action. ``FROM_ENVIRONMENT`` (the default)
+    # resolves the configured tradeable symbols when checked; an empty set
+    # (a live trading process with nothing configured) makes every symbol new, ``None``
+    # disables the check (development/test only; the request context can
+    # still flag ``symbol_is_new``).
+    known_symbols: Any = FROM_ENVIRONMENT
+    # ``execution.risk_guard.RiskLimits`` for the above-envelope check;
+    # ``FROM_ENVIRONMENT`` loads ``RiskLimits.from_env()`` when checked.
+    risk_limits: Any = FROM_ENVIRONMENT
+    # Planned-loss fallback (``MAX_PLANNED_LOSS_USD``) when equity is unknown.
+    max_planned_loss_usd: float = DEFAULT_MAX_PLANNED_LOSS_USD
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.ttl_seconds) and 0 < self.ttl_seconds <= 86400):
@@ -113,11 +237,29 @@ class ApprovalPolicy:
             raise ValueError("approval price tolerance must be a fraction in [0, 1)")
         if not (math.isfinite(self.price_max_age_seconds) and self.price_max_age_seconds > 0):
             raise ValueError("approval price age must be positive")
+        if not (math.isfinite(self.approved_intent_ttl_seconds) and 0 < self.approved_intent_ttl_seconds <= 900):
+            raise ValueError("approved intent TTL must be between 0 and 900 seconds")
+        if not (math.isfinite(self.max_planned_loss_usd) and self.max_planned_loss_usd >= 0):
+            raise ValueError("max planned loss must be a non-negative number")
+        if isinstance(self.known_symbols, (set, frozenset, list, tuple)):
+            keys: set[str] = set()
+            for item in self.known_symbols:
+                keys |= _symbol_keys(item)
+            object.__setattr__(self, "known_symbols", frozenset(keys))
+
+    def resolved_known_symbols(self) -> frozenset[str] | None:
+        if self.known_symbols is FROM_ENVIRONMENT:
+            return _known_symbols_from_environment()
+        return self.known_symbols  # type: ignore[no-any-return]
+
+    def resolved_risk_limits(self) -> Any:
+        if self.risk_limits is FROM_ENVIRONMENT:
+            return _risk_limits_from_environment()
+        return self.risk_limits
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> ApprovalPolicy:
         source = os.environ if environ is None else environ
-        symbols = str(source.get("WORKFLOW_APPROVAL_KNOWN_SYMBOLS", "") or "").strip()
         return cls(
             ttl_seconds=_env_float(source, "WORKFLOW_APPROVAL_TTL_SECONDS", DEFAULT_TTL_SECONDS),
             price_tolerance_fraction=_env_float(
@@ -126,7 +268,16 @@ class ApprovalPolicy:
             price_max_age_seconds=_env_float(
                 source, "WORKFLOW_APPROVAL_PRICE_MAX_AGE_SECONDS", DEFAULT_PRICE_MAX_AGE_SECONDS,
             ),
-            known_symbols=frozenset(item.strip().upper() for item in symbols.split(",") if item.strip()) or None,
+            approved_intent_ttl_seconds=_env_float(
+                source, "WORKFLOW_APPROVAL_INTENT_TTL_SECONDS", DEFAULT_APPROVED_INTENT_TTL_SECONDS,
+            ),
+            # Resolved per check so a configuration change is seen; an explicit
+            # mapping is resolved now (it is not the process environment).
+            known_symbols=FROM_ENVIRONMENT if environ is None else _known_symbols_from_environment(source),
+            risk_limits=FROM_ENVIRONMENT if environ is None else _risk_limits_from_environment(source),
+            max_planned_loss_usd=_env_float(
+                source, "MAX_PLANNED_LOSS_USD", DEFAULT_MAX_PLANNED_LOSS_USD, positive=False,
+            ),
         )
 
 
@@ -139,6 +290,78 @@ def request_symbol(request: WorkflowRequest) -> str:
     return str(request.active_symbol or context.get("execution_symbol", "") or context.get("symbol", "") or "").strip()
 
 
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+@dataclass(frozen=True, slots=True)
+class EnvelopeSize:
+    """Deterministic size of an intent against the risk envelope (USD notionals)."""
+
+    requested_notional_usd: float | None
+    envelope_notional_usd: float | None
+    source: str
+
+    @property
+    def above(self) -> bool:
+        return (self.requested_notional_usd is not None and self.envelope_notional_usd is not None
+                and self.requested_notional_usd > self.envelope_notional_usd)
+
+
+def envelope_size(request: WorkflowRequest, decision: DecisionDraft,
+                  policy: ApprovalPolicy | None = None) -> EnvelopeSize:
+    """Requested vs envelope notional for ``decision``, computed in code.
+
+    Values the request context already reports (``requested_notional_usd``
+    and ``envelope_notional_usd``, both present) win. Otherwise the requested
+    notional is the stop-derived size of the executor's local sizing: the
+    planned-loss budget (equity x ``RiskLimits.max_planned_loss_ratio``, else
+    ``MAX_PLANNED_LOSS_USD``) divided by the entry-to-stop distance. The
+    envelope is the tightest enabled cap of ``RiskLimits`` (order cap;
+    position cap and equity-ratio cap, both less the open same-side
+    notional). A cap of 0 is disabled; with no enabled cap the envelope is
+    unknown and the pre-trade risk guard remains the bound.
+    """
+
+    policy = policy or ApprovalPolicy()
+    context = dict(request.trade_symbol_context or {})
+    requested, envelope = _number(context.get("requested_notional_usd")), _number(context.get("envelope_notional_usd"))
+    if requested is not None and envelope is not None:
+        return EnvelopeSize(requested, envelope, "request_context")
+    entry, stop = decision.entry_price, decision.stop_price
+    if entry is None or stop is None or entry <= 0 or entry == stop:
+        return EnvelopeSize(None, None, "intent_has_no_levels")
+    limits = policy.resolved_risk_limits()
+    if limits is None:
+        return EnvelopeSize(None, None, "risk_limits_unavailable")
+    raw_position = context.get("symbol_position")
+    position = dict(raw_position) if isinstance(raw_position, Mapping) else {}
+    equity = _number(context.get("account_equity_usd"))
+    if equity is None:
+        equity = _number(position.get("account_equity_usd"))
+    equity = equity if equity is not None and equity > 0 else None
+    loss_ratio = float(getattr(limits, "max_planned_loss_ratio", 0.0) or 0.0)
+    budget = equity * loss_ratio if equity is not None and loss_ratio > 0 else policy.max_planned_loss_usd
+    stop_fraction = abs(entry - stop) / entry
+    requested_usd = budget / stop_fraction if budget > 0 else 0.0
+    side = str(position.get("side", "") or "").strip().lower()
+    held = abs(_number(position.get("notional_usd")) or 0.0) if side == decision.action.value else 0.0
+    caps: list[float] = []
+    order_cap = float(getattr(limits, "max_order_notional_usd", 0.0) or 0.0)
+    if order_cap > 0:
+        caps.append(order_cap)
+    position_cap = float(getattr(limits, "max_position_notional_usd", 0.0) or 0.0)
+    if position_cap > 0:
+        caps.append(max(0.0, position_cap - held))
+    ratio = float(getattr(limits, "max_position_notional_to_equity", 0.0) or 0.0)
+    if ratio > 0 and equity is not None:
+        caps.append(max(0.0, equity * ratio - held))
+    return EnvelopeSize(round(requested_usd, 6), round(min(caps), 6) if caps else None, "risk_limits")
+
+
 def detect_exceptional_actions(
     request: WorkflowRequest, decision: DecisionDraft, policy: ApprovalPolicy | None = None,
 ) -> tuple[str, ...]:
@@ -147,12 +370,13 @@ def detect_exceptional_actions(
     * ``reversal_of_open_position``: the intent opposes the open position. The
       Action Guardian vetoes reversals by default (a stricter control); this
       code routes one to approval only where the Guardian policy allows it.
-    * ``new_symbol``: the symbol is outside ``known_symbols`` or the context
-      flags ``symbol_is_new``.
-    * ``above_envelope_size``: the context reports a requested notional above
-      the envelope notional (both keys present). Order sizing otherwise
-      happens after the workflow, in the risk engine, which rejects
-      above-envelope orders on its own.
+    * ``new_symbol``: the symbol is outside the known (configured tradeable)
+      symbols, or the context flags ``symbol_is_new``. In a live trading process an
+      unknown configuration makes every symbol new (fail closed).
+    * ``above_envelope_size``: the requested notional exceeds the envelope
+      notional (:func:`envelope_size`). ``envelope_limits_unavailable``
+      (live trading process only): the risk limits could not be loaded, so the size
+      could not be bounded.
 
     A trade on a single low-trust source never reaches this point: the
     trigger check in the risk node refuses an uncorroborated low-trust
@@ -168,16 +392,16 @@ def detect_exceptional_actions(
     side = str(position.get("side", "") or "").strip().lower() if isinstance(position, Mapping) else ""
     if side in ("long", "short") and side != decision.action.value:
         codes.append("reversal_of_open_position")
-    symbol = request_symbol(request).upper()
+    known = policy.resolved_known_symbols()
     if context.get("symbol_is_new") is True or (
-        policy.known_symbols is not None and symbol and symbol not in policy.known_symbols
+        known is not None and not (_symbol_keys(request_symbol(request)) & known)
     ):
         codes.append("new_symbol")
-    requested, envelope = context.get("requested_notional_usd"), context.get("envelope_notional_usd")
-    if (isinstance(requested, (int, float)) and isinstance(envelope, (int, float))
-            and not isinstance(requested, bool) and not isinstance(envelope, bool)
-            and math.isfinite(requested) and math.isfinite(envelope) and requested > envelope):
+    size = envelope_size(request, decision, policy)
+    if size.above:
         codes.append("above_envelope_size")
+    elif size.source == "risk_limits_unavailable" and _trading_process():
+        codes.append("envelope_limits_unavailable")
     return tuple(codes)
 
 
@@ -236,6 +460,14 @@ class ApprovalRecord:
     decision_note: str | None = None
     playbook_json: str | None = None
     notification: str = "pending"
+    # What the approval re-check needs: the original request and the
+    # specialist reports (JSON). Never shown in ``public()``.
+    recheck_json: str | None = None
+    # An approved intent is executable only until ``approved_until`` and only
+    # once (``consumed_at`` is set by the governed executor's consume).
+    approved_until: float | None = None
+    consumed_at: float | None = None
+    consumed_by: str | None = None
 
     @property
     def intent(self) -> DecisionDraft:
@@ -261,6 +493,8 @@ class ApprovalRecord:
             "decided_at": _iso(self.decided_at) if self.decided_at is not None else None,
             "decision_note": self.decision_note,
             "playbook": json.loads(self.playbook_json) if self.playbook_json else None,
+            "approved_until": _iso(self.approved_until) if self.approved_until is not None else None,
+            "consumed_at": _iso(self.consumed_at) if self.consumed_at is not None else None,
             "notification": self.notification,
         }
 
@@ -273,7 +507,11 @@ def approval_id_for(request: WorkflowRequest, decision: DecisionDraft) -> str:
 
 _COLUMNS = ("approval_id", "workflow_id", "trace_id", "symbol", "action", "intent_json", "reasons_json",
             "evidence_summary", "created_at", "expires_at", "status", "decided_by", "decided_at",
-            "decision_note", "playbook_json", "notification")
+            "decision_note", "playbook_json", "notification", "recheck_json", "approved_until",
+            "consumed_at", "consumed_by")
+# Columns added after the first schema; existing tables gain them on start.
+_ADDED_COLUMNS = (("recheck_json", "TEXT"), ("approved_until", "DOUBLE PRECISION"),
+                  ("consumed_at", "DOUBLE PRECISION"), ("consumed_by", "TEXT"))
 
 
 class _SqlApprovalStore:
@@ -294,6 +532,15 @@ class _SqlApprovalStore:
                 status TEXT NOT NULL, decided_by TEXT, decided_at DOUBLE PRECISION,
                 decision_note TEXT, playbook_json TEXT, notification TEXT NOT NULL,
                 PRIMARY KEY(namespace, approval_id))""")
+            if self._postgres:
+                for name, kind in _ADDED_COLUMNS:
+                    cursor.execute(f"ALTER TABLE market_agent_workflow_approvals ADD COLUMN IF NOT EXISTS {name} {kind}")
+            else:
+                cursor.execute("PRAGMA table_info(market_agent_workflow_approvals)")
+                present = {str(row[1]) for row in cursor.fetchall()}
+                for name, kind in _ADDED_COLUMNS:
+                    if name not in present:
+                        cursor.execute(f"ALTER TABLE market_agent_workflow_approvals ADD COLUMN {name} {kind}")
 
     @contextmanager
     def _transaction(self):
@@ -339,7 +586,8 @@ class _SqlApprovalStore:
                 (self._namespace, record.approval_id, record.workflow_id, record.trace_id, record.symbol,
                  record.action, record.intent_json, json.dumps(list(record.reasons)), record.evidence_summary,
                  record.created_at, record.expires_at, record.status, record.decided_by, record.decided_at,
-                 record.decision_note, record.playbook_json, record.notification))
+                 record.decision_note, record.playbook_json, record.notification, record.recheck_json,
+                 record.approved_until, record.consumed_at, record.consumed_by))
             saved = self._select(cursor, record.approval_id)
         if saved is None or (saved.workflow_id, saved.trace_id, saved.intent_json) != (
             record.workflow_id, record.trace_id, record.intent_json,
@@ -367,7 +615,7 @@ class _SqlApprovalStore:
     def transition(self, approval_id: str, target: str, **updates: Any) -> ApprovalRecord:
         """Compare-and-set a pending request to ``target``; refuses any other edge."""
 
-        allowed = {"decided_by", "decided_at", "decision_note", "playbook_json"}
+        allowed = {"decided_by", "decided_at", "decision_note", "playbook_json", "approved_until"}
         if set(updates) - allowed:
             raise ValueError("unsupported approval update")
         with self._transaction() as cursor:
@@ -391,6 +639,28 @@ class _SqlApprovalStore:
         with self._transaction() as cursor:
             self._execute(cursor, "UPDATE market_agent_workflow_approvals SET notification=? "
                           "WHERE namespace=? AND approval_id=?", (state[:64], self._namespace, approval_id))
+
+    def consume(self, approval_id: str, *, consumer: str, now: float) -> ApprovalRecord:
+        """Mark an approved, unexpired, unconsumed intent consumed (compare-and-set, once)."""
+
+        with self._transaction() as cursor:
+            saved = self._select(cursor, approval_id, lock=True)
+            if saved is None:
+                raise ApprovalNotFound()
+            if saved.status != "approved":
+                raise ApprovalError("approval_not_approved", f"approval request is {saved.status}")
+            if saved.consumed_at is not None:
+                raise ApprovalError("approved_intent_consumed", "approved intent was already consumed")
+            if saved.approved_until is None or now >= saved.approved_until:
+                raise ApprovalError("approved_intent_expired", "approved intent expired before execution")
+            self._execute(cursor, "UPDATE market_agent_workflow_approvals SET consumed_at=?, consumed_by=? "
+                          "WHERE namespace=? AND approval_id=? AND status=? AND consumed_at IS NULL",
+                          (now, consumer[:128], self._namespace, approval_id, "approved"))
+            if cursor.rowcount != 1:
+                raise ApprovalError("approved_intent_consumed", "approved intent was consumed concurrently")
+            updated = self._select(cursor, approval_id)
+        assert updated is not None  # noqa: S101 - the row was just updated in this transaction
+        return updated
 
     def pending_expired(self, now: float) -> tuple[str, ...]:
         with self._transaction() as cursor:
@@ -559,32 +829,156 @@ def notifier_from_environment(environ: Mapping[str, str] | None = None) -> Appro
 class MarketQuote:
     price: float
     as_of: float  # unix seconds
+    # Where the price came from: the server-side source (e.g.
+    # ``hyperliquid.market_snapshot:mark_price``); the gateway relabels a
+    # price typed by the approver ``client``.
+    source: str = "unspecified"
+    # AGT-02 status of the server-side snapshot behind the price, if any.
+    snapshot_status: str | None = None
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.price) and self.price > 0 and math.isfinite(self.as_of)):
             raise ValueError("market quote needs a positive price and a timestamp")
 
+    def as_dict(self) -> dict[str, Any]:
+        return {"price": self.price, "as_of": _iso(self.as_of), "source": self.source[:64],
+                "snapshot_status": self.snapshot_status}
+
 
 PriceSource = Callable[[str], MarketQuote | None]
-PlaybookSink = Callable[[ApprovalRecord, WorkflowResult], None]
+
+
+def quote_from_snapshot(snapshot: Any, *, source: str = "hyperliquid.market_snapshot") -> MarketQuote | None:
+    """A quote from an AGT-02 ``MarketSnapshot``: its first price field (the mark first)."""
+
+    from market_agent.data.snapshot import PRICE_FIELDS
+
+    if snapshot is None or getattr(snapshot, "error", None) is not None:
+        return None
+    for name in PRICE_FIELDS:
+        item = snapshot.value(name)
+        if item is not None:
+            return MarketQuote(price=float(item.value), as_of=float(item.as_of), source=f"{source}:{name}"[:64],
+                               snapshot_status=str(snapshot.status))
+    return None
+
+
+def snapshot_price_source(builder_factory: Callable[[], Any]) -> PriceSource:
+    """Server-side approval price source over a ``MarketSnapshotBuilder``.
+
+    ``builder_factory`` builds the snapshot builder (normally over
+    ``exchange.HyperliquidRestReader``) on first use and is retried until it
+    succeeds; any failure yields ``None``, which refuses the approval.
+    """
+
+    lock = threading.Lock()
+    holder: list[Any] = []
+
+    def source(symbol: str) -> MarketQuote | None:
+        with lock:
+            if not holder:
+                try:
+                    holder.append(builder_factory())
+                except Exception:
+                    _logger.error("approval price source is unavailable", exc_info=True)
+                    return None
+            builder = holder[0]
+        try:
+            return quote_from_snapshot(builder.build(symbol))
+        except Exception:
+            _logger.error("approval market snapshot failed for %s", symbol, exc_info=True)
+            return None
+
+    return source
+
+
+def hyperliquid_price_source() -> PriceSource:
+    """The production approval price source: the Hyperliquid AGT-02 market snapshot."""
+
+    def factory() -> Any:
+        from market_agent.data.snapshot import MarketSnapshotBuilder
+        from market_agent.exchange import HyperliquidRestReader
+
+        return MarketSnapshotBuilder(HyperliquidRestReader())
+
+    return snapshot_price_source(factory)
 
 
 @dataclass(frozen=True, slots=True)
 class ApprovalOutcome:
     record: ApprovalRecord
+    # The approved intent (a PLAYBOOK result). It is NOT executed here: the
+    # governed executor consumes it with ``consume_approved_intent`` before
+    # ``record.approved_until`` and executes it through its own gateway.
     playbook: WorkflowResult | None
+
+
+class ApprovalRecheckFailed(ApprovalError):
+    """The deterministic re-check rejected the intent; ``reasons`` lists why."""
+
+    def __init__(self, reasons: Sequence[str]) -> None:
+        super().__init__("approval_recheck_failed", "approval rejected by re-check: " + ", ".join(reasons))
+        self.reasons = tuple(reasons)
+
+
+_DEFAULT: Any = object()
+_CHECK_CODES_REFUSED = ("market_recheck_unavailable", "market_price_stale", "intent_has_no_levels")
+
+
+def _recheck_payload(request: WorkflowRequest, reports: Sequence[AgentReport]) -> str:
+    return json.dumps({"request": request.model_dump_json(), "reports": [item.model_dump_json() for item in reports]},
+                      sort_keys=True, separators=(",", ":"))
+
+
+def _load_recheck(raw: str) -> tuple[WorkflowRequest, tuple[AgentReport, ...]]:
+    value = json.loads(raw)
+    request = WorkflowRequest.model_validate_json(value["request"])
+    reports = tuple(AgentReport.model_validate_json(item) for item in value.get("reports", ()))
+    return request, reports
+
+
+def fresh_request(request: WorkflowRequest, quote: MarketQuote) -> WorkflowRequest:
+    """``request`` with its price context replaced by the fresh server-side ``quote``."""
+
+    from market_agent.workflow_risk_gate import MARKET_DATA_TIMESTAMP_KEYS
+
+    context = {key: value for key, value in dict(request.trade_symbol_context or {}).items()
+               if key not in MARKET_DATA_TIMESTAMP_KEYS and key != "error"}
+    context.update({"observed_at": _iso(quote.as_of), "current_price": quote.price, "mark_price": quote.price,
+                    "approval_price_source": quote.source[:64]})
+    payload = request.model_dump(mode="json")
+    payload["trade_symbol_context"] = context
+    return WorkflowRequest.model_validate_json(json.dumps(payload))
 
 
 @dataclass
 class ApprovalGateway:
-    """Write approval requests and decide them. Thread-safe; state is in the store."""
+    """Write approval requests and decide them. Thread-safe; state is in the store.
+
+    ``price_source`` is the server-side market price used to re-check an
+    approval (the backend container wires :func:`hyperliquid_price_source`).
+    ``risk_policy`` is the base of the risk-gate re-run (freshness, snapshot
+    status and trigger eligibility are recomputed per approval).
+    ``guardian`` re-reviews the intent (default: the governed workflow's
+    Action Guardian; ``None`` disables it in development/test only, strict
+    mode refuses). ``journal`` receives ``approval_decision`` entries
+    (default: the process order journal; ``None`` disables it in
+    development/test only).
+
+    There is no execution callback: an approved intent is recorded with a
+    short expiry and the governed executor consumes it
+    (:meth:`consume_approved_intent`), so every order still passes the
+    executor's Harness receipt checks, risk guard and journal.
+    """
 
     store: _SqlApprovalStore
     notifier: ApprovalNotifier = field(default_factory=LogNotifier)
     policy: ApprovalPolicy = field(default_factory=ApprovalPolicy)
     clock: Callable[[], float] = time.time
     price_source: PriceSource | None = None
-    playbook_sink: PlaybookSink | None = None
+    risk_policy: Any = None
+    guardian: Any = _DEFAULT
+    journal: Any = _DEFAULT
 
     # -- request ------------------------------------------------------------
     def request_approval(
@@ -607,6 +1001,7 @@ class ApprovalGateway:
             evidence_summary=summarize_for_approver(request, decision, reports, risk, reasons),
             created_at=now,
             expires_at=now + self.policy.ttl_seconds,
+            recheck_json=_recheck_payload(request, reports),
         )
         saved = self.store.create(record)
         if saved.notification == "pending":
@@ -643,35 +1038,62 @@ class ApprovalGateway:
                 expired.append(approval_id)
         return tuple(expired)
 
-    def reject(self, approval_id: str, *, principal: str, note: str = "") -> ApprovalRecord:
+    def reject(self, approval_id: str, *, principal: str, note: str = "",
+               nonce_id: str | None = None) -> ApprovalRecord:
         record = self.get(approval_id)
         if record.status != APPROVAL_PENDING:
             raise ApprovalError("approval_not_pending", f"approval request is {record.status}")
-        return self.store.transition(approval_id, "rejected", decided_by=str(principal)[:128],
-                                     decided_at=self.clock(), decision_note=(note or "rejected")[:500])
+        rejected = self.store.transition(approval_id, "rejected", decided_by=str(principal)[:128],
+                                         decided_at=self.clock(), decision_note=(note or "rejected")[:500])
+        self._journal_safe(record, outcome="rejected", principal=principal, nonce_id=nonce_id,
+                           reasons=("rejected_by_approver",))
+        return rejected
 
     def approve(self, approval_id: str, *, principal: str, quote: MarketQuote | None = None,
-                note: str = "") -> ApprovalOutcome:
+                note: str = "", nonce_id: str | None = None, strict: bool | None = None) -> ApprovalOutcome:
+        """Approve after a fresh server-side re-check; record an approved intent (never execute).
+
+        ``quote`` is a price typed by the approver. It is ignored whenever a
+        server-side ``price_source`` is configured and always in strict mode;
+        it is used only in development/test without a source (tests).
+        """
+
+        strict = is_strict() if strict is None else (bool(strict) or is_strict())
         record = self.get(approval_id)  # expires a late request first
+        journal = {"principal": principal, "nonce_id": nonce_id, "client_quote": quote}
         if record.status == "expired":
+            self._journal_safe(record, outcome="refused", reasons=("approval_expired",), **journal)
             raise ApprovalError("approval_expired", "approval arrived after expiry; the intent was cancelled")
         if record.status != APPROVAL_PENDING:
             raise ApprovalError("approval_not_pending", f"approval request is {record.status}")
         decision = record.intent
-        market = self._recheck_market(record, decision, quote)
-        if market in ("market_recheck_unavailable", "market_price_stale", "intent_has_no_levels"):
-            # Not verifiable now: refuse, keep the request pending until expiry.
+        market_quote = self._market_quote(record, quote, strict)
+        journal["market_quote"] = market_quote
+        market = self._recheck_market(record, decision, market_quote)
+        if market in _CHECK_CODES_REFUSED:
+            # Not verifiable now: refuse (fail closed), keep the request pending until expiry.
+            self._journal_safe(record, outcome="refused", reasons=(market,), **journal)
             raise ApprovalError(market, f"approval refused: {market}")
         if market is not None:
             # The intent no longer matches the market it was approved for:
             # cancel it (never execute a stale intent) and tell the approver.
             self.store.transition(approval_id, "cancelled", decided_by=str(principal)[:128],
                                   decided_at=self.clock(), decision_note=market)
+            self._journal_safe(record, outcome="cancelled", reasons=(market,), **journal)
             raise ApprovalError(market, f"approval cancelled: {market}")
+        assert market_quote is not None  # noqa: S101 - _recheck_market refuses a missing quote
+        failures = self._recheck_intent(record, decision, market_quote, strict)
+        if failures:
+            self.store.transition(approval_id, "rejected", decided_by=str(principal)[:128], decided_at=self.clock(),
+                                  decision_note=("recheck_failed:" + ",".join(failures))[:500])
+            self._journal_safe(record, outcome="rejected", reasons=failures, **journal)
+            raise ApprovalRecheckFailed(failures)
         now = self.clock()
         if record.expired(now):  # the re-check itself must not let a request outlive its expiry
             self._expire(record)
+            self._journal_safe(record, outcome="refused", reasons=("approval_expired",), **journal)
             raise ApprovalError("approval_expired", "approval arrived after expiry; the intent was cancelled")
+        approved_until = now + self.policy.approved_intent_ttl_seconds
         playbook = WorkflowResult(
             workflow_id=record.workflow_id,
             trace_id=record.trace_id,
@@ -680,24 +1102,55 @@ class ApprovalGateway:
             terminal_mode=TerminalMode.PLAYBOOK,
             final_action=decision.action,
             playbook_payload=decision,
-            route_history=("approval", "approved", f"approval_request:{record.approval_id}"[:256]),
+            route_history=("approval", "approval_recheck_passed", "approved",
+                           f"approval_request:{record.approval_id}"[:256], "awaiting_governed_execution"),
         )
+        # Journal first: an approved intent that is not journaled must not exist.
+        try:
+            self._journal(record, outcome="approved", reasons=("approval_recheck_passed",),
+                          approved_until=approved_until, **journal)
+        except Exception as error:
+            raise ApprovalError("approval_journal_unavailable",
+                                f"approval refused: journal unavailable ({type(error).__name__})") from None
         approved = self.store.transition(approval_id, "approved", decided_by=str(principal)[:128],
                                          decided_at=now, decision_note=(note or "approved")[:500],
-                                         playbook_json=playbook.model_dump_json())
-        if self.playbook_sink is not None:
-            self.playbook_sink(approved, playbook)
+                                         playbook_json=playbook.model_dump_json(), approved_until=approved_until)
         return ApprovalOutcome(record=approved, playbook=playbook)
+
+    def consume_approved_intent(self, approval_id: str, *, consumer: str) -> WorkflowResult:
+        """Hand an approved intent to the governed executor once, before it expires.
+
+        The executor must still run the intent through its own gateway
+        (Harness receipt checks, pre-trade risk guard, order journal); this
+        only proves a person approved it and that the re-check passed.
+        """
+
+        record = self.store.consume(approval_id, consumer=str(consumer), now=self.clock())
+        if not record.playbook_json:
+            raise ApprovalError("approval_not_approved", "approved intent is missing")
+        self._journal_safe(record, outcome="consumed", principal=str(consumer), nonce_id=None,
+                           reasons=("approved_intent_consumed",))
+        return WorkflowResult.model_validate_json(record.playbook_json)
+
+    # -- checks ----------------------------------------------------------------
+    def _market_quote(self, record: ApprovalRecord, client_quote: MarketQuote | None,
+                      strict: bool) -> MarketQuote | None:
+        """The server-side price; a client price only in development/test with no source."""
+
+        if self.price_source is not None:
+            try:
+                return self.price_source(record.symbol)
+            except Exception:
+                _logger.error("approval price source failed for %s", record.symbol, exc_info=True)
+                return None
+        if strict or client_quote is None:
+            return None
+        return replace(client_quote, source="client")
 
     def _recheck_market(self, record: ApprovalRecord, decision: DecisionDraft,
                         quote: MarketQuote | None) -> str | None:
         """Return a cancellation code when the market cannot be re-verified or moved too far."""
 
-        if quote is None and self.price_source is not None:
-            try:
-                quote = self.price_source(record.symbol)
-            except Exception:
-                quote = None
         if quote is None:
             return "market_recheck_unavailable"
         if self.clock() - quote.as_of > self.policy.price_max_age_seconds or quote.as_of > self.clock() + 5:
@@ -712,6 +1165,105 @@ class ApprovalGateway:
         ):
             return "market_crossed_stop"
         return None
+
+    def _recheck_intent(self, record: ApprovalRecord, decision: DecisionDraft, quote: MarketQuote,
+                        strict: bool) -> tuple[str, ...]:
+        """Re-run the deterministic checks on the stored intent with the fresh price.
+
+        Risk gate (hard constraints including stop side and distance,
+        confidence, technical confirmation) with freshness measured on the
+        fresh quote, the snapshot status and the trigger eligibility; then the
+        Action Guardian on the request carrying the fresh price context.
+        Returns failure codes (empty when every check passes).
+        """
+
+        from market_agent.workflow_coordinator_services import AgentCoordinatorServices
+        from market_agent.workflow_graph import _trigger_refusal
+        from market_agent.workflow_risk_gate import RiskPolicy, evaluate_risk, measure_market_data_freshness
+
+        if not record.recheck_json:
+            return ("recheck_context_missing",)
+        try:
+            request, reports = _load_recheck(record.recheck_json)
+        except (KeyError, TypeError, ValueError):
+            return ("recheck_context_invalid",)
+        if request.workflow_id != record.workflow_id or request.trace_id != record.trace_id:
+            return ("recheck_context_mismatch",)
+        current = fresh_request(request, quote)
+        freshness = measure_market_data_freshness(current.trade_symbol_context, request_epoch=self.clock(),
+                                                  max_age_seconds=self.policy.price_max_age_seconds)
+        trigger = _trigger_refusal(request)
+        policy = replace(self.risk_policy if self.risk_policy is not None else RiskPolicy(),
+                         market_data=freshness, market_snapshot_status=quote.snapshot_status,
+                         trigger_refusal=trigger)
+        risk = evaluate_risk(decision, technical=AgentCoordinatorServices.technical(reports), policy=policy)
+        if not risk.accepted:
+            return ("risk_gate_rejected", *risk.reason_codes)[:10]
+        if trigger is not None:
+            return ("security_trigger_not_eligible", trigger[:120])
+        return self._guardian_failures(current, decision, reports, strict)
+
+    def _guardian_failures(self, request: WorkflowRequest, decision: DecisionDraft,
+                           reports: tuple[AgentReport, ...], strict: bool) -> tuple[str, ...]:
+        from market_agent.security.verdicts import coerce_verdict
+        from market_agent.workflow_graph import default_intent_guardian
+
+        guardian = default_intent_guardian() if self.guardian is _DEFAULT else self.guardian
+        if guardian is None:
+            return ("guardian_unavailable",) if strict else ()
+        subject = approval_id_for(request, decision)
+        try:
+            verdict = coerce_verdict(guardian(request, decision, reports), subject_id=subject, stage="action")
+        except Exception as error:  # a crashed guardian fails closed
+            return ("guardian_unavailable", type(error).__name__)
+        if verdict.stage != "action":
+            return ("guardian_unavailable", "wrong_stage")
+        if not verdict.proceeds:
+            return ("security_guardian_veto", *verdict.labels)[:10]
+        return ()
+
+    # -- journal -----------------------------------------------------------------
+    def _resolved_journal(self) -> Any:
+        if self.journal is _DEFAULT:
+            from market_agent.execution.order_journal import default_journal
+
+            return default_journal()
+        return self.journal
+
+    def _journal(self, record: ApprovalRecord, *, outcome: str, principal: str, nonce_id: str | None,
+                 reasons: Sequence[str], client_quote: MarketQuote | None = None,
+                 market_quote: MarketQuote | None = None, approved_until: float | None = None) -> None:
+        journal = self._resolved_journal()
+        if journal is None:
+            if is_strict():
+                raise RuntimeError("order journal is required in strict mode")
+            return
+        intent = record.intent
+        payload = {
+            "approval_id": record.approval_id,
+            "workflow_id": record.workflow_id,
+            "symbol": record.symbol,
+            "action": record.action,
+            "outcome": outcome,
+            "principal": str(principal)[:128],
+            "nonce_id": nonce_id,
+            "reasons": [str(item)[:120] for item in reasons][:10],
+            "prices": {
+                "entry_price": intent.entry_price,
+                "stop_price": intent.stop_price,
+                "market": market_quote.as_dict() if market_quote is not None else None,
+                "client": client_quote.as_dict() if client_quote is not None else None,
+                "client_quote_used": bool(market_quote is not None and market_quote.source == "client"),
+            },
+            "approved_until": _iso(approved_until) if approved_until is not None else None,
+        }
+        journal.append("approval_decision", payload, trace_id=record.trace_id)
+
+    def _journal_safe(self, record: ApprovalRecord, **values: Any) -> None:
+        try:
+            self._journal(record, **values)
+        except Exception:
+            _logger.error("approval decision for %s could not be journaled", record.approval_id, exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -746,11 +1298,14 @@ def store_from_environment(environ: Mapping[str, str] | None = None) -> _SqlAppr
 
 
 def default_approval_gateway(environ: Mapping[str, str] | None = None) -> ApprovalGateway | None:
+    """The configured gateway, with the server-side Hyperliquid price source for approvals."""
+
     global _DEFAULT_GATEWAY
     if environ is not None:
         store = store_from_environment(environ)
         return None if store is None else ApprovalGateway(
             store=store, notifier=notifier_from_environment(environ), policy=ApprovalPolicy.from_environment(environ),
+            price_source=hyperliquid_price_source(),
         )
     with _DEFAULT_LOCK:
         if _DEFAULT_GATEWAY is None:
@@ -758,12 +1313,17 @@ def default_approval_gateway(environ: Mapping[str, str] | None = None) -> Approv
             if store is None:
                 return None
             _DEFAULT_GATEWAY = ApprovalGateway(store=store, notifier=notifier_from_environment(),
-                                               policy=ApprovalPolicy.from_environment())
+                                               policy=ApprovalPolicy.from_environment(),
+                                               price_source=hyperliquid_price_source())
         return _DEFAULT_GATEWAY
 
 
 def with_price_source(gateway: ApprovalGateway, source: PriceSource | None) -> ApprovalGateway:
-    return gateway if source is None else replace(gateway, price_source=source)
+    """``gateway`` with ``source`` unless it already has its own server-side source."""
+
+    if source is None or gateway.price_source is not None:
+        return gateway
+    return replace(gateway, price_source=source)
 
 
 # ---------------------------------------------------------------------------
@@ -788,8 +1348,10 @@ def main(argv: Iterable[str] | None = None, *, gateway: ApprovalGateway | None =
     approve = commands.add_parser("approve")
     approve.add_argument("approval_id")
     approve.add_argument("--by", required=True, help="name of the person approving")
-    approve.add_argument("--price", type=float, required=True, help="current market price (re-checked)")
-    approve.add_argument("--as-of", required=True, help="quote time: unix seconds or ISO-8601")
+    approve.add_argument("--price", type=float, default=None,
+                         help="development/test only: a market price used when no server-side source is "
+                              "configured; ignored in strict mode")
+    approve.add_argument("--as-of", default=None, help="time of --price: unix seconds or ISO-8601")
     approve.add_argument("--note", default="")
     reject = commands.add_parser("reject")
     reject.add_argument("approval_id")
@@ -809,8 +1371,10 @@ def main(argv: Iterable[str] | None = None, *, gateway: ApprovalGateway | None =
         elif args.command == "show":
             print(json.dumps(gateway.get(args.approval_id).public(), indent=2, sort_keys=True))
         elif args.command == "approve":
-            outcome = gateway.approve(args.approval_id, principal="cli:" + args.by, note=args.note,
-                                      quote=MarketQuote(price=args.price, as_of=_parse_as_of(args.as_of)))
+            quote = None
+            if args.price is not None and args.as_of is not None:
+                quote = MarketQuote(price=args.price, as_of=_parse_as_of(args.as_of))
+            outcome = gateway.approve(args.approval_id, principal="cli:" + args.by, note=args.note, quote=quote)
             print(json.dumps(outcome.record.public(), indent=2, sort_keys=True))
         elif args.command == "reject":
             print(json.dumps(gateway.reject(args.approval_id, principal="cli:" + args.by, note=args.note).public(),
