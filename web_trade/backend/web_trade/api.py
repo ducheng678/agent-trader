@@ -1,20 +1,26 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
+import re
 import time
 from collections import defaultdict, deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import RLock
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from market_agent.execution import order_journal
+from market_agent.ops import structured_logging
 from web_trade.backend.web_trade.service import WebTradeService
+
+_logger = logging.getLogger("web_trade.api")
 
 
 class LeverageRequest(BaseModel):
@@ -50,6 +56,19 @@ class FavoritesRequest(BaseModel):
 
 MIN_ADMIN_TOKEN_LENGTH = 24
 _WEAK_TOKENS = {"change-this-token", "replace-with-api-token"}
+# The one admin token belongs to one named operator (SAFE-06): manual orders
+# are journaled with this identity. Default when WEB_TRADE_OPERATOR is unset.
+DEFAULT_OPERATOR = "web_trade_admin"
+_OPERATOR_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+TRACE_HEADER = "X-Trace-Id"
+
+
+def configured_operator() -> str:
+    """The operator the admin token authenticates (``WEB_TRADE_OPERATOR``)."""
+    value = str(os.getenv("WEB_TRADE_OPERATOR", "") or "").strip() or DEFAULT_OPERATOR
+    if not _OPERATOR_PATTERN.fullmatch(value):
+        raise HTTPException(status_code=500, detail="WEB_TRADE_OPERATOR must be a short operator id")
+    return value
 
 
 class TokenAuth:
@@ -87,7 +106,8 @@ class TokenAuth:
                 return f"cf:{forwarded}"
         return host
 
-    def verify(self, request: Request, authorization: str) -> None:
+    def verify(self, request: Request, authorization: str) -> str:
+        """Check the bearer token; returns the authenticated operator (the principal)."""
         expected = str(os.getenv("WEB_ADMIN_TOKEN", "") or "").strip()
         if not expected:
             raise HTTPException(status_code=500, detail="WEB_ADMIN_TOKEN is required")
@@ -111,7 +131,7 @@ class TokenAuth:
         if supplied and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
             with self._lock:
                 self._failures.pop(key, None)
-            return
+            return configured_operator()
         with self._lock:
             failures = self._failures[key]
             failures.append(now)
@@ -124,7 +144,55 @@ class TokenAuth:
 
 
 def _require_token(request: Request, authorization: str = Header(default="")) -> None:
-    request.app.state.token_auth.verify(request, authorization)
+    principal = request.app.state.token_auth.verify(request, authorization)
+    request.state.web_trade_operator = str(principal or "") or configured_operator()
+
+
+def _journal_manual(kind: str, payload: Dict[str, Any], trace_id: str) -> bool:
+    try:
+        journal = order_journal.default_journal()
+        if journal is None:
+            return not order_journal.journal_required()
+        journal.append(kind, payload, trace_id=trace_id)
+        return True
+    except Exception as exc:  # the journal error type, or an unusable key file
+        _logger.error("web_trade manual-order journal write failed: %s", type(exc).__name__)
+        return False
+
+
+@contextmanager
+def manual_order_context(request: Request, response: Response, action: str, details: Dict[str, Any]) -> Iterator[str]:
+    """One trace id per web_trade request, with an origin record for the manual order (SAFE-06).
+
+    The gateway refuses an untraced risk increase in strict mode; a manual
+    order's trace is this request. Before the order the journal gets an
+    ``intent`` entry with ``origin: manual`` and the authenticated operator,
+    and after it a ``note`` with the outcome, both on the same trace id as
+    the gateway's own entries for the order. In strict mode a request whose
+    origin record cannot be journaled is refused before it reaches the exchange.
+    """
+    operator = str(getattr(request.state, "web_trade_operator", "") or "") or configured_operator()
+    with structured_logging.bind_trace_id() as trace_id:
+        response.headers[TRACE_HEADER] = trace_id
+        origin = {"origin": "manual", "operator": operator, "surface": "web_trade", "action": action,
+                  "request": structured_logging.redact(dict(details))}
+        if not _journal_manual("intent", origin, trace_id) and order_journal.journal_required():
+            raise HTTPException(status_code=503, detail="The order journal is unavailable; manual order refused.")
+        outcome: Dict[str, Any] = {"origin": "manual", "operator": operator, "surface": "web_trade", "action": action}
+        try:
+            yield trace_id
+        except HTTPException as exc:
+            outcome["status"] = "rejected"
+            outcome["http_status"] = exc.status_code
+            raise
+        except Exception as exc:
+            outcome["status"] = "error"
+            outcome["error"] = type(exc).__name__
+            raise
+        else:
+            outcome["status"] = "completed"
+        finally:
+            _journal_manual("note", outcome, trace_id)
 
 
 def _public_session(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -239,51 +307,55 @@ def create_app(service: WebTradeService | Any | None = None, *, token_auth: Toke
             raise _bad_request(exc) from exc
 
     @app.post("/api/positions/{symbol}/leverage", dependencies=[Depends(_require_token)])
-    def rebalance_leverage(symbol: str, request: LeverageRequest) -> Any:
-        try:
-            return get_trade_service().rebalance_leverage(symbol, request.leverage)
-        except ValueError as exc:
-            raise _bad_request(exc) from exc
+    def rebalance_leverage(symbol: str, request: LeverageRequest, http: Request, response: Response) -> Any:
+        with manual_order_context(http, response, "rebalance_leverage", {"symbol": symbol, **request.model_dump()}):
+            try:
+                return get_trade_service().rebalance_leverage(symbol, request.leverage)
+            except ValueError as exc:
+                raise _bad_request(exc) from exc
 
     @app.post("/api/positions/{symbol}/margin", dependencies=[Depends(_require_token)])
-    def update_margin(symbol: str, request: MarginRequest) -> Any:
-        try:
-            return get_trade_service().update_isolated_margin(
-                symbol,
-                request.direction,
-                request.amount_usd,
-                safety_buffer_usd=request.safety_buffer_usd,
-            )
-        except ValueError as exc:
-            raise _bad_request(exc) from exc
+    def update_margin(symbol: str, request: MarginRequest, http: Request, response: Response) -> Any:
+        with manual_order_context(http, response, "update_margin", {"symbol": symbol, **request.model_dump()}):
+            try:
+                return get_trade_service().update_isolated_margin(
+                    symbol,
+                    request.direction,
+                    request.amount_usd,
+                    safety_buffer_usd=request.safety_buffer_usd,
+                )
+            except ValueError as exc:
+                raise _bad_request(exc) from exc
 
     @app.post("/api/positions/{symbol}/tpsl", dependencies=[Depends(_require_token)])
-    def set_position_tpsl(symbol: str, request: TpslRequest) -> Any:
-        try:
-            return get_trade_service().set_position_tpsl(
-                symbol=symbol,
-                take_profit_price=request.take_profit_price,
-                stop_loss_price=request.stop_loss_price,
-            )
-        except ValueError as exc:
-            raise _bad_request(exc) from exc
+    def set_position_tpsl(symbol: str, request: TpslRequest, http: Request, response: Response) -> Any:
+        with manual_order_context(http, response, "set_position_tpsl", {"symbol": symbol, **request.model_dump()}):
+            try:
+                return get_trade_service().set_position_tpsl(
+                    symbol=symbol,
+                    take_profit_price=request.take_profit_price,
+                    stop_loss_price=request.stop_loss_price,
+                )
+            except ValueError as exc:
+                raise _bad_request(exc) from exc
 
     @app.post("/api/orders", dependencies=[Depends(_require_token)])
-    def place_order(request: OrderRequest) -> Any:
-        try:
-            return get_trade_service().place_order(
-                symbol=request.symbol,
-                order_type=request.order_type,
-                side=request.side,
-                margin_usd=request.margin_usd,
-                leverage=request.leverage,
-                limit_price=request.limit_price,
-                reduce_only=request.reduce_only,
-                close_all=request.close_all,
-                position_action=request.position_action,
-            )
-        except ValueError as exc:
-            raise _bad_request(exc) from exc
+    def place_order(request: OrderRequest, http: Request, response: Response) -> Any:
+        with manual_order_context(http, response, "place_order", request.model_dump()):
+            try:
+                return get_trade_service().place_order(
+                    symbol=request.symbol,
+                    order_type=request.order_type,
+                    side=request.side,
+                    margin_usd=request.margin_usd,
+                    leverage=request.leverage,
+                    limit_price=request.limit_price,
+                    reduce_only=request.reduce_only,
+                    close_all=request.close_all,
+                    position_action=request.position_action,
+                )
+            except ValueError as exc:
+                raise _bad_request(exc) from exc
 
     frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     index_html = frontend_dist / "index.html"

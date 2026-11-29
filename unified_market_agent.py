@@ -88,6 +88,7 @@ from market_agent.events import (
     EventFileWatcher as _BaseEventFileWatcher,
     _iter_jsonl_lines_reverse,
     build_recent_event_context,
+    create_event_consumer,
     current_utc_iso,
     normalize_event_record,
     parse_utc_iso,
@@ -539,10 +540,14 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
                 str(max(self.event_context_max_items * 10, 200)),
             )
         )
-        self.events = EventFileWatcher(
+        # REL-01: EVENT_BUS_BACKEND=file (default) tails the JSONL file;
+        # redis reads the event stream through this trader's consumer group.
+        self.events = create_event_consumer(
             self.events_path,
             self.start_from,
             self.event_buffer_size,
+            file_consumer_class=EventFileWatcher,
+            clock=lambda: current_utc_iso(),
             recent_window_hours=self.event_recent_window_hours,
             max_context_items=self.event_context_max_items,
             # Two traders on one host (different account / network) must not

@@ -222,17 +222,21 @@ class HttpSink:
 
     name = "http"
 
-    def __init__(self, url: str, *, key: Optional[bytes] = None, timeout: float = 10.0, session: Any = None) -> None:
+    def __init__(self, url: str, *, key: Optional[bytes] = None, timeout: float = 10.0, session: Any = None,
+                 journal_name: str = "") -> None:
         self.url = url
         self.key = key
         self.timeout = timeout
         self._session = session
+        self.journal_name = journal_name
 
     def ship(self, entries: Sequence[Mapping[str, Any]]) -> None:
         if not entries:
             return
         body = "".join(_canonical(dict(entry)) + "\n" for entry in entries).encode("utf-8")
         headers = {"Content-Type": "application/x-ndjson"}
+        if self.journal_name:
+            headers["X-Journal-Name"] = self.journal_name
         if self.key:
             headers["X-Journal-Signature"] = "sha256=" + _hmac.new(self.key, body, hashlib.sha256).hexdigest()
         session = self._session
@@ -624,6 +628,75 @@ def sinks_from_env(env: Optional[Mapping[str, str]] = None, *, key: Optional[byt
     if url:
         sinks.append(HttpSink(url, key=key))
     return sinks
+
+
+# The signer daemon's own journal (SAFE-03, kind ``signature``) is a second
+# hash-chained file with its own key, written by the signer's user. It is
+# shipped and verified by the same timer as the order journal:
+#
+# ``SIGNER_JOURNAL_PATH``               the signer journal (the signer unit's ORDER_JOURNAL_PATH)
+# ``SIGNER_JOURNAL_KEY_FILE``           its HMAC key (the signer's ORDER_JOURNAL_KEY_FILE); required in strict mode
+# ``SIGNER_JOURNAL_ANCHOR_PATH``        its high-water anchor (default ``<journal>.anchor``)
+# ``SIGNER_JOURNAL_SHIP_CURSOR_PATH``   its ship cursor (default ``<journal>.shipped``); point it at a
+#                                       path the shipping user can write
+# ``SIGNER_JOURNAL_SHIP_DIR``           directory sink (default ``ORDER_JOURNAL_SHIP_DIR``), file
+#                                       ``signer-journal.jsonl`` next to the order journal copy
+# ``SIGNER_JOURNAL_SHIP_URL``           HTTP sink (default ``ORDER_JOURNAL_SHIP_URL``); batches carry
+#                                       ``X-Journal-Name: signer``
+
+SIGNER_SHIP_FILENAME = "signer-journal.jsonl"
+JOURNAL_NAMES = ("orders", "signer")
+
+
+def signer_journal_configured(env: Optional[Mapping[str, str]] = None) -> bool:
+    source = os.environ if env is None else env
+    return bool(str(source.get("SIGNER_JOURNAL_PATH", "") or "").strip())
+
+
+def signer_journal_from_env(env: Optional[Mapping[str, str]] = None) -> OrderJournal:
+    """The signer journal named by ``SIGNER_JOURNAL_*``. Raises :class:`JournalError` when unusable."""
+    source = os.environ if env is None else env
+    path = str(source.get("SIGNER_JOURNAL_PATH", "") or "").strip()
+    if not path:
+        raise JournalError("SIGNER_JOURNAL_PATH is not set")
+    key_file = str(source.get("SIGNER_JOURNAL_KEY_FILE", "") or "").strip()
+    if not key_file and journal_required(source):
+        raise JournalError("SIGNER_JOURNAL_KEY_FILE is required in strict mode (production-like or live trading)")
+    key = load_hmac_key(key_file) if key_file else None
+    anchor = str(source.get("SIGNER_JOURNAL_ANCHOR_PATH", "") or "").strip() or None
+    cursor = str(source.get("SIGNER_JOURNAL_SHIP_CURSOR_PATH", "") or "").strip() or None
+    return OrderJournal(path, hmac_key=key, anchor_path=anchor, cursor_path=cursor)
+
+
+def signer_sinks_from_env(env: Optional[Mapping[str, str]] = None, *, key: Optional[bytes] = None) -> List[JournalSink]:
+    source = os.environ if env is None else env
+    sinks: List[JournalSink] = []
+    directory = (str(source.get("SIGNER_JOURNAL_SHIP_DIR", "") or "").strip()
+                 or str(source.get("ORDER_JOURNAL_SHIP_DIR", "") or "").strip())
+    if directory:
+        sinks.append(LocalDirectorySink(directory, SIGNER_SHIP_FILENAME))
+    url = (str(source.get("SIGNER_JOURNAL_SHIP_URL", "") or "").strip()
+           or str(source.get("ORDER_JOURNAL_SHIP_URL", "") or "").strip())
+    if url:
+        sinks.append(HttpSink(url, key=key, journal_name="signer"))
+    return sinks
+
+
+def signer_offsite_dir(env: Optional[Mapping[str, str]] = None, fallback: str = "") -> str:
+    """Where the signer journal's off-host copy is compared from (``SIGNER_JOURNAL_SHIP_DIR`` or ``fallback``)."""
+    source = os.environ if env is None else env
+    return str(source.get("SIGNER_JOURNAL_SHIP_DIR", "") or "").strip() or fallback
+
+
+def ship_signer_journal(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """Ship the signer journal with its own cursor; same contract as :func:`ship_pending`."""
+    source = os.environ if env is None else env
+    journal = signer_journal_from_env(source)
+    result = ship_pending(journal, signer_sinks_from_env(source, key=journal.hmac_key),
+                          cursor_path=journal.cursor_path, env=source)
+    if not result.get("ok") and "no sink configured" in str(result.get("error", "")):
+        result["error"] = ("no sink configured (SIGNER_JOURNAL_SHIP_DIR/URL or ORDER_JOURNAL_SHIP_DIR/URL)")
+    return {"journal": "signer", "path": str(journal.path), **result}
 
 
 def ship_pending(
