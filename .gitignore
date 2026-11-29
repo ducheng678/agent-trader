@@ -66,3 +66,4 @@ evals/reports/
 .vscode/
 *.swp
 .worktrees/
+!knowledge/**/*.jsonl
