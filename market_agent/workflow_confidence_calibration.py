@@ -191,3 +191,48 @@ class ConfidenceGate:
             if s>=RECOVERY and recovered is False:return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=False,next_action="one_recovery",reason_code="calibrated")
             return ConfidenceDecision(score=s,feature_vector=v,artifact_hash=v.artifact_hash,may_succeed=False,next_action="degrade_unknown" if self._context.request_class=="informational" else "degrade_no_trade",reason_code="calibrated")
         except Exception: return _fallback(self._context.request_class)
+
+
+class TrustedKeyArtifactVerifier:
+    """``ArtifactSignatureVerifier`` whose key source is the Harness trusted-keys set.
+
+    ``ConfidenceCalibratorArtifact.signature`` is a 64-hex digest field, so a
+    signed artifact carries a detached RSA-2048 PKCS#1 v1.5 / SHA-256 signature
+    over :func:`artifact_payload`, and ``signature`` holds the SHA-256 of that
+    detached signature. This verifier is constructed with the detached
+    signature, checks the commitment, and verifies the RSA signature with the
+    key of ``key_id`` from
+    :func:`market_agent.workflow_execution_backend.trusted_execution_public_keys`
+    (the compiled default plus ``MARKET_AGENT_HARNESS_TRUSTED_KEYS``). The same
+    trust roots therefore sign execution receipts and calibrator artifacts.
+    """
+
+    __slots__ = ("_detached",)
+
+    def __init__(self, detached_signature_hex: str) -> None:
+        if type(detached_signature_hex) is not str or len(detached_signature_hex) != 512:
+            raise CalibrationError("detached artifact signature must be 512 lowercase hex characters")
+        try:
+            bytes.fromhex(detached_signature_hex)
+        except ValueError as error:
+            raise CalibrationError("detached artifact signature is not hex") from error
+        self._detached = detached_signature_hex
+
+    @staticmethod
+    def commitment(detached_signature_hex: str) -> str:
+        """The ``signature`` field value that commits to a detached signature."""
+        return sha256(bytes.fromhex(detached_signature_hex)).hexdigest()
+
+    def verify(self, key_id: str, payload: bytes, signature: str) -> bool:
+        from market_agent.workflow_execution_backend import (
+            trusted_execution_public_keys,
+            verify_rsa_pkcs1v15_sha256,
+        )
+
+        try:
+            key = trusted_execution_public_keys().get(key_id)
+        except Exception:
+            return False
+        if key is None or type(payload) is not bytes or signature != self.commitment(self._detached):
+            return False
+        return verify_rsa_pkcs1v15_sha256(key, payload, self._detached)

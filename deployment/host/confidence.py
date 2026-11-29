@@ -1,0 +1,229 @@
+"""Signed confidence-calibrator artifact and per-run confidence gates.
+
+Artifact file (``harness-confidence-artifact-v1``, produced by
+``python -m deployment.host.make_confidence_artifact``)::
+
+    {"schema_version": "harness-confidence-artifact-v1",
+     "calibration_basis": "uncalibrated-reference",
+     "parameters": {... the parameter file, verbatim ...},
+     "artifact": {... ConfidenceCalibratorArtifact ...},
+     "detached_signature": "<512 hex: RSA-2048 PKCS#1 v1.5/SHA-256 over artifact_payload>"}
+
+Binding rules checked by :func:`load_confidence_artifact`:
+
+* ``artifact.dataset_hash`` is the hash of ``{"calibration_basis", "parameters"}``,
+  so the basis and every parameter are covered by the signature;
+* ``artifact.signature`` commits to ``detached_signature``, which verifies with
+  the trusted key ``artifact.key_id``
+  (:class:`market_agent.workflow_confidence_calibration.TrustedKeyArtifactVerifier`,
+  same trust roots as execution receipts);
+* ``artifact.policy_hash`` is ``sha256(policy_version)`` of the host pins;
+* the artifact is not expired.
+
+The reference parameters are explicitly **uncalibrated**
+(``calibration_basis: "uncalibrated-reference"``): coefficients that sum to
+the existing success threshold, so a run succeeds only when every hard gate
+and every required evidence, source and risk target is met, and fails closed
+otherwise. Outcome-based calibration replaces this artifact in EVAL-10.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass
+from decimal import Decimal
+from hashlib import sha256
+import json
+from pathlib import Path
+from threading import Lock
+import time
+from typing import Any, Callable, Mapping
+
+from market_agent.workflow_confidence_calibration import (
+    ConfidenceCalibratorArtifact,
+    ConfidenceFeatureSpec,
+    ConfidenceGate,
+    ConfidenceObservation,
+    HardGateSnapshot,
+    TrustedConfidencePolicy,
+    TrustedKeyArtifactVerifier,
+    TrustedRequestContext,
+    artifact_payload,
+)
+from market_agent.workflow_harness_contracts import HarnessPlan, RiskClass
+
+ARTIFACT_SCHEMA_VERSION = "harness-confidence-artifact-v1"
+PARAMETERS_SCHEMA_VERSION = "harness-confidence-parameters-v1"
+UNCALIBRATED_BASIS = "uncalibrated-reference"
+CALIBRATION_BASES = frozenset({UNCALIBRATED_BASIS})
+ARTIFACT_ENV = "MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT"
+DOMAIN_BY_MODE = {"passive": "passive-event", "active": "active-refresh"}
+
+
+class ConfidenceArtifactError(ValueError):
+    """The calibrator artifact is missing, malformed, untrusted or expired."""
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def policy_hash(policy_version: str) -> str:
+    return sha256(policy_version.encode("utf-8")).hexdigest()
+
+
+def observation_schema_hash() -> str:
+    return sha256(canonical(ConfidenceObservation.model_json_schema())).hexdigest()
+
+
+def dataset_hash(calibration_basis: str, parameters: Mapping[str, Any]) -> str:
+    return sha256(canonical({"calibration_basis": calibration_basis, "parameters": dict(parameters)})).hexdigest()
+
+
+def artifact_content_hash(values: Mapping[str, Any]) -> str:
+    """Content hash of the artifact fields other than ``artifact_hash`` and ``signature``."""
+    body = {key: value for key, value in values.items() if key not in {"artifact_hash", "signature"}}
+    return sha256(canonical(body)).hexdigest()
+
+
+def artifact_from_json(value: object) -> ConfidenceCalibratorArtifact:
+    """Rebuild the strict artifact model from its JSON form (decimals are strings)."""
+
+    if not isinstance(value, dict) or not isinstance(value.get("feature_specs"), list):
+        raise ConfidenceArtifactError("confidence artifact body is malformed")
+    fields = dict(value)
+    fields["applicability_domains"] = tuple(fields.get("applicability_domains") or ())
+    fields["intercept"] = Decimal(str(fields.get("intercept")))
+    fields["feature_specs"] = tuple(
+        ConfidenceFeatureSpec(**{**spec, "coefficient": Decimal(str(spec.get("coefficient")))})
+        for spec in fields["feature_specs"]
+    )
+    return ConfidenceCalibratorArtifact(**fields)
+
+
+@dataclass(frozen=True)
+class LoadedConfidenceArtifact:
+    artifact: ConfidenceCalibratorArtifact
+    verifier: TrustedKeyArtifactVerifier
+    calibration_basis: str
+    parameters: Mapping[str, Any]
+
+
+def load_confidence_artifact(
+    path: str | Path, *, policy_version: str, now: float | None = None
+) -> LoadedConfidenceArtifact:
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ConfidenceArtifactError(f"confidence artifact is unreadable: {path}") from error
+    if not isinstance(document, dict) or document.get("schema_version") != ARTIFACT_SCHEMA_VERSION:
+        raise ConfidenceArtifactError(f"confidence artifact must declare {ARTIFACT_SCHEMA_VERSION!r}")
+    basis = document.get("calibration_basis")
+    parameters = document.get("parameters")
+    if basis not in CALIBRATION_BASES or not isinstance(parameters, dict):
+        raise ConfidenceArtifactError("confidence artifact must declare a known calibration_basis and parameters")
+    if parameters.get("calibration_basis") != basis:
+        raise ConfidenceArtifactError("confidence artifact basis does not match its parameter file")
+    try:
+        artifact = artifact_from_json(document.get("artifact"))
+        verifier = TrustedKeyArtifactVerifier(str(document.get("detached_signature", "")))
+    except Exception as error:
+        raise ConfidenceArtifactError("confidence artifact is malformed") from error
+    values = artifact.model_dump(mode="json")
+    if artifact.dataset_hash != dataset_hash(basis, parameters):
+        raise ConfidenceArtifactError("confidence artifact dataset hash does not bind its parameters")
+    if artifact.artifact_hash != artifact_content_hash(values):
+        raise ConfidenceArtifactError("confidence artifact content hash is wrong")
+    if artifact.policy_hash != policy_hash(policy_version):
+        raise ConfidenceArtifactError("confidence artifact was issued for another policy version")
+    if artifact.schema_hash != observation_schema_hash():
+        raise ConfidenceArtifactError("confidence artifact was issued for another observation schema")
+    if not verifier.verify(artifact.key_id, artifact_payload(artifact), artifact.signature):
+        raise ConfidenceArtifactError("confidence artifact signature does not verify with a trusted key")
+    current = time.time() if now is None else now
+    if not artifact.issued_epoch <= current <= artifact.expires_epoch:
+        raise ConfidenceArtifactError("confidence artifact is not yet valid or has expired")
+    return LoadedConfidenceArtifact(artifact, verifier, str(basis), parameters)
+
+
+class ConfidenceGateBinder:
+    """Builds the kernel's per-plan ``ConfidenceGate`` from the signed artifact.
+
+    The trusted policy pins the accepted-record and provenance snapshot hashes
+    of the evidence the host itself collected. The completion-candidate factory
+    calls :meth:`bind` after it independently re-checked a run's evidence; until
+    then the gate's evidence and risk hard gates are closed, so any candidate
+    fails closed to no-trade.
+    """
+
+    _UNBOUND = "unbound"
+
+    def __init__(self, loaded: LoadedConfidenceArtifact, *, policy_version: str,
+                 clock: Callable[[], float] = time.time, capacity: int = 4096) -> None:
+        self._loaded = loaded
+        self._policy_hash = policy_hash(policy_version)
+        self._clock = clock
+        self._capacity = capacity
+        self._lock = Lock()
+        self._bindings: OrderedDict[str, tuple[str, str]] = OrderedDict()
+
+    @property
+    def artifact(self) -> ConfidenceCalibratorArtifact:
+        return self._loaded.artifact
+
+    @staticmethod
+    def domain_for(plan: HarnessPlan) -> str:
+        return DOMAIN_BY_MODE[plan.mode.value]
+
+    def bind(self, run_id: str, accepted_hash: str, provenance_hash: str) -> None:
+        with self._lock:
+            self._bindings[run_id] = (accepted_hash, provenance_hash)
+            self._bindings.move_to_end(run_id)
+            while len(self._bindings) > self._capacity:
+                self._bindings.popitem(last=False)
+
+    def gate_for(self, plan: HarnessPlan) -> ConfidenceGate:
+        with self._lock:
+            bound = self._bindings.get(plan.run_id)
+        unbound = sha256(f"{self._UNBOUND}:{plan.run_id}".encode("utf-8")).hexdigest()
+        accepted, provenance = bound or (unbound, unbound)
+        artifact = self._loaded.artifact
+        policy = TrustedConfidencePolicy(
+            artifact_id=artifact.artifact_id,
+            artifact_version=artifact.artifact_version,
+            artifact_hash=artifact.artifact_hash,
+            schema_hash=artifact.schema_hash,
+            policy_hash=artifact.policy_hash,
+            dataset_hash=artifact.dataset_hash,
+            key_id=artifact.key_id,
+            applicability_domain=self.domain_for(plan),
+            accepted_record_snapshot_hash=accepted,
+            provenance_snapshot_hash=provenance,
+            issued_epoch=artifact.issued_epoch,
+            expires_epoch=artifact.expires_epoch,
+        )
+        context = TrustedRequestContext(
+            request_class="informational" if plan.risk_class is RiskClass.INFORMATIONAL else "trading",
+            evaluation_epoch=int(self._clock()),
+            recovery_used=False,
+            hard_gates=HardGateSnapshot(
+                # Permission, budget, loop and audit integrity are enforced by
+                # the kernel itself; evidence and risk open only after the
+                # host's independent re-check bound this run.
+                permission=True,
+                risk=bound is not None,
+                budget=True,
+                loop=True,
+                evidence=bound is not None,
+                audit_integrity=True,
+                run_id=plan.run_id,
+                trace_hash=sha256(plan.trace_id.encode("utf-8")).hexdigest(),
+                plan_revision=plan.revision,
+                policy_hash=self._policy_hash,
+            ),
+        )
+        return ConfidenceGate(
+            trusted_policy=policy,
+            signature_verifier=self._loaded.verifier,
+            request_context=context,
+        )

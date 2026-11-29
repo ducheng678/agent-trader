@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from market_agent.backend.governed_app import CompletionCandidateFactory, create_governed_app
 from market_agent.backend.settings import BackendSettings
+from market_agent.workflow_execution_backend import install_trusted_keys_from_environment
 from market_agent.workflow_harness import HarnessKernel
 
 
@@ -34,6 +35,10 @@ def create_governed_app_from_environment(
     settings: BackendSettings | None = None,
 ) -> FastAPI:
     resolved = (settings or BackendSettings.from_env()).validate()
+    # Trust roots are installed before any host code runs, so the factory's
+    # signer and calibrator artifact are checked against the deployed set
+    # (MARKET_AGENT_HARNESS_TRUSTED_KEYS plus the compiled default).
+    install_trusted_keys_from_environment()
     factory = _load_factory(resolved.harness_host_factory)
     bindings = factory()
     if type(bindings) is not HarnessHostBindings or type(bindings.kernel) is not HarnessKernel:

@@ -62,6 +62,9 @@ controls:
   C-RUNTIME-CONFIG:
     description: Live runtime configuration validation (network explicit, key file, limits)
     implemented_by: [market_agent/runtime_config.py]
+  C-HARNESS-TRUST:
+    description: Harness receipts and the confidence artifact verify only against the compiled default key plus a public-only trusted-keys file; strict hosts refuse an untrusted signer; owner-only file key or key-service signer; completion evidence re-checked by the host
+    implemented_by: [market_agent/workflow_execution_backend.py, market_agent/workflow_confidence_calibration.py, deployment/host/signers.py, deployment/host/confidence.py, deployment/host/completion.py]
   C-KEY-CUSTODY:
     description: Signing key from an owner-only file; agent wallet required instead of the account key
     implemented_by: [market_agent/execution/key_custody.py, market_agent/execution/risk_guard.py]
@@ -546,6 +549,20 @@ threats:
     gaps: ["AGT-10 fallback provider"]
     owner: trading-security
     reviewed: 2026-11-28
+
+  - id: T-TAM-07
+    stride: tampering
+    title: Forged Harness receipt or confidence artifact lets an unverified run reach SUCCEEDED
+    surfaces:
+      - "secret:MARKET_AGENT_HARNESS_SIGNING_KEY_ID"
+      - "env:MARKET_AGENT_HARNESS_*"
+    controls: [C-HARNESS-TRUST, C-KEY-CUSTODY, C-AUDIT-TRAIL]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_host_bindings.py
+      - pytest:market_agent_test_bundle/tests/test_host_staging_run.py
+    gaps: ["Production key-service client for KmsReceiptSigner; shared (non-SQLite) Harness event store; EVAL-10 outcome-calibrated artifact"]
+    owner: trading-security
+    reviewed: 2026-11-29
 
   # ------------------------------------------------------------------ repudiation
   - id: T-REP-01

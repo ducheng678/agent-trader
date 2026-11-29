@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 438,
+  "env": 443,
   "model": 6,
   "order": 13,
   "route": 32,
-  "secret": 27,
+  "secret": 28,
   "tool": 1,
   "watcher": 19
  },
@@ -654,7 +654,7 @@
    "scripts/dry_run_passive_prefetch_timing.py"
   ],
   "env:ENABLE_LIVE_TRADING": [
-   "market_agent/evaluation/gates.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:ENABLE_PASSIVE_EVENT_QUERY": [
    "unified_market_agent.py"
@@ -999,7 +999,7 @@
    "market_agent/backend/settings.py"
   ],
   "env:MARKET_AGENT_ENVIRONMENT": [
-   "market_agent/backend/settings.py"
+   "market_agent/backend/api_security.py"
   ],
   "env:MARKET_AGENT_EVAL_CODE_REVISION": [
    "market_agent/evaluation/factories.py"
@@ -1007,8 +1007,23 @@
   "env:MARKET_AGENT_EVAL_TREND_DB": [
    "market_agent/evaluation/report.py"
   ],
+  "env:MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT": [
+   "deployment/host/bindings.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_EVENT_STORE_PATH": [
+   "deployment/host/bindings.py"
+  ],
   "env:MARKET_AGENT_HARNESS_HOST_FACTORY": [
    "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_SIGNER": [
+   "deployment/host/signers.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_SIGNING_KEY_FILE": [
+   "deployment/host/signers.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_TRUSTED_KEYS": [
+   "market_agent/workflow_execution_backend.py"
   ],
   "env:MARKET_AGENT_LEGACY_PLAYBOOK_API_ENABLED": [
    "market_agent/backend/settings.py"
@@ -2023,13 +2038,16 @@
    "watchers/irna_watcher.py"
   ],
   "secret:MARKET_AGENT_ADMIN_CAPABILITY_SECRET": [
-   "market_agent/backend/settings.py"
+   "deployment/host/bindings.py"
   ],
   "secret:MARKET_AGENT_API_TOKEN": [
    "market_agent/backend/settings.py"
   ],
   "secret:MARKET_AGENT_EVAL_REPORT_KEY": [
    "market_agent/evaluation/report.py"
+  ],
+  "secret:MARKET_AGENT_HARNESS_SIGNING_KEY_ID": [
+   "deployment/host/signers.py"
   ],
   "secret:MARKET_AGENT_POSTGRES_DSN": [
    "market_agent/backend/settings.py"
