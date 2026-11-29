@@ -1,0 +1,55 @@
+# Prometheus alerting rules for model budgets (blueprint section 9, OBS-05).
+#
+# Metrics (market_agent/ops/trader_metrics.py, fed by market_agent/ops/budget_ledger.py):
+#   llm_budget_limit_usd{scope}       configured limit per scope (request, tenant, daily, global)
+#   llm_budget_remaining_usd{scope}   what is left of it
+#   llm_budget_exhausted_total{scope} model calls or decisions refused by an exhausted scope
+#
+# Policy (SQ section 15): warn at 80% of a shared budget, hard stop to no-trade
+# at 100%. The hard stop is enforced in code; these rules tell people it happened.
+# Validate: promtool check rules ops/alerts/budget.rules.yml
+groups:
+  - name: agent-trader-budgets
+    interval: 15s
+    rules:
+      - alert: ModelBudgetAbove80Percent
+        expr: |
+          (
+            min by (instance, scope) (llm_budget_remaining_usd{scope=~"tenant|daily|global"})
+              / on (instance, scope)
+            max by (instance, scope) (llm_budget_limit_usd{scope=~"tenant|daily|global"} > 0)
+          ) < 0.20
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Model {{ $labels.scope }} budget has {{ $value | humanizePercentage }} left on {{ $labels.instance }}"
+          description: "At 100% new decisions become no-trade. Check `python -m market_agent.ops.cost status`."
+          runbook_url: "ops/runbooks/model-cost.md"
+
+      - alert: ModelBudgetHardStop
+        expr: |
+          (
+            max by (instance, scope) (llm_budget_remaining_usd{scope=~"tenant|daily|global"}) <= 0
+          )
+          or
+          (
+            sum by (instance, scope) (increase(llm_budget_exhausted_total{scope=~"tenant|daily|global"}[15m])) > 0
+          )
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Model {{ $labels.scope }} budget exhausted on {{ $labels.instance }}: new decisions are no-trade"
+          description: "No model call is issued and no new entry is made until the budget resets or is raised; exits keep running."
+          runbook_url: "ops/runbooks/model-cost.md"
+
+      - alert: ModelRequestBudgetRefusals
+        expr: sum by (instance) (increase(llm_budget_exhausted_total{scope="request"}[1h])) > 3
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $value }} decisions were cut short by the per-request model budget in the last hour"
+          description: "Each one ended in no new entry. Raise LLM_REQUEST_BUDGET_USD / LLM_REQUEST_BUDGET_TOKENS only after checking why requests grew."
+          runbook_url: "ops/runbooks/model-cost.md"

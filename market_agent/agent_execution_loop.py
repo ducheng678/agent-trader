@@ -1,7 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 import contextvars
 from market_agent.events import event_intake_key
-from market_agent.ops import structured_logging, trader_metrics
+from market_agent.ops import budget_ledger, structured_logging, trader_metrics
 import inspect
 import json
 from threading import Event
@@ -574,12 +574,26 @@ class ExecutionLoopMixin:
         try:
             with structured_logging.bind_trace_id(trace_id) as bound_trace_id:
                 self._shadow_trace_id = bound_trace_id
-                self.query_new_playbook(
-                    reason,
-                    event,
-                    recent_events=recent_events,
-                    prefetched_passive_event_judge=prefetched_passive_event_judge,
-                )
+                # OBS-05 hard stop: an exhausted tenant, daily or global budget
+                # means no new decision (no model call, no new entry); the risk
+                # session keeps managing stops, take-profits and exits.
+                blocked = budget_ledger.decision_block_reason(budget_ledger.LIVE_TENANT)
+                if blocked:
+                    print_line(f"[budget_hard_stop] reason={reason} {blocked} decision=no_trade")
+                    self._last_playbook_query_outcome = "skipped"
+                    if reason == "active_periodic_refresh":
+                        self.next_active_query_due_at = time.time() + max(
+                            1.0, float(getattr(self, "active_query_interval_seconds", 180.0) or 180.0)
+                        )
+                else:
+                    # One request budget for every model call of this decision.
+                    with budget_ledger.request_scope(tenant=budget_ledger.LIVE_TENANT, trace_id=bound_trace_id):
+                        self.query_new_playbook(
+                            reason,
+                            event,
+                            recent_events=recent_events,
+                            prefetched_passive_event_judge=prefetched_passive_event_judge,
+                        )
             outcome = str(getattr(self, "_last_playbook_query_outcome", None) or "success")
         finally:
             trader_metrics.record_decision(

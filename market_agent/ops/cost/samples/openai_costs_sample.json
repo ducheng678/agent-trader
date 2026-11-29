@@ -1,0 +1,28 @@
+{
+  "_sample": "SAMPLE ONLY - synthetic data in the shape of the OpenAI Costs API (GET /v1/organization/costs, bucket_width=1d, group_by=line_item). Not a real invoice.",
+  "object": "page",
+  "data": [
+    {
+      "object": "bucket",
+      "start_time": 1795737600,
+      "end_time": 1795824000,
+      "results": [
+        {"object": "organization.costs.result", "amount": {"value": 0.42, "currency": "usd"}, "line_item": "gpt-5.4-2026-03-05, input", "project_id": "proj_sample"},
+        {"object": "organization.costs.result", "amount": {"value": 0.78, "currency": "usd"}, "line_item": "gpt-5.4-2026-03-05, output", "project_id": "proj_sample"},
+        {"object": "organization.costs.result", "amount": {"value": 0.05, "currency": "usd"}, "line_item": "gpt-5.4-mini, input", "project_id": "proj_sample"},
+        {"object": "organization.costs.result", "amount": {"value": 0.07, "currency": "usd"}, "line_item": "gpt-5.4-mini, output", "project_id": "proj_sample"}
+      ]
+    },
+    {
+      "object": "bucket",
+      "start_time": 1795824000,
+      "end_time": 1795910400,
+      "results": [
+        {"object": "organization.costs.result", "amount": {"value": 0.90, "currency": "usd"}, "line_item": "gpt-5.4, input", "project_id": "proj_sample"},
+        {"object": "organization.costs.result", "amount": {"value": 1.10, "currency": "usd"}, "line_item": "gpt-5.4, output", "project_id": "proj_sample"}
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

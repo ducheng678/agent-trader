@@ -674,10 +674,13 @@ threats:
   - id: T-INF-02
     stride: information_disclosure
     title: Exception text or secrets returned by an API or written to logs
-    surfaces: ["route:backend:*", "route:web_trade:*"]
+    # OBS-06: the decision replay capture (event text, model answers) and the
+    # replay report are redacted on write and on output.
+    surfaces: ["route:backend:*", "route:web_trade:*", "env:DECISION_REPLAY_CAPTURE_PATH", "env:DECISION_REPLAY_LOG_PATHS"]
     controls: [C-REDACTION, C-API-AUTH]
     tests:
       - pytest:market_agent_test_bundle/tests/test_review1_pkg_structured_logging.py
+      - pytest:market_agent_test_bundle/tests/test_obs06_replay.py
       - pytest:web_trade/backend/tests/test_api.py::test_api_exposes_account_history_without_real_address
     gaps: ["SEC-11 one redaction filter on every API response"]
     owner: trading-security
@@ -785,6 +788,7 @@ threats:
     controls: [C-BUDGET, C-LOOP-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
+      - pytest:market_agent_test_bundle/tests/test_obs05_budgets.py
       - pytest:market_agent_test_bundle/tests/test_workflow_loop_guard.py
       - pytest:market_agent_test_bundle/tests/test_workflow_circuit_breaker.py
     gaps: ["SEC-08 watcher and model rate limits (policy rate_limits is data only)"]

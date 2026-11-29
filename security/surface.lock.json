@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 482,
+  "env": 491,
   "model": 7,
   "order": 13,
   "route": 36,
@@ -635,6 +635,12 @@
   "env:CONSOLE_VERBOSE_JSON": [
    "unified_market_agent.py"
   ],
+  "env:DECISION_REPLAY_CAPTURE_PATH": [
+   "market_agent/ops/replay/capture.py"
+  ],
+  "env:DECISION_REPLAY_LOG_PATHS": [
+   "market_agent/ops/replay/sources.py"
+  ],
   "env:DECISION_SOURCE": [
    "market_agent/convergence/config.py"
   ],
@@ -926,11 +932,32 @@
   "env:IRNA_URLS": [
    "watchers/irna_watcher.py"
   ],
+  "env:LLM_BUDGET_BACKEND": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_BUDGET_DATABASE_PATH": [
+   "market_agent/ops/budget_ledger.py"
+  ],
   "env:LLM_DAILY_BUDGET_USD": [
-   "market_agent/ops/trader_metrics.py"
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_GLOBAL_MONTHLY_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
   ],
   "env:LLM_QUERY_INTERVAL_SECONDS": [
    "unified_market_agent.py"
+  ],
+  "env:LLM_REQUEST_BUDGET_TOKENS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_REQUEST_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_TENANT_DAILY_BUDGETS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_TENANT_DAILY_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
   ],
   "env:LOCAL_NO_CHANGE_CLOSE_FRACTION_TOLERANCE": [
    "unified_market_agent.py"

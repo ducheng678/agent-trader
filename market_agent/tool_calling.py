@@ -63,7 +63,7 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
-from market_agent.ops import trader_metrics
+from market_agent.ops import budget_ledger, trader_metrics
 
 
 
@@ -73,17 +73,7 @@ def _response_cost_usd(model: str, response: Any) -> float:
     Uses the same estimator as the per-decision cost reports so the daily
     budget metric and alert agree with them.
     """
-    try:
-        estimate = estimate_openai_usage_cost(
-            model=model,
-            usage=extract_response_usage(response),
-            web_search_tool_calls=count_web_search_tool_calls(response),
-        )
-        if not estimate.get("known"):
-            return 0.0
-        return float(estimate.get("estimated_total_cost_usd", 0.0) or 0.0)
-    except Exception:
-        return 0.0
+    return budget_ledger.response_cost_usd(model, response)
 
 
 # --------------------------------------------------------------------------- REL-03
@@ -114,6 +104,9 @@ TRANSIENT = "transient"
 PERSISTENT = "persistent"
 LOGIC = "logic"
 CIRCUIT_OPEN = "circuit_open"
+# OBS-05: a budget scope refused the call before it was sent (never retried,
+# never served by a fallback model).
+BUDGET = "budget"
 
 # Phases whose output is (part of) the trading decision: the playbook itself,
 # passive pricing, and the passive judge whose confidence gates a trade. They
@@ -137,6 +130,14 @@ class LLMCallError(RuntimeError):
 
 class ProviderCircuitOpenError(LLMCallError):
     """The breaker for this model is open; the call was not sent."""
+
+
+class LLMBudgetExceededError(LLMCallError):
+    """A budget scope (request, tenant, daily, global) refused the call; it was not sent (OBS-05)."""
+
+    def __init__(self, message: str, *, scope: str, phase: str, model: str) -> None:
+        super().__init__(message, error_class=BUDGET, reason=f"budget_{scope}", phase=phase, model=model)
+        self.scope = scope
 
 
 def _status_code(exc: BaseException) -> Optional[int]:
@@ -442,6 +443,21 @@ class ToolCallingMixin:
         call_started = time.monotonic()
         last_class, last_reason, last_message = PERSISTENT, "no_attempt", ""
         for attempt in range(1, max_attempts + 1):
+            try:
+                request_budget = budget_ledger.admit_live_call(
+                    phase=phase, model=model_label, request_kwargs=request_kwargs
+                )
+            except budget_ledger.BudgetExhaustedError as exc:
+                print_line(
+                    f"[openai_call_refused] phase={phase} model={model_label} reason=budget_{exc.scope} detail={exc}"
+                )
+                trader_metrics.record_llm_call(
+                    model_label, "refused", agent=phase, duration_seconds=time.monotonic() - call_started
+                )
+                raise LLMBudgetExceededError(
+                    f"OpenAI {phase} refused: {exc.scope} budget exhausted ({exc})",
+                    scope=exc.scope, phase=phase, model=model_label,
+                ) from exc
             admission = breaker.acquire(model_label)
             if admission == "reject":
                 print_line(f"[openai_call_refused] phase={phase} model={model_label} reason=circuit_open")
@@ -504,8 +520,11 @@ class ToolCallingMixin:
             breaker.record(model_label, True)
             if not quiet_success_log:
                 print_line(f"[openai_call_done] phase={phase} attempt={attempt}/{max_attempts}")
+            cost_usd = budget_ledger.charge_live_call(
+                request_budget, phase=phase, model=model_label, response=response
+            )
             trader_metrics.record_llm_call(
-                model_label, "success", _response_cost_usd(model_label, response),
+                model_label, "success", cost_usd,
                 agent=phase, duration_seconds=time.monotonic() - call_started,
                 fallback_reason=fallback_reason,
             )

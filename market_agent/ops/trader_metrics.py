@@ -134,6 +134,20 @@ class TraderMetrics:
         self.llm_cost = r.counter("llm_cost_usd_total", "Model spend in USD by agent and model", ("agent", "model"))
         self.llm_cost_today = r.gauge("llm_cost_usd_today", "Model spend in USD since 00:00 UTC")
         self.llm_daily_budget = r.gauge("llm_daily_budget_usd", "Configured daily model budget in USD (0 = not set)")
+        # OBS-05 budgets: request, tenant, daily and global scopes.
+        self.llm_budget_remaining = r.gauge(
+            "llm_budget_remaining_usd",
+            "Model budget left in USD by scope (request, tenant, daily, global); absent when the scope has no limit",
+            ("scope",),
+        )
+        self.llm_budget_limit = r.gauge(
+            "llm_budget_limit_usd", "Configured model budget in USD by scope; absent when the scope has no limit", ("scope",)
+        )
+        self.llm_budget_exhausted = r.counter(
+            "llm_budget_exhausted_total",
+            "Model calls or decisions refused because a budget scope was exhausted",
+            ("scope",),
+        )
         self._cost_lock = threading.Lock()
         self._cost_day = ""
         self._cost_today = 0.0
@@ -390,6 +404,24 @@ def record_llm_call(
 @_never_raise
 def record_llm_fallback(reason: str) -> None:
     metrics().llm_fallbacks.inc(labels={"reason": _label(reason)})
+
+
+@_never_raise
+def set_llm_budget_remaining(scope: str, usd: float) -> None:
+    """``llm_budget_remaining_usd{scope}`` (OBS-05): what is left of one budget scope."""
+    metrics().llm_budget_remaining.set(max(0.0, float(usd or 0.0)), {"scope": _label(scope)})
+
+
+@_never_raise
+def set_llm_budget_limit(scope: str, usd: float) -> None:
+    """``llm_budget_limit_usd{scope}`` (OBS-05): the configured limit of one budget scope."""
+    metrics().llm_budget_limit.set(max(0.0, float(usd or 0.0)), {"scope": _label(scope)})
+
+
+@_never_raise
+def record_llm_budget_exhausted(scope: str) -> None:
+    """``llm_budget_exhausted_total{scope}`` (OBS-05): one refusal by an exhausted scope."""
+    metrics().llm_budget_exhausted.inc(labels={"scope": _label(scope)})
 
 
 @_never_raise
