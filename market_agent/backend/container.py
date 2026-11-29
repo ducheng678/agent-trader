@@ -279,9 +279,12 @@ class BackendContainer:
         if str(getattr(resolved_settings, "config_version_file", "") or "").strip():
             # ENG-09: the configuration-version pointer, applied before any
             # workflow application is built so it starts on the pinned values.
-            from market_agent.backend.config_version import ConfigVersionWatcher
+            # Later switches are staged by the watcher thread and applied at a
+            # request boundary (api.attach_request_context), checked by runtime_checks.
+            from market_agent.backend.config_version import ConfigVersionWatcher, runtime_checks
 
-            container.config_version_watcher = ConfigVersionWatcher.from_settings(resolved_settings)
+            container.config_version_watcher = ConfigVersionWatcher.from_settings(
+                resolved_settings, on_switch=runtime_checks)
             container.config_version_watcher.check()
             container.config_version_watcher.start()
         # AGT-04: approvals are re-checked against a server-side price (the

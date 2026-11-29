@@ -187,6 +187,28 @@ class DiscretionaryLLMEngine(
         self.latest_helper_market_mainline_debug: Dict[str, Any] = {}
         self.latest_helper_materially_new_first_events: List[Dict[str, Any]] = []
         self._hydrate_helper_context_from_disk()
+
+    def reload_live_release(self) -> None:
+        """ENG-09: rebuild the prompt release and model-policy defaults after a configuration switch.
+
+        Re-runs the construction-time checks (the live prompt pin verifies,
+        the fallback model gate) on the switched environment. Everything is
+        built before anything is assigned, so a failure leaves the engine as
+        it was and raises.
+        """
+        selector = LivePromptSelector.from_env()
+        policy = model_policy()
+        fallback = gate_live_fallback_model(
+            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
+            selector.active.bundle_digest,
+        )
+        active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
+        passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
+        self.live_prompt_selector = selector
+        self.openai_fallback_model = fallback
+        self.active_model = active_model
+        self.passive_model = passive_model
+
     def get_playbook(
 
         self,

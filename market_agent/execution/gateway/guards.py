@@ -45,6 +45,30 @@ class PreTradeGuardMixin(ExecutorBase):
             self.risk_guard = guard
         return guard
 
+    def rebuilt_risk_guard(self) -> PreTradeGuard:
+        """A new guard from the policy preset now in the environment, not yet installed (ENG-09).
+
+        It keeps the current guard's order-rate window, so a configuration
+        switch does not reset ``max_risk_orders_per_minute``; the equity state
+        lives on disk and is shared. Raises when the policy refuses, leaving
+        the installed guard untouched.
+        """
+        fresh = PreTradeGuard.from_env()
+        current = getattr(self, "risk_guard", None)
+        if current is not None:
+            lock = getattr(current, "_lock", None)
+            times = getattr(current, "_order_times", None)
+            if lock is not None and isinstance(times, list):
+                with lock:
+                    fresh._order_times = list(times)
+        return fresh
+
+    def refresh_risk_guard(self) -> PreTradeGuard:
+        """Rebuild and install the pre-trade guard after a configuration-version switch; returns it."""
+        fresh = self.rebuilt_risk_guard()
+        self.risk_guard = fresh
+        return fresh
+
     def _halt_switch(self) -> HaltSwitch:
         """The guard's halt switch, or one built from the environment when the policy does not load."""
         guard = getattr(self, "risk_guard", None)

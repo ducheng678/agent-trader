@@ -652,6 +652,69 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         except Exception:
             pass
 
+    # -- ENG-09: configuration-version switch at the loop boundary -------------
+    config_version_watcher: Any = None
+
+    def _wait_for_loop_wake(self, timeout_seconds: float) -> None:
+        super()._wait_for_loop_wake(timeout_seconds)
+        # Loop boundary: no decision is in progress, so a staged release applies here.
+        self._apply_pending_config_version()
+
+    def _apply_pending_config_version(self) -> None:
+        watcher = self.config_version_watcher
+        if watcher is None:
+            return
+        result = watcher.apply_pending()
+        try:
+            gauge = trader_metrics.metrics().registry.gauge
+            gauge("trader_config_version_apply_failures",
+                  "configuration-version switches the trader rejected while applying them").set(
+                float(getattr(watcher, "apply_failures", 0)))
+            gauge("trader_config_version_rejected",
+                  "1 while the last configuration-version pointer was rejected").set(1.0 if watcher.last_error else 0.0)
+        except Exception:
+            pass
+        if result.changed:
+            print(f"[config_version] applied release {result.release} ({result.config_version})", flush=True)
+        elif result.error:
+            print(f"[config_version] rejected, keeping release {result.release}: {result.error}",
+                  file=sys.stderr, flush=True)
+
+    def _apply_config_version_switch(self, target: Any) -> None:
+        """``on_switch``: rebuild what the switched values built, all or nothing (runs under config_version_lock).
+
+        The environment already holds the new values. Every new object is
+        built (and every startup check for the new prompt pin re-run) before
+        any is installed; a failure raises and the watcher restores the
+        environment, so the trader keeps the release it had.
+        """
+        from market_agent.backend.config_version import runtime_checks
+        from market_agent.runtime_config import validate_live_runtime_config
+
+        validate_live_runtime_config()  # the startup checks, on the switched environment
+        runtime_checks(target)  # active policy of the new preset, model policy, live prompt release
+        guard = self.executor.rebuilt_risk_guard()
+        self.engine.reload_live_release()  # builds then assigns: raises before changing the engine
+        if self.prompt_release_unavailable and not isinstance(guard.halt_switch, _PromptReleaseHalt):
+            guard.halt_switch = _PromptReleaseHalt(guard.halt_switch, self.prompt_release_unavailable)
+        self.executor.risk_guard = guard
+        self.max_planned_loss_ratio = max(0.0, float(guard.limits.max_planned_loss_ratio))
+        try:
+            self._audit_event("config_version_applied", {"release": target.release,
+                                                         "config_version": target.config_version,
+                                                         "policy_preset": target.policy_preset})
+        except Exception:
+            pass
+
+
+def _register_config_version_switch(watcher: Any, agent: "UnifiedMarketAgent") -> None:
+    """ENG-09: the trader applies staged switches at its loop boundary, through its own rebuild."""
+    if watcher is None:
+        return
+    agent.config_version_watcher = watcher
+    watcher.set_listeners(on_switch=agent._apply_config_version_switch,
+                          on_staged=lambda: agent._passive_event_judge_wake_event().set())
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Unified active/passive LLM market agent for Hyperliquid")
@@ -679,8 +742,9 @@ def main() -> None:
     # ENG-09: apply the configuration-version pointer before anything reads the
     # policy preset, prompt pin or model policy, and make SIGHUP a reload
     # (systemd ExecReload sends it). Without a pointer SIGHUP is ignored, so a
-    # reload never kills the trader.
-    _install_config_version_reload()
+    # reload never kills the trader. Later switches are only staged by the
+    # watcher thread; the agent applies them at its loop boundary.
+    config_watcher = _install_config_version_reload()
     try:
         runtime_config = validate_live_runtime_config()
     except RuntimeConfigError as exc:
@@ -717,6 +781,7 @@ def main() -> None:
         # traded yet. The executor built next reconciles before any order.
         held_lease = _acquire_trader_lease(trader_lease)
         agent = UnifiedMarketAgent(args.query)
+        _register_config_version_switch(config_watcher, agent)
         try:
             convergence_handle = convergence.start_for_agent(agent, config=decision_source)
         except convergence.ConvergenceConfigError as exc:

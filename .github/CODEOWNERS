@@ -14,3 +14,5 @@
 # The live prompt pin and its two-person promotion approvals (AGT-09).
 /prompts/live/ACTIVE          @ducheng678
 /evals/reviewers.json         @ducheng678
+# Exit-gate operators: only drills recorded for these people count (blueprint 12.1).
+/ops/operators.json           @ducheng678

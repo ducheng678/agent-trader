@@ -17,11 +17,21 @@ Promotion rules:
 * a stage with ``requires`` needs a ``promote`` record of the same release
   into that stage and a ``ran`` record there of at least
   ``min_prior_stage_hours`` (production requires staging);
-* a stage with ``require_scorecard`` needs a scorecard file attached (its
-  SHA-256 is recorded; a ``release`` or ``release_version`` field in it must
-  name the release);
+* a stage with ``require_scorecard`` needs the dry-run exit-gate scorecard
+  (``python -m market_agent.ops.exit_gate check``): it must validate against
+  the ``exit-gate-scorecard-v1`` schema
+  (:func:`market_agent.ops.exit_gate.report.scorecard_problems`), carry the
+  verdict ``PASS`` (:data:`REQUIRED_SCORECARD_VERDICT`), and be referenced by
+  its SHA-256 (``--scorecard-sha256``, the hash the go/no-go reviewers saw);
+  the record keeps that hash, the verdict and the scorecard's generation time;
 * a stage with ``require_signature`` needs the HMAC key, and the chain must
   verify with it.
+
+In the production stage the configuration-version pointer may only name a
+release with a signed ``promote`` record into production, or one that was
+active in production before (a signed production ``rollback`` record):
+:func:`production_admission_problem`, used by ``promote.py rollback`` and by
+every :class:`~market_agent.backend.config_version.ConfigVersionWatcher`.
 """
 
 from __future__ import annotations
@@ -43,6 +53,8 @@ STAGES_FILE = Path("deploy") / "stages" / "stages.json"
 PROMOTIONS_FILE = Path("deploy") / "promotions.jsonl"
 STAGES_SCHEMA = "agent-trader-stages-v1"
 ACTIONS = ("promote", "ran", "rollback")
+PRODUCTION_STAGE = "production"
+REQUIRED_SCORECARD_VERDICT = "PASS"
 _GENESIS = "0" * 64
 
 
@@ -213,11 +225,15 @@ def _manifest_sha(root: Path, version: str, releases_dir: Path | None) -> str:
     return manifests.sha256_file(manifests.manifest_path(version, releases_dir=releases_dir, root=root))
 
 
-def _scorecard(path: Path | None, version: str) -> dict[str, Any] | None:
+def _scorecard(path: Path | None, version: str, *, gate: bool = False,
+               expected_sha256: str | None = None) -> dict[str, Any] | None:
+    """The scorecard reference to record; ``gate`` applies the exit-gate scorecard rules."""
+
     if path is None:
         return None
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = Path(path).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as error:
         raise PromotionError(f"scorecard {path} cannot be read as JSON") from error
     if not isinstance(data, dict):
@@ -225,13 +241,61 @@ def _scorecard(path: Path | None, version: str) -> dict[str, Any] | None:
     named = data.get("release_version", data.get("release"))
     if named is not None and str(named) != version:
         raise PromotionError(f"the scorecard is for release {named}, not {version}")
-    return {"path": str(path), "sha256": manifests.sha256_file(Path(path))}
+    digest = hashlib.sha256(raw).hexdigest()
+    reference: dict[str, Any] = {"path": str(path), "sha256": digest}
+    if not gate:
+        return reference
+    from market_agent.ops.exit_gate.report import scorecard_problems
+
+    problems = scorecard_problems(data)
+    if problems:
+        raise PromotionError("the scorecard is not a valid exit-gate scorecard: " + "; ".join(problems[:5]))
+    if data.get("verdict") != REQUIRED_SCORECARD_VERDICT:
+        raise PromotionError(f"the scorecard verdict is {data.get('verdict')!r}; promotion needs "
+                             f"{REQUIRED_SCORECARD_VERDICT}")
+    wanted = str(expected_sha256 or "").strip().lower()
+    if not wanted:
+        raise PromotionError("reference the scorecard by its hash: --scorecard-sha256 <sha256 the go/no-go "
+                             "reviewers signed off>")
+    if not hmac.compare_digest(wanted, digest):
+        raise PromotionError(f"the scorecard sha256 is {digest[:12]}, not the referenced {wanted[:12]}")
+    reference.update(schema=data.get("schema"), verdict=data.get("verdict"), generated_at=data.get("generated_at"),
+                     code_revision=data.get("code_revision"))
+    return reference
+
+
+def production_admission_problem(version: str, config_version: str, *, promotions: Path,
+                                 key: bytes | None, stage: str = PRODUCTION_STAGE) -> str | None:
+    """Why ``version`` may not run in ``stage`` (``None`` when it may).
+
+    It may when ``deploy/promotions.jsonl`` verifies (hash chain, and every
+    HMAC when ``key`` is given) and holds a signed ``promote`` record of this
+    release and configuration version into ``stage``, or a signed ``rollback``
+    record of it in ``stage`` (a release that was active there before).
+    Unsigned lines never count: anyone can append one.
+    """
+
+    try:
+        entries = read_entries(Path(promotions))
+    except PromotionError as error:
+        return f"{PROMOTIONS_FILE} is unreadable: {error}"
+    problems = verify_chain(entries, key)
+    if problems:
+        return f"{PROMOTIONS_FILE} does not verify: " + "; ".join(problems[:3])
+    for entry in entries:
+        if (entry.get("hmac") and entry.get("stage") == stage and entry.get("release") == version
+                and entry.get("config_version") == config_version and entry.get("action") in ("promote", "rollback")):
+            return None
+    return (f"release {version} (config {str(config_version)[:12]}) was never promoted to {stage} and was not "
+            f"active there before: no signed promote or rollback record in {PROMOTIONS_FILE}; promote it first "
+            "(scripts/release/promote.py promote)")
 
 
 def promote(version: str, stage_name: str, *, by: str, root: Path = manifests.REPO_ROOT,
             scorecard: Path | None = None, note: str = "", key: bytes | None = None,
             releases_dir: Path | None = None, promotions: Path | None = None,
-            now: float | None = None, update_pin: bool = True) -> dict[str, Any]:
+            now: float | None = None, update_pin: bool = True,
+            scorecard_sha256: str | None = None) -> dict[str, Any]:
     root = Path(root)
     if not by.strip():
         raise PromotionError("a promotion needs --by (who promotes)")
@@ -261,7 +325,7 @@ def promote(version: str, stage_name: str, *, by: str, root: Path = manifests.RE
         if not ran:
             raise PromotionError(f"release {version} has no {stage.requires} run of at least "
                                  f"{stage.min_prior_stage_hours:g} h recorded (promote.py ran)")
-    card = _scorecard(scorecard, version)
+    card = _scorecard(scorecard, version, gate=stage.require_scorecard, expected_sha256=scorecard_sha256)
     if stage.require_scorecard and card is None:
         raise PromotionError(f"promotion to {stage.name} needs --scorecard (the evaluation scorecard of this release)")
     entry = append_entry(log, {
@@ -312,7 +376,7 @@ def record_rollback(version: str, stage_name: str, *, by: str, reason: str, swit
         "config_version": manifest["config_version"], "manifest_sha256": _manifest_sha(root, version, releases_dir),
         "git_sha": manifest["git_sha"], "by": by.strip(), "note": reason, "hours": None, "scorecard": None,
         "switch_seconds": switch_seconds,
-    }, key, require_signature=False)
+    }, key, require_signature=stages[stage_name].require_signature)
 
 
 def promoted_versions(root: Path = manifests.REPO_ROOT, promotions: Path | None = None) -> set[str]:

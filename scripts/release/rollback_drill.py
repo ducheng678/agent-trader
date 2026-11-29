@@ -6,9 +6,13 @@ The target is a configuration rollback in under 5 minutes without a redeploy.
 Offline (default; CI and tests). Two releases are built from the working
 tree in a temporary store (the second with a different model-policy
 snapshot, so the switch is observable), a :class:`ConfigVersionWatcher` runs
-in this process exactly as in the backend and the trader, and the drill
-moves the pointer to the new release and back again with SIGHUP, timing each
-switch from the pointer write to the watcher's status file::
+in this process exactly as in the backend and the trader: its thread stages
+the target, and the drill's main loop applies it at a loop boundary with an
+``on_switch`` callback that reloads the switched values
+(:func:`config_version.runtime_checks`). The drill moves the pointer to the
+new release and back again with SIGHUP, timing each switch from the pointer
+write until the status file says ``applied`` (a staged release does not
+count)::
 
     python scripts/release/rollback_drill.py
     python scripts/release/rollback_drill.py --no-signal      # periodic check only (worst case)
@@ -18,6 +22,11 @@ release they ran before, sending SIGHUP to each ``--pid``::
 
     python scripts/release/rollback_drill.py --live --pointer /var/lib/agent-trader/config-version.json \\
         --to 0.1.0 --process trader --pid "$(systemctl show -p MainPID --value agent-trader-trader)"
+
+Live, the time is likewise measured to ``applied``: the trader applies at its
+next loop boundary after rebuilding its guard and engine, so a long model call
+in progress is part of the measured time. A ``rejected`` status ends the step
+as failed at once.
 
 Exit status 0 only when every switch completed inside the target.
 """
@@ -48,13 +57,28 @@ DRILL_FROM = "0.0.0-drill.a"
 DRILL_TO = "0.0.0-drill.b"
 
 
-def _wait_for(pointer: Path, process: str, release: str, since: float, timeout: float) -> float | None:
+LOOP_BOUNDARY_SECONDS = 0.05
+
+
+def _wait_for(pointer: Path, process: str, release: str, since: float, timeout: float,
+              boundary: Any = None) -> float | None:
+    """Seconds until ``process`` reported ``release`` *applied*; ``None`` on timeout or rejection.
+
+    ``boundary`` (offline) is called on each turn of the wait, as the trader
+    calls ``apply_pending`` between loop iterations.
+    """
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if boundary is not None:
+            boundary()
         status = cv.read_status(pointer, process)
-        if status and status.get("release") == release and float(status.get("applied_at") or 0) >= since:
-            return float(status["applied_at"]) - since
-        time.sleep(0.02)
+        seconds = cv.applied_seconds(status, release, since)
+        if seconds is not None:
+            return seconds
+        if cv.rejected_reason(status, release, since):
+            return None
+        time.sleep(LOOP_BOUNDARY_SECONDS)
     return None
 
 
@@ -91,7 +115,9 @@ def run_offline_drill(*, preset: str = "testnet", interval_seconds: float = 30.0
         env = {"MARKET_AGENT_ENVIRONMENT": "test", "SECURITY_POLICY_PRESET": preset, "ENABLE_LIVE_TRADING": "false",
                "HYPERLIQUID_NETWORK": "testnet"}
         watcher = cv.ConfigVersionWatcher(pointer, resolver=cv.ReleaseResolver(releases_dir=store, repo_root=root),
-                                          env=env, interval_seconds=interval_seconds, process="drill")
+                                          env=env, interval_seconds=interval_seconds, process="drill",
+                                          on_switch=lambda target: cv.runtime_checks(target, env,
+                                                                                     prompts_root=root / "prompts"))
         cv.write_pointer(pointer, cv.Pointer(release=start_release, set_by="drill", reason="baseline"))
         baseline = watcher.check()
         if not baseline.changed:
@@ -110,15 +136,17 @@ def run_offline_drill(*, preset: str = "testnet", interval_seconds: float = 30.0
                 cv.write_pointer(pointer, cv.Pointer(release=release, set_at=set_at, set_by="drill", reason=reason))
                 if signalled:
                     os.kill(os.getpid(), signal.SIGHUP)
-                seconds = _wait_for(pointer, "drill", release, set_at, TARGET_SECONDS)
-                steps.append({"release": release, "seconds": seconds, "model_policy_path": env.get("MODEL_POLICY_PATH")})
+                seconds = _wait_for(pointer, "drill", release, set_at, TARGET_SECONDS, boundary=watcher.apply_pending)
+                status = cv.read_status(pointer, "drill") or {}
+                steps.append({"release": release, "seconds": seconds, "state": status.get("state"),
+                              "measured_to": "applied", "model_policy_path": env.get("MODEL_POLICY_PATH")})
         finally:
             watcher.stop()
         after = dict(env)
         switched = all(step["seconds"] is not None for step in steps)
         worst = max((step["seconds"] for step in steps if step["seconds"] is not None), default=None)
         return {
-            "mode": "offline", "trigger": "sighup" if signalled else "periodic", "steps": steps,
+            "mode": "offline", "measured_to": "applied", "trigger": "sighup" if signalled else "periodic", "steps": steps,
             "worst_seconds": worst, "target_seconds": TARGET_SECONDS,
             "passed": switched and worst is not None and worst < TARGET_SECONDS
             and steps[0]["model_policy_path"] != steps[1]["model_policy_path"] and after == before,
@@ -145,7 +173,7 @@ def run_live_drill(*, pointer: Path, target: str, process: str, pids: list[int],
             os.kill(pid, signal.SIGHUP)
         steps.append({"release": release, "seconds": _wait_for(pointer, process, release, set_at, TARGET_SECONDS)})
     worst = max((step["seconds"] for step in steps if step["seconds"] is not None), default=None)
-    return {"mode": "live", "process": process, "steps": steps, "worst_seconds": worst,
+    return {"mode": "live", "measured_to": "applied", "process": process, "steps": steps, "worst_seconds": worst,
             "target_seconds": TARGET_SECONDS,
             "passed": all(step["seconds"] is not None for step in steps) and worst is not None and worst < TARGET_SECONDS}
 

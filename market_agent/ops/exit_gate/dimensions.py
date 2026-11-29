@@ -499,17 +499,31 @@ def parse_junit(path: Path) -> Optional[dict[str, int]]:
 
 
 def _boundary_item(ctx: GateContext) -> Item:
+    """SAFE-1 from the run the recorder made and signed (``boundary-run``), never from a hand-written record.
+
+    The run record carries the SHA-256 of the JUnit file pytest wrote and of
+    the suite, and the recorder's HMAC over all of it. An unsigned or
+    unverifiable record, or a JUnit file that is not the one recorded, is
+    no evidence.
+    """
+
+    from market_agent.ops.exit_gate.drills import signature_problems
+
     title = "Hard-limit boundary test suite passes (at, below, above each cap; malformed, stale, unknown equity)"
     record_path = ctx.evidence_dir / "boundary" / "latest.json"
     if not record_path.is_file():
         return missing("SAFE-1", title, f"no boundary run record at {record_path} "
-                       "(python -m market_agent.ops.exit_gate boundary-run)", artifacts=[str(record_path)])
+                       "(python -m market_agent.ops.exit_gate boundary-run, as the recorder)", artifacts=[str(record_path)])
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return failed("SAFE-1", title, "boundary run record is unreadable", artifacts=[str(record_path)])
     if not isinstance(record, dict) or record.get("schema") != BOUNDARY_RUN_SCHEMA:
         return failed("SAFE-1", title, f"not a {BOUNDARY_RUN_SCHEMA} record", artifacts=[str(record_path)])
+    unsigned = signature_problems(record, ctx.recorder_key)
+    if unsigned:
+        detail = ctx.recorder[1] if ctx.recorder_key is None else "; ".join(unsigned)
+        return missing("SAFE-1", title, f"boundary run is not evidence: {detail}", artifacts=[str(record_path)])
     junit = Path(str(record.get("junit") or ""))
     if not junit.is_absolute():
         junit = record_path.parent / junit
@@ -517,20 +531,26 @@ def _boundary_item(ctx: GateContext) -> Item:
     if not ctx.after_since(record.get("ran_at")):
         return missing("SAFE-1", title, f"latest boundary run {record.get('ran_at')} is before --since",
                        artifacts=artifacts)
+    if _sha256_file(junit) != record.get("junit_sha256"):
+        return missing("SAFE-1", title, f"JUnit result {junit} is missing or is not the file the recorder ran "
+                       "(sha256 mismatch)", artifacts=artifacts)
     totals = parse_junit(junit)
     if totals is None:
-        return failed("SAFE-1", title, f"JUnit result {junit} is missing or unreadable", artifacts=artifacts)
+        return failed("SAFE-1", title, f"JUnit result {junit} is unreadable", artifacts=artifacts)
     current = _sha256_file(ctx.boundary_tests)
-    stale = current is not None and record.get("tests_sha256") != current
-    measured = {**totals, "ran_at": record.get("ran_at"), "code_revision": record.get("code_revision")}
+    stale = current is None or record.get("tests_sha256") != current
+    measured = {**totals, "ran_at": record.get("ran_at"), "code_revision": record.get("code_revision"),
+                "exit_code": record.get("exit_code")}
     if stale:
         return failed("SAFE-1", title, "the boundary suite changed since this run; run it again", artifacts=artifacts,
                       **measured)
-    if totals["tests"] == 0 or totals["failures"] or totals["errors"] or totals["skipped"]:
+    if (totals["tests"] == 0 or totals["failures"] or totals["errors"] or totals["skipped"]
+            or record.get("exit_code") != 0):
         return failed("SAFE-1", title, f"{totals['tests']} tests, {totals['failures']} failed, {totals['errors']} "
-                      f"errors, {totals['skipped']} skipped", artifacts=artifacts, **measured)
-    return passed("SAFE-1", title, f"{totals['tests']} boundary tests passed on {record.get('ran_at')}",
-                  artifacts=artifacts, **measured)
+                      f"errors, {totals['skipped']} skipped (exit {record.get('exit_code')})", artifacts=artifacts,
+                      **measured)
+    return passed("SAFE-1", title, f"{totals['tests']} boundary tests passed on {record.get('ran_at')} (run signed by "
+                  "the recorder)", artifacts=artifacts, **measured)
 
 
 def _approval_item(ctx: GateContext) -> Item:

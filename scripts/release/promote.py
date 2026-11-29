@@ -3,23 +3,27 @@
 
     python scripts/release/promote.py promote 0.2.0 --to staging --by alice
     python scripts/release/promote.py ran 0.2.0 --stage staging --hours 336 --by alice [--evidence run.json]
-    python scripts/release/promote.py promote 0.2.0 --to production --by alice --scorecard scorecard.json
+    python scripts/release/promote.py promote 0.2.0 --to production --by alice --scorecard scorecard.json \\
+        --scorecard-sha256 <sha256 of scorecard.json>
     python scripts/release/promote.py rollback 0.1.0 --stage production --pointer /var/lib/agent-trader/config-version.json \\
-        --by alice --reason "alert X" [--preset shadow] [--pid 1234 --pid 1250]
+        --by alice --reason "alert X" [--preset shadow] [--pid 1234 --pid 1250] [--process trader]
     python scripts/release/promote.py verify
     python scripts/release/promote.py status
 
 ``promote`` appends a record to deploy/promotions.jsonl and pins the stage in
 deploy/stages/stages.json (commit both). Production needs a staging promotion,
-a staging run of at least the stage's minimum hours, an attached scorecard and
-a signed record (RELEASE_PROMOTION_KEY_FILE).
+a staging run of at least the stage's minimum hours, the dry-run exit-gate
+scorecard (schema exit-gate-scorecard-v1, verdict PASS, referenced by its
+SHA-256) and a signed record (RELEASE_PROMOTION_KEY_FILE).
 
 ``rollback`` checks the target release on this host first (the same checks
-the running processes make, including tighter-only risk limits unless the
-target policy release is approved), then writes the configuration-version
-pointer, sends SIGHUP to each ``--pid`` and records the rollback. Without
-``--pid`` the processes pick the pointer up on their next periodic check
-(MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS, default 30 s). See
+the running processes make: tighter-only risk limits unless the target policy
+release has a second approver, and in production a signed production
+promotion, or an earlier production rollback, of that release), then writes
+the configuration-version pointer, sends SIGHUP to each ``--pid``, waits for
+``--process`` to report the release *applied* (not merely staged) and records
+the rollback. Without ``--pid`` the processes pick the pointer up on their next
+periodic check (MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS, default 30 s). See
 docs/release-process.md.
 """
 
@@ -48,7 +52,7 @@ def _key() -> bytes | None:
 
 def cmd_promote(args: argparse.Namespace) -> int:
     entry = promotion.promote(args.version, args.to, by=args.by, root=args.root, scorecard=args.scorecard,
-                              note=args.note or "", key=_key())
+                              note=args.note or "", key=_key(), scorecard_sha256=args.scorecard_sha256)
     print(f"promoted {args.version} to {args.to} (record {entry['seq']}, config {entry['config_version']}); "
           "commit deploy/promotions.jsonl and deploy/stages/stages.json")
     return 0
@@ -72,6 +76,19 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     preset = (args.preset or current_preset).lower()
     target = resolver.resolve(args.version, preset, env)
     resolver.check_risk_direction(current_preset.lower(), target)
+    stages = promotion.load_stages(args.root)
+    if args.stage not in stages:
+        raise promotion.PromotionError(f"unknown stage {args.stage!r}")
+    key = _key()
+    if args.stage == promotion.PRODUCTION_STAGE or cv.production_stage(env):
+        # M5: the pointer is not a way around staged promotion.
+        if key is None:
+            raise promotion.PromotionError("a production rollback needs RELEASE_PROMOTION_KEY_FILE (it verifies the "
+                                           "promotion history and signs the rollback record)")
+        problem = promotion.production_admission_problem(
+            args.version, target.config_version, promotions=args.root / promotion.PROMOTIONS_FILE, key=key)
+        if problem:
+            raise cv.ConfigVersionError(problem)
     set_at = time.time()
     cv.write_pointer(pointer_path, cv.Pointer(release=args.version, policy_preset=args.preset, set_at=set_at,
                                               set_by=args.by, reason=args.reason))
@@ -79,17 +96,21 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         os.kill(pid, signal.SIGHUP)
     switch_seconds = None
     if args.process:
+        # Time to *applied* (the process switched at its boundary and rebuilt), never to staged.
         deadline = set_at + cv.ROLLBACK_TARGET_SECONDS
         while time.time() < deadline:
             status = cv.read_status(pointer_path, args.process)
-            if status and status.get("release") == args.version and float(status.get("applied_at") or 0) >= set_at:
-                switch_seconds = float(status["applied_at"]) - set_at
+            switch_seconds = cv.applied_seconds(status, args.version, set_at)
+            rejected = cv.rejected_reason(status, args.version, set_at)
+            if switch_seconds is not None or rejected:
                 break
             time.sleep(0.5)
-        if switch_seconds is None:
+        if rejected:
+            print(f"rollback: {args.process} rejected {args.version}: {rejected}", file=sys.stderr)
+        elif switch_seconds is None:
             print(f"rollback: {args.process} did not apply {args.version} within 300 s", file=sys.stderr)
     promotion.record_rollback(args.version, args.stage, by=args.by, reason=args.reason,
-                              switch_seconds=switch_seconds, root=args.root, key=_key(),
+                              switch_seconds=switch_seconds, root=args.root, key=key,
                               releases_dir=Path(releases))
     print(json.dumps({"release": args.version, "config_version": target.config_version, "preset": preset,
                       "switch_seconds": switch_seconds}))
@@ -121,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--to", required=True)
     p.add_argument("--by", required=True)
     p.add_argument("--scorecard", type=Path)
+    p.add_argument("--scorecard-sha256", help="SHA-256 of --scorecard as signed off (required where a scorecard is)")
     p.add_argument("--note")
     p.set_defaults(func=cmd_promote)
     r = sub.add_parser("ran")

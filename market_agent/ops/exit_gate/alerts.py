@@ -1,13 +1,25 @@
 """Fire a synthetic alert through the configured Alertmanager and record receipt.
 
-    python -m market_agent.ops.exit_gate fire-test-alert --alertname ModelBudgetAbove80Percent
-    python -m market_agent.ops.exit_gate fire-test-alert --confirm <test_id> --receipt-code <code> --confirmed-by alice
+Both steps run under the exit-gate recorder (its service user, which alone
+reads ``EXIT_GATE_RECORDER_KEY_FILE``)::
+
+    sudo -u agent-trader-recorder python -m market_agent.ops.exit_gate fire-test-alert \\
+        --alertname ModelBudgetAbove80Percent
+    sudo -u agent-trader-recorder python -m market_agent.ops.exit_gate fire-test-alert \\
+        --confirm <test_id> --receipt-code <code> --confirmed-by alice
 
 The first call posts one alert to ``$ALERTMANAGER_URL/api/v2/alerts`` with the
 rule's own labels (so it follows the real route to a person), plus
 ``exit_gate_test="true"``, and a one-time receipt code in its annotations. The
-code is not printed: the person who received the notification reads it there.
-The second call checks the code and only then writes an ``alert_fired`` drill
+code is 128 random bits; it is never printed and never stored: the pending
+file (mode 0600, in a 0700 directory) keeps only its HMAC under the recorder
+key, so the file cannot be brute-forced into a code. The code expires after
+:data:`CONFIRM_WITHIN`, is single use, and :data:`MAX_ATTEMPTS` wrong codes void
+the test.
+
+The second call authenticates the registered operator who received the
+notification (``ops/operators.json``), checks the code and only then writes
+a receipt file (the record's evidence) and a signed ``alert_fired`` drill
 record. Without the code nothing is recorded, so a push that never reached
 anyone cannot count. Passing ``--confirmed-by`` on the first call asks for the
 code interactively instead.
@@ -17,7 +29,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import glob
-from hashlib import sha256
 import hmac
 import json
 import os
@@ -27,12 +38,23 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 import urllib.request
 
-from market_agent.ops.exit_gate.drills import DEFAULT_DRILLS_DIR, build_record, parse_time, write_drill_record
+from market_agent.ops.exit_gate.drills import (
+    ALERT_RECORDER,
+    DEFAULT_DRILLS_DIR,
+    build_record,
+    compute_signature,
+    key_id,
+    parse_time,
+    write_drill_record,
+)
 
-ALERT_TEST_SCHEMA = "exit-gate-alert-test-v1"
+ALERT_TEST_SCHEMA = "exit-gate-alert-test-v2"
+ALERT_RECEIPT_SCHEMA = "exit-gate-alert-receipt-v1"
 DEFAULT_PENDING_DIR = Path("runtime") / "exit_gate" / "alert_tests"
 CONFIRM_WITHIN = timedelta(hours=24)
 ALERT_DURATION = timedelta(minutes=10)
+RECEIPT_CODE_BYTES = 16  # 128 bits
+MAX_ATTEMPTS = 5
 
 Transport = Callable[[str, bytes, Mapping[str, str], float], int]
 
@@ -82,11 +104,32 @@ def _urllib_transport(url: str, body: bytes, headers: Mapping[str, str], timeout
         return int(response.status)
 
 
-def _code_hash(code: str) -> str:
-    return sha256(code.strip().upper().encode("utf-8")).hexdigest()
+def _code_mac(key: bytes, test_id: str, code: str) -> str:
+    return compute_signature(key, f"exit-gate-receipt:{test_id}:{code.strip().upper()}")
 
 
-def fire(alertname: str, *, rules_root: Path, url: str, pending_dir: Path = DEFAULT_PENDING_DIR,
+def _private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+
+
+def _write_private(path: Path, body: Mapping[str, Any], *, exclusive: bool = False) -> None:
+    """Write JSON readable by the recorder only (0600); ``exclusive`` refuses an existing file."""
+
+    text = json.dumps(dict(body), indent=2, sort_keys=True) + "\n"
+    if exclusive:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
+def fire(alertname: str, *, rules_root: Path, url: str, key: bytes, pending_dir: Path = DEFAULT_PENDING_DIR,
          now: Optional[datetime] = None, transport: Transport = _urllib_transport,
          timeout: float = 10.0) -> tuple[dict[str, Any], Path]:
     """Push the test alert; returns the pending record (without the code) and where it was written."""
@@ -95,15 +138,15 @@ def fire(alertname: str, *, rules_root: Path, url: str, pending_dir: Path = DEFA
     if labels is None:
         raise AlertTestError(f"no alert rule named {alertname!r} in ops/alerts/*.rules.yml")
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    test_id = secrets.token_hex(6)
-    code = secrets.token_hex(3).upper()
+    test_id = secrets.token_hex(8)
+    code = secrets.token_hex(RECEIPT_CODE_BYTES).upper()
     alert = {
         "labels": {**labels, "alertname": alertname, "exit_gate_test": "true", "instance": "exit-gate-test"},
         "annotations": {
             "summary": f"EXIT-GATE TEST of {alertname}. Receipt code {code}.",
             "description": f"Synthetic test alert {test_id}; nothing is wrong. Confirm receipt with: python -m "
                            f"market_agent.ops.exit_gate fire-test-alert --confirm {test_id} --receipt-code {code} "
-                           "--confirmed-by <your name>",
+                           "--confirmed-by <your operator id>",
         },
         "startsAt": moment.isoformat(),
         "endsAt": (moment + ALERT_DURATION).isoformat(),
@@ -114,47 +157,72 @@ def fire(alertname: str, *, rules_root: Path, url: str, pending_dir: Path = DEFA
     if not 200 <= status < 300:
         raise AlertTestError(f"Alertmanager answered HTTP {status}")
     record = {"schema": ALERT_TEST_SCHEMA, "test_id": test_id, "alertname": alertname, "labels": alert["labels"],
-              "pushed_at": moment.isoformat(timespec="seconds"), "alertmanager": _redacted(endpoint),
-              "http_status": status, "receipt_code_sha256": _code_hash(code), "confirmed_at": None,
-              "confirmed_by": None, "drill_record": None}
-    pending_dir.mkdir(parents=True, exist_ok=True)
+              "pushed_at": moment.isoformat(timespec="seconds"),
+              "expires_at": (moment + CONFIRM_WITHIN).isoformat(timespec="seconds"),
+              "alertmanager": _redacted(endpoint), "http_status": status,
+              "receipt_code_hmac": _code_mac(key, test_id, code), "key_id": key_id(key), "failed_attempts": 0,
+              "confirmed_at": None, "confirmed_by": None, "drill_record": None}
+    _private_dir(pending_dir)
     path = pending_dir / f"{test_id}.json"
-    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _write_private(path, record, exclusive=True)
     return record, path
 
 
-def confirm(test_id: str, *, receipt_code: str, confirmed_by: str, pending_dir: Path = DEFAULT_PENDING_DIR,
-            drills_dir: Path = DEFAULT_DRILLS_DIR, now: Optional[datetime] = None) -> Path:
-    """Check the receipt code and write the ``alert_fired`` drill record; returns its path."""
+def confirm(test_id: str, *, receipt_code: str, confirmed_by: str, key: bytes,
+            pending_dir: Path = DEFAULT_PENDING_DIR, drills_dir: Path = DEFAULT_DRILLS_DIR,
+            now: Optional[datetime] = None) -> Path:
+    """Check the receipt code and write the receipt file and the ``alert_fired`` drill record; returns its path.
 
-    if not str(confirmed_by or "").strip():
-        raise AlertTestError("--confirmed-by names the person who received the alert")
-    if not test_id or any(ch not in "0123456789abcdef" for ch in test_id):
+    ``confirmed_by`` must already be an authenticated, registered operator
+    (the CLI authenticates before it calls this).
+    """
+
+    operator = str(confirmed_by or "").strip()
+    if not operator:
+        raise AlertTestError("--confirmed-by names the operator who received the alert")
+    if not test_id or len(test_id) > 64 or any(ch not in "0123456789abcdef" for ch in test_id):
         raise AlertTestError("unknown test id")
     path = pending_dir / f"{test_id}.json"
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise AlertTestError(f"no pending test alert {test_id}") from error
-    if record.get("schema") != ALERT_TEST_SCHEMA:
+    if not isinstance(record, dict) or record.get("schema") != ALERT_TEST_SCHEMA:
         raise AlertTestError(f"{path} is not a test-alert record")
-    if record.get("confirmed_at"):
-        raise AlertTestError(f"test alert {test_id} was already confirmed")
-    if not hmac.compare_digest(_code_hash(receipt_code), str(record.get("receipt_code_sha256"))):
-        raise AlertTestError("the receipt code does not match the one sent with the alert")
+    if record.get("confirmed_at") or (pending_dir / f"{test_id}.used").exists():
+        raise AlertTestError(f"test alert {test_id} was already confirmed (a receipt code is single use)")
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    pushed = parse_time(record.get("pushed_at"))
-    if pushed is None or moment - pushed > CONFIRM_WITHIN:
-        raise AlertTestError("the test alert is older than 24 hours; fire a new one")
+    pushed, expires = parse_time(record.get("pushed_at")), parse_time(record.get("expires_at"))
+    if pushed is None or expires is None or moment > expires:
+        raise AlertTestError("the receipt code has expired; fire a new test alert")
+    attempts = int(record.get("failed_attempts") or 0)
+    if attempts >= MAX_ATTEMPTS:
+        raise AlertTestError(f"{MAX_ATTEMPTS} wrong receipt codes: this test alert is void; fire a new one")
+    if record.get("key_id") != key_id(key):
+        raise AlertTestError("the test alert was fired with another recorder key")
+    if not hmac.compare_digest(_code_mac(key, test_id, receipt_code), str(record.get("receipt_code_hmac"))):
+        record["failed_attempts"] = attempts + 1
+        _write_private(path, record)
+        raise AlertTestError("the receipt code does not match the one sent with the alert")
+    try:  # single use: only one confirmation can claim the code
+        os.close(os.open(pending_dir / f"{test_id}.used", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        raise AlertTestError(f"test alert {test_id} was already confirmed (a receipt code is single use)") from None
+    receipt = pending_dir / f"{test_id}.receipt.json"
+    _write_private(receipt, {
+        "schema": ALERT_RECEIPT_SCHEMA, "test_id": test_id, "alertname": record["alertname"],
+        "labels": record.get("labels"), "pushed_at": record["pushed_at"], "alertmanager": record.get("alertmanager"),
+        "http_status": record.get("http_status"), "confirmed_at": moment.isoformat(timespec="seconds"),
+        "confirmed_by": operator, "receipt_code_verified": True}, exclusive=True)
     drill = build_record(
         kind="alert_fired", network="none", duration_seconds=max(0.0, (moment - pushed).total_seconds()),
-        operator=confirmed_by, evidence=[str(path)], started_at=pushed, now=moment,
-        recorded_by="market_agent.ops.exit_gate fire-test-alert",
-        details={"alertname": record["alertname"], "test_id": test_id, "confirmed_by": confirmed_by.strip(),
+        operator=operator, evidence=[str(receipt)], started_at=pushed, now=moment, recorded_by=ALERT_RECORDER,
+        details={"alertname": record["alertname"], "test_id": test_id, "confirmed_by": operator,
                  "pushed_at": record["pushed_at"], "alertmanager": record.get("alertmanager"),
-                 "http_status": record.get("http_status"), "labels": record.get("labels")})
-    drill_path = write_drill_record(drill, drills_dir)
-    record.update(confirmed_at=moment.isoformat(timespec="seconds"), confirmed_by=confirmed_by.strip(),
+                 "http_status": record.get("http_status"), "labels": record.get("labels"),
+                 "receipt_verified": True})
+    drill_path = write_drill_record(drill, drills_dir, key=key)
+    record.update(confirmed_at=moment.isoformat(timespec="seconds"), confirmed_by=operator,
                   drill_record=str(drill_path))
-    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _write_private(path, record)
     return drill_path
