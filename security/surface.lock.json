@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 482,
+  "env": 485,
   "model": 7,
   "order": 13,
   "route": 36,
@@ -1007,6 +1007,9 @@
   "env:MARKET_AGENT_ENVIRONMENT": [
    "market_agent/backend/api_security.py"
   ],
+  "env:MARKET_AGENT_EVAL_CALIBRATION_REPORT": [
+   "market_agent/evaluation/report.py"
+  ],
   "env:MARKET_AGENT_EVAL_CODE_REVISION": [
    "market_agent/evaluation/factories.py"
   ],
@@ -1045,6 +1048,12 @@
   ],
   "env:MARKET_AGENT_METRIC_SERIES_LIMIT": [
    "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_ONLINE_EVAL_DIR": [
+   "market_agent/evaluation/online/__init__.py"
+  ],
+  "env:MARKET_AGENT_ONLINE_EVAL_DRIFT_FILE": [
+   "market_agent/evaluation/online/__init__.py"
   ],
   "env:MARKET_AGENT_PROMPT_CACHE_NAMESPACE": [
    "market_agent/backend/settings.py"
@@ -1662,7 +1671,7 @@
    "market_agent/security/source_trust.py"
   ],
   "env:SECURITY_VERDICT_LOG": [
-   "market_agent/ops/trader_metrics.py"
+   "market_agent/evaluation/online/__main__.py"
   ],
   "env:SEC_FEEDS": [
    "watchers/sec_watcher.py"

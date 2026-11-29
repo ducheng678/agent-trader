@@ -24,7 +24,17 @@ The reference parameters are explicitly **uncalibrated**
 (``calibration_basis: "uncalibrated-reference"``): coefficients that sum to
 the existing success threshold, so a run succeeds only when every hard gate
 and every required evidence, source and risk target is met, and fails closed
-otherwise. Outcome-based calibration replaces this artifact in EVAL-10.
+otherwise.
+
+Outcome-calibrated artifacts (EVAL-10, ``calibration_basis: "outcomes"``,
+built by :mod:`market_agent.evaluation.calibration`) carry the same kernel
+coefficients plus a ``calibration`` section in the signed parameters: the
+fitted calibrator (raw confidence and decision-time features to
+P(outcome positive)), the data window, sample count, holdout Brier and ECE.
+:func:`validate_outcome_calibration` refuses one with fewer samples than its
+declared minimum (at least 200 unless set lower when fitting) or whose
+holdout Brier is worse than the uncalibrated reference, both when the
+artifact is made and when the host loads it.
 """
 
 from __future__ import annotations
@@ -55,7 +65,10 @@ from market_agent.workflow_harness_contracts import HarnessPlan, RiskClass
 ARTIFACT_SCHEMA_VERSION = "harness-confidence-artifact-v1"
 PARAMETERS_SCHEMA_VERSION = "harness-confidence-parameters-v1"
 UNCALIBRATED_BASIS = "uncalibrated-reference"
-CALIBRATION_BASES = frozenset({UNCALIBRATED_BASIS})
+OUTCOMES_BASIS = "outcomes"
+CALIBRATION_BASES = frozenset({UNCALIBRATED_BASIS, OUTCOMES_BASIS})
+OUTCOME_CALIBRATION_SCHEMA = "confidence-calibration-v1"
+OUTCOME_CALIBRATION_METHODS = frozenset({"logistic", "isotonic"})
 ARTIFACT_ENV = "MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT"
 DOMAIN_BY_MODE = {"passive": "passive-event", "active": "active-refresh"}
 
@@ -84,6 +97,31 @@ def artifact_content_hash(values: Mapping[str, Any]) -> str:
     """Content hash of the artifact fields other than ``artifact_hash`` and ``signature``."""
     body = {key: value for key, value in values.items() if key not in {"artifact_hash", "signature"}}
     return sha256(canonical(body)).hexdigest()
+
+
+def validate_outcome_calibration(parameters: Mapping[str, Any]) -> None:
+    """Raise ``ValueError`` unless an ``outcomes`` parameter file carries a sound calibration section."""
+
+    block = parameters.get("calibration")
+    if not isinstance(block, dict) or block.get("schema_version") != OUTCOME_CALIBRATION_SCHEMA:
+        raise ValueError(f"an outcomes artifact needs a {OUTCOME_CALIBRATION_SCHEMA!r} calibration section")
+    if block.get("method") not in OUTCOME_CALIBRATION_METHODS or not isinstance(block.get("model"), dict):
+        raise ValueError("calibration method or model is missing")
+    if block["model"].get("method") != block["method"]:
+        raise ValueError("calibration model does not match its method")
+    count, minimum = block.get("sample_count"), block.get("min_samples")
+    if type(count) is not int or type(minimum) is not int or minimum < 1 or count < minimum:
+        raise ValueError("calibration sample count is below its minimum")
+    window = block.get("data_window")
+    if not isinstance(window, dict) or not window.get("start") or not window.get("end"):
+        raise ValueError("calibration data window is missing")
+    holdout = (block.get("metrics") or {}).get("holdout") or {}
+    brier, reference = holdout.get("brier"), holdout.get("reference_brier")
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in
+               (brier, reference, holdout.get("ece"))):
+        raise ValueError("calibration holdout metrics are missing")
+    if brier > reference:
+        raise ValueError("calibration holdout Brier is worse than the uncalibrated reference")
 
 
 def artifact_from_json(value: object) -> ConfidenceCalibratorArtifact:
@@ -124,6 +162,11 @@ def load_confidence_artifact(
         raise ConfidenceArtifactError("confidence artifact must declare a known calibration_basis and parameters")
     if parameters.get("calibration_basis") != basis:
         raise ConfidenceArtifactError("confidence artifact basis does not match its parameter file")
+    if basis == OUTCOMES_BASIS:
+        try:
+            validate_outcome_calibration(parameters)
+        except ValueError as error:
+            raise ConfidenceArtifactError(f"confidence artifact calibration is not acceptable: {error}") from error
     try:
         artifact = artifact_from_json(document.get("artifact"))
         verifier = TrustedKeyArtifactVerifier(str(document.get("detached_signature", "")))
