@@ -706,6 +706,7 @@ Phase 0 comes first. Phases 1, 2 and 3 can then run in parallel. Phase 4 depends
 | **3. Security agents v1** | SEC-01 to SEC-19 | Attack success rate is 0 on the frozen set; Sentinel targets met; journal tampering detected; first quarterly review held |
 | **4. Convergence** | AGT-01 to AGT-06, REL-03, REL-08, REL-09 | The governed workflow completes a run in staging using only code in the repo; it matches or beats the single-prompt engine in shadow; it then trades at canary size |
 | **5. Continuous improvement** | AGT-07 to AGT-11, EVAL-10, EVAL-11, OBS-05, OBS-06, ENG-07 | Outcomes feed memory and the offline set; drift alerts live; weekly review running |
+| **6. Hardening remainder** | REL-05, REL-06, REL-07, OBS-02, ENG-08, ENG-09; the open parts of SAFE-03, SAFE-04, SAFE-07; a dry-run exit-gate checker for section 12.1 | Liveness survives a trace-store outage; a dead watcher source alerts within three poll intervals; an event burst stays inside provider limits; one trace exports spans for model calls, tools and orders; a configuration rollback completes in under 5 minutes; the trading process holds no key; the risk loop ticks during a long model call; a second host cannot trade without the lease; the exit-gate checker reports every 12.1 dimension |
 
 ---
 
