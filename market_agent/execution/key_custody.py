@@ -18,6 +18,13 @@ Rules:
   applies.
 - ``HL_SECRET_KEY`` and ``HL_SECRET_KEY_FILE`` must not both be set.
 - ``HL_REQUIRE_KEY_FILE=true`` refuses the environment-variable fallback.
+
+Signer isolation (SAFE-03): with ``HL_SIGNER=remote`` the trading process
+never loads the key; the signer daemon (:mod:`market_agent.execution.signer`)
+holds it and signs over a Unix socket. :func:`load_signing_key` refuses to
+run in the gateway then. Strict live mode (live trading in a production-like
+environment) requires ``HL_SIGNER=remote`` and refuses to start when the
+trading process could read the key file (:func:`signer_startup_problems`).
 """
 
 from __future__ import annotations
@@ -66,9 +73,41 @@ def key_file_permission_problems(path: Path, info: os.stat_result, env: Optional
     return problems
 
 
-def load_signing_key(env: Optional[Mapping[str, str]] = None) -> str:
+def strict_live_mode(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Live trading in an environment that is not explicitly development or test."""
+    from market_agent.security.environment import RELAXED_ENVIRONMENTS, environment_name, live_trading_enabled
+
+    return live_trading_enabled(env) and environment_name(env) not in RELAXED_ENVIRONMENTS
+
+
+def signer_startup_problems(env: Optional[Mapping[str, str]] = None, *, probe: bool = True) -> List[str]:
+    """Why the trading process may not start with this signer setup; empty when it may.
+
+    Strict live mode: ``HL_SIGNER`` must be ``remote``, the signer must answer
+    on its socket (with ``probe``), it must run as another user, and neither
+    ``HL_SECRET_KEY`` nor any key file it or this process names may be
+    readable here. Elsewhere only an invalid ``HL_SIGNER`` is a problem.
+    """
+    from market_agent.execution.signer.client import remote_signer_problems, signer_mode
+
+    try:
+        mode = signer_mode(env)
+    except RuntimeError as exc:
+        return [str(exc)]
+    if not strict_live_mode(env):
+        return []
+    if mode != "remote":
+        return ["HL_SIGNER=remote is required for live trading in a production-like environment: "
+                "run the signer daemon (deploy/systemd/agent-trader-signer.service) and set HL_SIGNER=remote"]
+    return remote_signer_problems(env, probe=probe)
+
+
+def load_signing_key(env: Optional[Mapping[str, str]] = None, *, for_signer: bool = False) -> str:
+    """The signing key. ``for_signer=True`` only in the signer daemon itself."""
     global _warned
     source = os.environ if env is None else env
+    if not for_signer and str(source.get("HL_SIGNER", "") or "").strip().lower() == "remote":
+        raise RuntimeError("HL_SIGNER=remote: the trading process never loads the signing key; the signer daemon signs")
     key_file = str(source.get("HL_SECRET_KEY_FILE", "") or "").strip()
     env_key = str(source.get("HL_SECRET_KEY", "") or "").strip()
     if key_file and env_key:

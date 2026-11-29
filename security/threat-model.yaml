@@ -112,6 +112,12 @@ controls:
   C-SINGLE-INSTANCE:
     description: One trader per account and network (process lock); graceful shutdown
     implemented_by: [market_agent/execution/process_guard.py]
+  C-SIGNER-ISOLATION:
+    description: SAFE-03 signer daemon is the only process holding the key; Unix socket 0600/0660 with SO_PEERCRED uid check; signs only known order/cancel/modify/leverage/margin/scheduleCancel actions; refuses risk increases when halted or past the stateless hard caps, exits always signed; every request journaled (kind signature); strict live mode requires HL_SIGNER=remote and refuses to start if the trader can read the key
+    implemented_by: [market_agent/execution/signer/daemon.py, market_agent/execution/signer/policy.py, market_agent/execution/signer/client.py, market_agent/execution/key_custody.py, deploy/systemd/agent-trader-signer.service]
+  C-TRADER-LEASE:
+    description: SAFE-07 cross-host leader lease in Redis (SET NX PX, renewal) with a monotonically increasing fencing token checked before every signed action; a lost lease refuses every action, an unconfirmed one refuses risk increases; a standby waits and reconciles before its first order
+    implemented_by: [market_agent/execution/lease.py, market_agent/execution/gateway/guards.py, market_agent/execution/signer/client.py, unified_market_agent.py]
   C-DECISION-SOURCE:
     description: DECISION_SOURCE switch; shadow runs the governed workflow with no execution path and silent shadow-local approvals; governed needs a released policy convergence section and Harness host bindings, runs through the Harness, and executes only intents with a verified signed receipt before their short expiry, at canary-scaled exposure caps (loss limits stay account-wide)
     implemented_by: [market_agent/convergence/config.py, market_agent/convergence/bridge.py, market_agent/convergence/governed.py, market_agent/convergence/intent.py, market_agent/convergence/runner.py, market_agent/execution/risk_guard.py]
@@ -705,12 +711,14 @@ threats:
       - "secret:TRUTHSOCIAL_TOKEN"
       - "secret:TWELVEDATA_API_KEY"
       - "secret:WEB_ADMIN_TOKEN"
-    controls: [C-KEY-CUSTODY, C-REDACTION]
+    controls: [C-KEY-CUSTODY, C-SIGNER-ISOLATION, C-REDACTION]
     tests:
       - pytest:market_agent_test_bundle/tests/test_review1_pkg_key_custody.py
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_signer_must_not_be_account
       - pytest:market_agent_test_bundle/tests/test_ops_structured_logging.py::test_redact_text_masks_private_keys_bearer_and_assignments
-    gaps: ["SAFE-03 isolated signer; SEC-11 secret manager and rotation runbook"]
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_trading_process_with_remote_signer_never_loads_the_key
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_strict_live_remote_mode_refuses_a_readable_key_or_a_same_user_signer
+    gaps: ["SEC-11 secret manager and rotation runbook; HL_SIGNER=local remains the development default"]
     owner: trading-security
     reviewed: 2026-11-28
   - id: T-INF-02
@@ -1121,10 +1129,19 @@ threats:
       - "env:FUNDING_*"
       - "secret:FUNDING_HEDGE_SECRET_KEY"
       - "env:TRADER_*"
-    controls: [C-SINGLE-INSTANCE, C-RISK-GUARD, C-HALT]
+      - "env:TRADER_LEASE_BACKEND"
+      - "env:TRADER_LEASE_REDIS_URL"
+      - "env:TRADER_LEASE_TTL_MS"
+      - "env:TRADER_LEASE_WAIT_POLL_SECONDS"
+      - "env:TRADER_REQUIRE_LEASE"
+    controls: [C-SINGLE-INSTANCE, C-TRADER-LEASE, C-RISK-GUARD, C-HALT]
     tests:
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py::test_second_trader_on_same_account_is_refused
       - pytest:funding_fee_avoidance/tests/test_executor.py
+      - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_second_host_is_blocked_while_the_lease_is_held
+      - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_standby_takes_over_after_expiry_with_a_newer_token
+      - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_stale_holders_orders_are_refused_by_fencing_exits_included
+      - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_exchange_client_checks_the_fence_before_posting
     owner: trading-security
     reviewed: 2026-11-28
   - id: T-EOP-08
@@ -1168,5 +1185,32 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_rel_degradation_ladder.py
     gaps:
       - "Telegram and Slack notifiers are stubs; the webhook and log notifiers are the supported channels (AGT-04)"
+    owner: trading-security
+    reviewed: 2026-11-29
+  - id: T-EOP-10
+    stride: elevation_of_privilege
+    title: A process other than the trader reaches the signer socket, or the trader gets a transfer, withdrawal or halted risk increase signed
+    surfaces:
+      - "env:HL_SIGNER"
+      - "env:HL_SIGNER_SOCKET"
+      - "env:HL_SIGNER_SOCKET_MODE"
+      - "env:HL_SIGNER_SOCKET_GROUP"
+      - "env:HL_SIGNER_ALLOWED_UIDS"
+      - "env:HL_SIGNER_PERP_DEXS"
+      - "env:HL_SIGNER_RATE_MULTIPLIER"
+      - "env:HL_SIGNER_MAX_NONCE_SKEW_MS"
+      - "env:HL_SIGNER_TIMEOUT_SECONDS"
+      - "secret:HL_SECRET_KEY"
+    controls: [C-SIGNER-ISOLATION, C-HALT, C-RISK-GUARD]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_round_trip_signature_matches_local_signing_and_recovers_the_signer
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_socket_is_owner_only_and_status_names_the_key_path
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_peer_uid_outside_the_allowlist_is_refused
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_signer_refuses_unknown_malformed_and_over_cap_actions
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_halt_refuses_risk_increases_but_signs_exits_and_cancels
+      - pytest:market_agent_test_bundle/tests/test_safe03_signer.py::test_every_request_is_journaled_with_its_decision
+    gaps:
+      - "the signer checks only stateless caps; equity-based caps (position-to-equity, daily loss, drawdown) stay with the gateway guard"
+      - "a compromised trader can still sign risk-reducing actions and in-cap risk increases until the halt file is set"
     owner: trading-security
     reviewed: 2026-11-29

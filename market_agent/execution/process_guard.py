@@ -3,8 +3,8 @@
 ``SingleInstanceLock`` stops two traders from running against the same
 account and network on one host, which would place every decision twice.
 It uses an advisory ``flock``, so the kernel releases it if the process dies.
-A cross-host leader lock belongs with the shared Redis deployment (blueprint
-REL-02 / SAFE-07); this covers the common single-machine case today.
+It stays in place on every host; the cross-host leader lease with a fencing
+token and a standby (SAFE-07) is :mod:`market_agent.execution.lease`.
 
 ``GracefulShutdown`` turns SIGTERM and SIGHUP into a shutdown *request*.
 The main loop honours it at its next wait, never in the middle of sending an

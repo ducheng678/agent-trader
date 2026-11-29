@@ -40,6 +40,7 @@ from market_agent.security import action_guardian
 from market_agent.security import policy as security_policy
 from market_agent.agent_risk_session import bound_origin_trace, stamp_origin_trace
 from market_agent.execution_loop import ExecutionLoopPartsMixin
+from market_agent.risk_session.locking import risk_state_lock
 
 
 class ExecutionLoopMixin(ExecutionLoopPartsMixin):
@@ -272,14 +273,15 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
             helper_debug: Dict[str, Any] = {}
             if helper_query_invoked:
                 trader_metrics.record_loop_heartbeat()
-                helper_context, helper_debug = self.engine._build_market_news_context(
-                    user_query=effective_query,
-                    recent_events=event_tape,
-                    trade_symbol_context=trade_symbol_context,
-                    active_symbol=(query_symbol or self.symbol or ""),
-                    trigger_reason=reason,
-                    trigger_event=trigger_event,
-                )
+                with self._model_call_unlocked():
+                    helper_context, helper_debug = self.engine._build_market_news_context(
+                        user_query=effective_query,
+                        recent_events=event_tape,
+                        trade_symbol_context=trade_symbol_context,
+                        active_symbol=(query_symbol or self.symbol or ""),
+                        trigger_reason=reason,
+                        trigger_event=trigger_event,
+                    )
                 helper_selected = str((helper_debug or {}).get("trade_symbol", "") or (helper_debug or {}).get("winner_display_name", "") or "").strip()
                 if helper_selected:
                     print(f"[helper_selected] {helper_selected}")
@@ -332,17 +334,19 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
                 or (query_symbol or self.symbol or "")
             ),
         )
-        playbook, mode = self.engine.get_playbook(
-            user_query=effective_query,
-            event_tape=event_tape,
-            trigger_reason=reason,
-            trigger_event=trigger_event,
-            recent_events=passive_recent_events,
-            trade_symbol_context=trade_symbol_context,
-            active_symbol=(query_symbol or self.symbol or ""),
-            has_live_position=had_open_position,
-            prefetched_passive_event_judge=prefetched_passive_event_judge if reason == "passive_event_trigger" else None,
-        )
+        # SAFE-04: the risk thread steps the risk session while the model answers.
+        with self._model_call_unlocked():
+            playbook, mode = self.engine.get_playbook(
+                user_query=effective_query,
+                event_tape=event_tape,
+                trigger_reason=reason,
+                trigger_event=trigger_event,
+                recent_events=passive_recent_events,
+                trade_symbol_context=trade_symbol_context,
+                active_symbol=(query_symbol or self.symbol or ""),
+                has_live_position=had_open_position,
+                prefetched_passive_event_judge=prefetched_passive_event_judge if reason == "passive_event_trigger" else None,
+            )
         trader_metrics.record_loop_heartbeat()
         self._shadow_legacy_playbook = playbook
         playbook_trade_context = None
@@ -506,6 +510,8 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
         self._warm_up_market_catalog()
         self.log_startup()
         self._emit_startup_ready()
+        # SAFE-04: risk-session steps keep their own tick during model calls.
+        self._start_risk_loop()
         pending_reason: Optional[str] = None
         pending_event: Optional[Dict[str, Any]] = None
         pending_recent_events: Optional[List[Dict[str, Any]]] = None
@@ -730,45 +736,51 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
                 runtime_symbol = ""
                 symbol_snapshot: Dict[str, Any] = {}
                 price = None
-                if pending_reason is None and not passive_query_in_flight:
-                    self._maintain_user_fills_subscription(now)
-                    pending_user_fill_events = self._drain_pending_user_fill_events()
-                    self.step_pending_entry_order_session(now)
+                # SAFE-04: the risk thread shares this state; hold its lock for the
+                # snapshot and the risk, pending-entry and position-management steps.
+                with risk_state_lock(self):
+                    if pending_reason is None and not passive_query_in_flight:
+                        self._maintain_user_fills_subscription(now)
+                        pending_user_fill_events = self._drain_pending_user_fill_events()
+                        self.step_pending_entry_order_session(now)
 
-                    loop_positions = self.reader.get_all_positions()
-                    runtime_symbol = self._runtime_symbol(loop_positions)
-                    symbol_snapshot = self.reader.get_position_snapshot(runtime_symbol, all_positions=loop_positions) if runtime_symbol else self._empty_runtime_snapshot(loop_positions)
-                    price = safe_float(symbol_snapshot.get("mid_price"), None)
-                    self._maybe_restore_startup_live_tpsl(symbol_snapshot)
+                        loop_positions = self.reader.get_all_positions()
+                        runtime_symbol = self._runtime_symbol(loop_positions)
+                        symbol_snapshot = self.reader.get_position_snapshot(runtime_symbol, all_positions=loop_positions) if runtime_symbol else self._empty_runtime_snapshot(loop_positions)
+                        price = safe_float(symbol_snapshot.get("mid_price"), None)
+                        self._maybe_restore_startup_live_tpsl(symbol_snapshot)
 
-                passive_judge_waiting = passive_query_in_flight
+                    passive_judge_waiting = passive_query_in_flight
 
-                if pending_reason is None and not passive_judge_waiting and self._perform_helper_reset(now_utc):
-                    pending_reason = "helper_reset_refresh"
-                    pending_event = None
-                    pending_recent_events = None
-                    pending_prefetched_passive_event_judge = None
-
-                if pending_reason is None and not passive_query_in_flight:
-                    risk_status = self.step_risk_session(symbol_snapshot, now, fill_events=pending_user_fill_events)
-                    if risk_status in {"take_profit_hit", "stop_loss_hit"}:
-                        risk_status = None
-                    if risk_status is not None and self.enable_active_query:
-                        pending_reason = risk_status
+                    if pending_reason is None and not passive_judge_waiting and self._perform_helper_reset(now_utc):
+                        pending_reason = "helper_reset_refresh"
                         pending_event = None
                         pending_recent_events = None
                         pending_prefetched_passive_event_judge = None
 
-                pm_status = None
-                if pending_reason is None and not passive_query_in_flight and getattr(self, "position_management_session", None) is not None and price is not None:
-                    pm_symbol = canonicalize_execution_symbol(runtime_symbol or self.symbol or "")
-                    _, symbol_snapshot, _ = self._fetch_selected_symbol_position_context(pm_symbol)
-                    pm_status = self.step_position_management_session(symbol_snapshot, now)
-                    if pm_status is not None and self.enable_active_query:
-                        pending_reason = pm_status
-                        pending_event = None
-                        pending_recent_events = None
-                        pending_prefetched_passive_event_judge = None
+                    if pending_reason is None and not passive_query_in_flight:
+                        risk_status = self.step_risk_session(symbol_snapshot, now, fill_events=pending_user_fill_events)
+                        if risk_status is None:
+                            # A status the risk thread found while this loop was in a model call.
+                            risk_status = self._consume_risk_loop_status()
+                        if risk_status in {"take_profit_hit", "stop_loss_hit"}:
+                            risk_status = None
+                        if risk_status is not None and self.enable_active_query:
+                            pending_reason = risk_status
+                            pending_event = None
+                            pending_recent_events = None
+                            pending_prefetched_passive_event_judge = None
+
+                    pm_status = None
+                    if pending_reason is None and not passive_query_in_flight and getattr(self, "position_management_session", None) is not None and price is not None:
+                        pm_symbol = canonicalize_execution_symbol(runtime_symbol or self.symbol or "")
+                        _, symbol_snapshot, _ = self._fetch_selected_symbol_position_context(pm_symbol)
+                        pm_status = self.step_position_management_session(symbol_snapshot, now)
+                        if pm_status is not None and self.enable_active_query:
+                            pending_reason = pm_status
+                            pending_event = None
+                            pending_recent_events = None
+                            pending_prefetched_passive_event_judge = None
 
                 if pending_reason is None and queued_passive_event is not None and self.enable_passive_event_query and not self._passive_event_judge_prefetch_pending():
                     pending_reason = "passive_event_trigger"

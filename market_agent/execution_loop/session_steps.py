@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from market_agent.agent_risk_session import bound_origin_trace
 from market_agent.conditions import evaluate_condition
+from market_agent.risk_session.locking import holds_risk_state_lock
 from market_agent.models import (
     SCENARIO_RUNTIME_KEY,
     observe_when_all_contains_price,
@@ -29,8 +30,12 @@ class SessionStepsMixin:
             return False
         return True
 
+    @holds_risk_state_lock
     def step_risk_session(self, snapshot: dict, now: float, fill_events: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
-        """One risk-session tick, under the trace of the event that created the session."""
+        """One risk-session tick, under the trace of the event that created the session (and the risk-state lock)."""
+        note_step = getattr(self, "_note_risk_step", None)
+        if callable(note_step):
+            note_step(now)
         session = getattr(self, "risk_session", None)
         self._risk_tick_fill_events = None
         with bound_origin_trace(session):
@@ -323,6 +328,7 @@ class SessionStepsMixin:
             rs.prev_price = price
         return None
 
+    @holds_risk_state_lock
     def step_position_management_session(self, snapshot: dict, now: float) -> Optional[str]:
         """One position-management tick, under the trace of the plan's originating event."""
         session = getattr(self, "position_management_session", None)

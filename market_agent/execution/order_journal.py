@@ -108,6 +108,11 @@ KINDS = frozenset({
     # cancelled or refused by the re-check, consumed by the executor), with
     # the approver principal, the admin nonce id and the prices used.
     "approval_decision",
+    # SAFE-03: every request to the signer daemon, signed or refused, with
+    # its policy decision and the peer uid.
+    "signature",
+    # SAFE-07: an order refused because this trader does not hold the lease.
+    "fencing_refused",
 })
 
 

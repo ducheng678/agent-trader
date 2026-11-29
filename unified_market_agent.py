@@ -470,6 +470,12 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         self.playbook_poll_seconds = float(os.getenv("PLAYBOOK_POLL_SECONDS", "5"))
         self.price_history_seconds = int(os.getenv("PRICE_HISTORY_SECONDS", "1800"))
         self.risk_poll_seconds = float(os.getenv("RISK_POLL_SECONDS", "2"))
+        # SAFE-04: the risk thread's tick (0 or RISK_LOOP_THREAD_ENABLED=false: no thread).
+        self.risk_loop_tick_seconds = (
+            max(0.0, float(os.getenv("RISK_LOOP_TICK_SECONDS", "") or self.risk_poll_seconds))
+            if os.getenv("RISK_LOOP_THREAD_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+            else 0.0
+        )
         self.position_size_change_tol = float(os.getenv("POSITION_SIZE_CHANGE_TOL", "0.00000001"))
         self.risk_session_state_enabled = os.getenv("RISK_SESSION_STATE_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
         self.risk_session_state_path = Path(os.getenv("RISK_SESSION_STATE_PATH", "runtime/risk_session_state.json"))
@@ -685,10 +691,25 @@ def main() -> None:
     except convergence.ConvergenceConfigError as exc:
         print(exc, file=sys.stderr, flush=True)
         raise SystemExit(2)
+    # SAFE-03: strict live mode trades only through the separate signer, and
+    # this process must not be able to read the key. SAFE-07: a required
+    # lease needs a lease backend.
+    from market_agent.execution import lease as trader_lease
+    from market_agent.execution.key_custody import signer_startup_problems
+
+    startup_problems = signer_startup_problems() + trader_lease.lease_startup_problems()
+    if startup_problems:
+        for problem in startup_problems:
+            print(f"[startup_refused] {problem}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
     instance_lock = SingleInstanceLock.for_trader().acquire()
     convergence_handle = None
+    held_lease = None
     try:
         trader_metrics.start_trader_status_server()
+        # SAFE-07: a standby waits here for the cross-host lease; nothing has
+        # traded yet. The executor built next reconciles before any order.
+        held_lease = _acquire_trader_lease(trader_lease)
         agent = UnifiedMarketAgent(args.query)
         try:
             convergence_handle = convergence.start_for_agent(agent, config=decision_source)
@@ -699,6 +720,14 @@ def main() -> None:
         shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
         agent.shutdown_requested = shutdown.requested
         shutdown.install()
+        if held_lease is not None:
+            def _lease_lost() -> None:
+                # Another trader holds the lease now: stop at the next loop boundary.
+                print("[trader_lease] lease lost; shutting down", file=sys.stderr, flush=True)
+                shutdown.requested.set()
+                agent._passive_event_judge_wake_event().set()
+
+            held_lease.start_renewal(on_lost=_lease_lost)
         try:
             if args.once:
                 agent.run_once()
@@ -708,11 +737,40 @@ def main() -> None:
             print("[shutdown] stopping trader", flush=True)
         finally:
             shutdown.restore()
+            stop_risk_loop = getattr(agent, "_stop_risk_loop", None)
+            if callable(stop_risk_loop):
+                stop_risk_loop()
             agent.shutdown()
     finally:
         if convergence_handle is not None:
             convergence_handle.stop()
+        if held_lease is not None:
+            held_lease.release()
+            trader_lease.install_lease(None)
         instance_lock.release()
+
+
+def _acquire_trader_lease(trader_lease: Any) -> Any:
+    """SAFE-07: block until this trader holds the cross-host lease (None when no backend is configured)."""
+    config = trader_lease.LeaseConfig.from_env()
+    if not config.configured:
+        return None
+    held = trader_lease.RedisLease.from_config(
+        config,
+        account_address=os.getenv("HL_ACCOUNT_ADDRESS", ""),
+        network=os.getenv("HYPERLIQUID_NETWORK", "mainnet"),
+    )
+    reported: Dict[str, str] = {}
+
+    def on_wait(reason: str) -> None:
+        if reported.get("reason") != reason:
+            reported["reason"] = reason
+            print(f"[trader_lease] standby: {held.key} {reason}; waiting", flush=True)
+
+    held.wait_acquire(poll_seconds=config.wait_poll_seconds, on_wait=on_wait)
+    trader_lease.install_lease(held)
+    print(f"[trader_lease] holding {held.key} with fencing token {held.token}", flush=True)
+    return held
 
 
 if __name__ == "__main__":

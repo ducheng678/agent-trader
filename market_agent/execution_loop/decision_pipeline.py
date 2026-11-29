@@ -3,6 +3,7 @@
 import time
 from typing import Any, Dict, List, Optional
 
+from market_agent.risk_session.locking import holds_risk_state_lock
 from market_agent.logging_utils import print_line
 from market_agent.ops import budget_ledger, structured_logging, trader_metrics
 from market_agent.symbols import canonicalize_execution_symbol
@@ -12,6 +13,9 @@ from market_agent.utils import safe_float
 class DecisionPipelineMixin:
     """Decision pipeline: playbook decision source, shadow capture and governed decision inputs."""
 
+    # SAFE-04: the decision path holds the risk-state lock, except while it
+    # waits for a model (query_new_playbook releases it around those calls).
+    @holds_risk_state_lock
     def _run_playbook_decision(
         self,
         reason: str,

@@ -13,6 +13,14 @@ from market_agent.execution.gateway.journal import (
 from market_agent.utils import safe_float
 
 
+def _refused_before_send(error: BaseException) -> bool:
+    """A signer refusal or a fencing refusal: the action never reached the exchange."""
+    from market_agent.execution.lease import FencingRefused
+    from market_agent.execution.signer.client import RemoteSignerError
+
+    return isinstance(error, (FencingRefused, RemoteSignerError))
+
+
 class IdempotencyMixin(ExecutorBase):
     @staticmethod
     def _cloid_object(cloid: str) -> Any:
@@ -48,6 +56,17 @@ class IdempotencyMixin(ExecutorBase):
             "order_error": _journal_error(error),
         }
         base["transport_error"] = f"{base['order_error']['type']}: {base['order_error']['message']}"
+        if _refused_before_send(error):
+            # The signer or the lease fencing refused it before anything was
+            # posted: the outcome is known, nothing to look up.
+            return {
+                **base,
+                "exchange_result": {},
+                "accepted": False,
+                "ambiguous": False,
+                "refused_before_send": True,
+                "message": f"market_open for {self.symbol} was refused before it was sent: {error}",
+            }
         try:
             status = self._query_order_status_by_cloid(cloid)
             if not (isinstance(status, dict) and isinstance(status.get("order"), dict)):
