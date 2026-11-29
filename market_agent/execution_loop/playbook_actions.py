@@ -280,6 +280,7 @@ class PlaybookActionsMixin:
         vetoed_reverse: Optional[Dict[str, Any]] = None
         if (
             guardian_blocked is not None
+            and not guardian_blocked.get("state_changed")
             and str(getattr(decision, "action", "") or "") in {"reverse_to_long", "reverse_to_short"}
             and snapshot_has_open_position(position_before)
         ):

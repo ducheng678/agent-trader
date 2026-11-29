@@ -1200,6 +1200,10 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_standby_takes_over_after_expiry_with_a_newer_token
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_stale_holders_orders_are_refused_by_fencing_exits_included
       - pytest:market_agent_test_bundle/tests/test_safe07_lease.py::test_exchange_client_checks_the_fence_before_posting
+      - pytest:market_agent_test_bundle/tests/test_review6_failover_lease.py::test_partitioned_old_leader_sends_only_reduce_only_orders_after_a_ttl_and_nothing_once_lost
+      - pytest:market_agent_test_bundle/tests/test_review6_failover_shared_state.py::test_a_halt_on_the_old_leader_halts_the_standby_that_takes_over
+      - pytest:market_agent_test_bundle/tests/test_review6_failover_shared_state.py::test_failover_keeps_the_daily_loss_and_drawdown_baselines
+      - pytest:market_agent_test_bundle/tests/test_review6_failover_takeover.py::test_unknown_risk_increasing_orders_are_cancelled_reduce_only_and_known_ones_kept
     owner: trading-security
     reviewed: 2026-11-28
   - id: T-EOP-08

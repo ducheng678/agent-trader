@@ -716,25 +716,23 @@ def main() -> None:
         # SAFE-07: a standby waits here for the cross-host lease; nothing has
         # traded yet. The executor built next reconciles before any order.
         held_lease = _acquire_trader_lease(trader_lease)
+        # The shutdown event exists before the agent, so a lease lost while
+        # the agent is still being built stops the trader too.
+        built: Dict[str, Any] = {}
+        shutdown = GracefulShutdown(on_request=lambda: _wake_built_agent(built))
+        if held_lease is not None:
+            _start_lease_renewal(held_lease, shutdown, built)
         agent = UnifiedMarketAgent(args.query)
+        built["agent"] = agent
+        agent.shutdown_requested = shutdown.requested
         try:
             convergence_handle = convergence.start_for_agent(agent, config=decision_source)
         except convergence.ConvergenceConfigError as exc:
             # governed without loadable Harness host bindings: refuse to trade at all.
             print(exc, file=sys.stderr, flush=True)
             raise SystemExit(2)
-        shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
-        agent.shutdown_requested = shutdown.requested
         # SIGHUP is the configuration reload (installed above), never a shutdown.
         shutdown.install((signal.SIGTERM,))
-        if held_lease is not None:
-            def _lease_lost() -> None:
-                # Another trader holds the lease now: stop at the next loop boundary.
-                print("[trader_lease] lease lost; shutting down", file=sys.stderr, flush=True)
-                shutdown.requested.set()
-                agent._passive_event_judge_wake_event().set()
-
-            held_lease.start_renewal(on_lost=_lease_lost)
         try:
             if args.once:
                 agent.run_once()
@@ -752,6 +750,12 @@ def main() -> None:
         if convergence_handle is not None:
             convergence_handle.stop()
         if held_lease is not None:
+            from market_agent.execution import risk_guard as shared_safety
+
+            shared = shared_safety.shared_safety_state()
+            if shared is not None:
+                shared.stop_sync()
+                shared_safety.install_shared_safety_state(None)
             held_lease.release()
             trader_lease.install_lease(None)
         instance_lock.release()
@@ -767,6 +771,32 @@ def _install_config_version_reload() -> Any:
         signal.signal(signal.SIGHUP, lambda _signum, _frame: print(
             "[config_version] SIGHUP ignored: MARKET_AGENT_CONFIG_VERSION_FILE is not set", flush=True))
     return watcher
+
+
+def _wake_built_agent(built: Dict[str, Any]) -> None:
+    agent = built.get("agent")
+    if agent is not None:
+        agent._passive_event_judge_wake_event().set()
+
+
+def _start_lease_renewal(held_lease: Any, shutdown: Any, built: Dict[str, Any]) -> None:
+    """SAFE-07: renew from the moment the lease is held, not once the agent is built.
+
+    A lease lost before the agent exists still requests the shutdown (the
+    trader then stops at its first loop boundary). Then the shared halt and
+    daily-loss / drawdown baselines of the previous leader are synced; when
+    they are unreadable this trader starts halted (exits allowed).
+    """
+    def _lease_lost() -> None:
+        # Another trader holds the lease now: stop at the next loop boundary.
+        print("[trader_lease] lease lost; shutting down", file=sys.stderr, flush=True)
+        shutdown.requested.set()
+        _wake_built_agent(built)
+
+    held_lease.start_renewal(on_lost=_lease_lost)
+    from market_agent.execution.risk_guard import start_shared_safety_for_lease
+
+    start_shared_safety_for_lease(held_lease)
 
 
 def _acquire_trader_lease(trader_lease: Any) -> Any:

@@ -1,8 +1,9 @@
 """Entry guards: passive-entry deviation and basis-chase checks, and the security action guardian gate."""
 
+import contextlib
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from market_agent.logging_utils import print_line
 from market_agent.models import (
@@ -206,12 +207,18 @@ class EntryGuardsMixin:
                 f"live-intent:{plan_name}", "action", f"guardian policy unavailable: {type(policy_error).__name__}"
             )
         else:
+            before = self._risk_state_fingerprint()
             try:
                 verdict = self._security_guardian_review(decision, direction, kind, position_before, playbook_reason)
             except Exception as exc:  # a crashed guardian fails closed (blocks only in enforce)
                 verdict = action_guardian.fail_closed(
                     f"live-intent:{plan_name}", "action", f"guardian unavailable: {type(exc).__name__}"
                 )
+            # SAFE-04: the review ran with the risk-state lock released, so the
+            # risk thread may have stepped meanwhile. Re-validate before acting.
+            changed = self._risk_state_changed_since(before, position_before)
+            if changed:
+                return self._risk_state_changed_result(decision, plan_name, position_before, changed)
         blocked = mode == "enforce" and not verdict.proceeds
         trader_metrics.record_security_verdict("action", verdict.action)
         self._audit_event(
@@ -291,7 +298,75 @@ class EntryGuardsMixin:
                 reviewer=action_guardian.reviewer_from_env(),
             )
             self._security_guardian = guardian
-        verdict = guardian.review(intent)
+        # The guardian may call a model (up to its timeout): let the risk thread run meanwhile.
+        with self._guardian_review_unlocked():
+            verdict = guardian.review(intent)
         history.append(action_guardian.PriorIntent(at=now, symbol=symbol, direction=direction))
         self._security_guardian_intent_history = history[-50:]
         return verdict
+
+    # ------------------------------------------------------------------ SAFE-04 re-validation
+
+    def _guardian_review_unlocked(self) -> ContextManager[None]:
+        unlocked = getattr(self, "_model_call_unlocked", None)
+        return unlocked() if callable(unlocked) else contextlib.nullcontext()
+
+    def _risk_state_fingerprint(self) -> Tuple[Any, ...]:
+        """What the risk thread can change while the lock is released: sessions and step counters."""
+        return (
+            id(getattr(self, "risk_session", None)),
+            id(getattr(self, "position_management_session", None)),
+            id(getattr(self, "pending_entry_order_session", None)),
+            int(getattr(self, "_risk_loop_step_count", 0) or 0),
+            int(getattr(self, "_risk_loop_pending_step_count", 0) or 0),
+            len(list(getattr(self, "_risk_loop_deferred_statuses", None) or [])),
+        )
+
+    def _risk_state_changed_since(self, before: Tuple[Any, ...], position_before: Any) -> str:
+        """Why the decision's state is stale after an unlocked review, or "" when it still holds."""
+        after = self._risk_state_fingerprint()
+        if after == before:
+            return ""
+        if after[:3] != before[:3]:
+            return "a risk, position-management or pending-entry session changed during the guardian review"
+        if after[5] > before[5]:
+            return "the risk thread reported a risk-session status during the guardian review"
+        # The risk thread only stepped: the decision holds while the position is unchanged.
+        fetch = getattr(self, "_fetch_execution_position_context", None)
+        if not callable(fetch):
+            return ""
+        try:
+            position_now, _ = fetch()
+        except Exception as exc:  # unknown state: do not add exposure on a stale view
+            return f"the position could not be re-read after the guardian review ({type(exc).__name__})"
+        if _position_key(position_now) != _position_key(position_before):
+            return "the position changed during the guardian review"
+        return ""
+
+    def _risk_state_changed_result(self, decision: ManagementDecision, plan_name: str, position_before: dict,
+                                   why: str) -> dict:
+        print_line(f"[security_guardian] entry skipped {plan_name}: {why}")
+        self._audit_event(
+            "security_guardian_state_changed",
+            {"plan_name": plan_name, "action": str(getattr(decision, "action", "") or ""), "reason": why},
+        )
+        return {
+            "mode": "live" if bool(getattr(self.executor, "enabled", False)) else "dry_run",
+            "symbol": self.symbol,
+            "plan_name": plan_name,
+            "position_before": position_before,
+            "decision": decision.to_dict(),
+            "actions": [],
+            "local_blocked": True,
+            "state_changed": True,
+            "security_guardian": {"blocked": False, "state_changed": True, "reason": why},
+            "message": f"Entry skipped: {why}; the next decision sees the current state.",
+        }
+
+
+def _position_key(snapshot: Any) -> Tuple[str, float]:
+    if not snapshot_has_open_position(snapshot if isinstance(snapshot, dict) else {}):
+        return ("flat", 0.0)
+    side = str((snapshot or {}).get("side", "") or "").strip().lower()
+    size = abs(safe_float((snapshot or {}).get("size"), 0.0) or 0.0)
+    return (side, round(size, 12))

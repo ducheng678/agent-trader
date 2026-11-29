@@ -228,18 +228,48 @@ standby**, not as several active replicas (blueprint section 3.5).
 
 * **Active host:** watchers, trader and backend enabled.
 * **Standby host:** same checkout, virtualenv, configuration and key, with
-  watchers and backend optionally running (they do not trade), and
-  `agent-trader-trader` installed but **disabled**.
-* **Failover is manual** until a cross-host leader lock exists (planned with
-  the shared Redis deployment, REL-02 / SAFE-07): the `flock` only stops two
-  traders on the same host.
-  1. `python -m market_agent.execution halt --reason "failover"` (from either host if
-     the halt file is shared; otherwise on the new active host before starting).
+  watchers and backend optionally running (they do not trade).
+* **Automatic failover (SAFE-07)** with `TRADER_LEASE_BACKEND=redis` and
+  `TRADER_LEASE_REDIS_URL` on both hosts (the `flock` alone only stops two
+  traders on the same host). Both hosts run `agent-trader-trader`; the standby
+  waits for the lease and takes over when it expires (`TRADER_LEASE_TTL_MS`,
+  default 15 s). What the new leader does before it trades:
+  1. **Renews from acquisition.** The lease is renewed every ttl/3 from the
+     moment it is held, while the agent is still being built; a lease lost
+     then still shuts the trader down.
+  2. **Shared halt and guard state.** The halt flag and the guard baselines
+     (`risk_guard_state.json`: day-start equity, drawdown peak) are kept in the
+     lease's Redis (`agent-trader:safety:<network>:<account>:halt` and
+     `:risk_guard_state`) and mirrored to the local files every ttl/3. Halted
+     anywhere means halted everywhere: a halt on either host, or in Redis,
+     halts both; `resume` (from any host with the lease settings) clears both.
+     On conflict the more conservative baseline wins (the higher peak, the
+     later day, and for the same day the higher day-start equity). **If the
+     shared state is unreadable at takeover the trader starts halted** (exits
+     allowed); check Redis, then `status` and `resume`.
+  3. **Reconciles against the exchange**, not only its own journal (the old
+     leader's journal is on the old host). Rule for each open order:
+     reduce-only orders (stops, take-profits, exits) are **adopted** and left
+     resting; risk-increasing orders named by this host's journal go through the
+     normal journal reconciliation; **risk-increasing orders this host's journal
+     does not know are cancelled** (the old leader's plan for them is gone).
+     Open positions are adopted, and the risk session restores their
+     protection from exchange state. If the orders or positions cannot be
+     read, or a cancel fails, the trader halts risk increases.
+  An old leader that is partitioned from Redis checks its lease locally, never
+  waiting on Redis per order: within one ttl of its last confirmed renewal it
+  may still exit and cancel but not add exposure; after a ttl without
+  confirmation (a standby may lead by then) it sends **reduce-only orders
+  only, no cancels** (a cancel could remove the new leader's stops); once a
+  renewal sees the newer fencing token it sends nothing and shuts down.
+* **Manual failover** (no lease backend):
+  1. `python -m market_agent.execution halt --reason "failover"` on the new
+     active host before starting (the halt file is per host).
   2. Make sure the old trader is stopped: `systemctl stop agent-trader-trader` and
      `systemctl disable agent-trader-trader`, or power the old host off.
   3. On the standby: `systemctl enable --now agent-trader-trader`, check
      `/healthz` and `python -m market_agent.execution status`, then `resume`.
-* Copy `runtime/risk_guard_state.json` and `runtime/risk_session_state.json`
+  Copy `runtime/risk_guard_state.json` and `runtime/risk_session_state.json`
   to the standby when you can; without them the daily-loss baseline restarts
   from current equity and the risk session is rebuilt from exchange fills.
 * The stateless backend may run on both hosts behind a load balancer; only it

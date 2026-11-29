@@ -1,0 +1,49 @@
+# Unit tests for risk-loop.rules.yml (SAFE-04):
+#   promtool test rules ops/alerts/risk-loop.rules.test.yml
+rule_files:
+  - risk-loop.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The risk thread ticks every 15s until t=60s, then stops.
+  - interval: 15s
+    input_series:
+      - series: 'trader_risk_loop_last_tick_timestamp_seconds{instance="t:9310",job="agent-trader-trader"}'
+        values: "0 15 30 45 60 60x12"
+    alert_rule_test:
+      # 30 s since the last tick: not yet.
+      - eval_time: 90s
+        alertname: TraderRiskLoopStalled
+        exp_alerts: []
+      - eval_time: 105s
+        alertname: TraderRiskLoopStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "t:9310"}
+            exp_annotations:
+              summary: "Risk thread on t:9310 has not ticked for 45s"
+              description: "Soft stops, take-profits and fill reconciliation do not run during model calls. Exchange-resting stops still protect the position; restart the trader if the main loop is also stalled."
+              runbook_url: "ops/runbooks/loop-stalled.md"
+
+  # Tick errors: one per minute (not an alert), then a burst; one restart at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'trader_risk_loop_errors_total{instance="t:9310",job="agent-trader-trader",kind="tick"}'
+        values: "0 1 2 3 4 14 24 24x5"
+      - series: 'trader_risk_loop_errors_total{instance="t:9310",job="agent-trader-trader",kind="restart"}'
+        values: "0 0 0 0 0 1 1x8"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TraderRiskLoopErrors
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: TraderRiskLoopErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "t:9310"}
+      - eval_time: 4m
+        alertname: TraderRiskLoopRestarted
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: TraderRiskLoopRestarted
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "t:9310"}
