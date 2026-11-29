@@ -17,19 +17,28 @@ newer holder always has a larger token. The holder renews every ``ttl / 3``
 
 The gateway checks the lease before every action it sends
 (:func:`check_action`, wired into the exchange client's ``_post_action``,
-and the pre-trade guard for risk increases):
+and the pre-trade guard for risk increases). The check never calls Redis:
+:meth:`RedisLease.status` is served from the renewal thread's last
+confirmed result, timed on the monotonic clock, so the order path never
+waits on the lease backend:
 
-- ``held``: the key names this holder and the fence counter equals its token;
-- ``lost`` (sticky): another holder has the key, the key is gone, or a newer
-  token exists. Every action is refused, exits included: the new leader
-  manages the account now, and the stale holder shuts down;
-- ``unknown`` (Redis unreachable) or ``expired`` (no successful renewal for a
-  whole ttl): risk increases are refused, reduce-only orders and cancels
-  still go out, so exits keep working while the lease cannot be confirmed.
+- ``held``: the last renewal confirmed the key and the fencing token, less
+  than one ttl ago;
+- ``unknown``: the last renewal attempt failed (backend unreachable), but
+  the last confirmation is still less than one ttl old, so no other trader
+  can hold the key yet: risk increases are refused, exits and cancels go out;
+- ``expired``: no confirmation for a whole ttl. The key may have expired
+  and a standby may lead now, so only reduce-only orders go out: no risk
+  increases and no cancels or modifies (a cancel could remove the new
+  leader's stops);
+- ``lost`` (sticky): a renewal saw another holder, a missing key or a newer
+  fencing token. Every action is refused, exits included: the new leader
+  manages the account now, and the stale holder shuts down.
 
 Renewal is check-then-extend, not one atomic step; the fencing check makes
 that safe: a holder whose key was taken over sees a newer token on its next
-check and is refused.
+renewal and is lost. A renewal is timed from when it was sent, not when
+the answer arrived, so the local view never outlives the key in Redis.
 
 Environment: ``TRADER_LEASE_BACKEND`` (``redis`` or empty), ``TRADER_LEASE_REDIS_URL``
 (falls back to ``MARKET_AGENT_REDIS_URL``), ``TRADER_LEASE_TTL_MS`` (default
@@ -167,6 +176,7 @@ class RedisLease:
         self.token: Optional[int] = None
         self.acquired_at: Optional[float] = None
         self._renewed_at: Optional[float] = None
+        self._renew_failed = False
         self._lost = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -192,12 +202,15 @@ class RedisLease:
         with self._lock:
             if self.token is not None and not self._lost:
                 return True
+            # Timed from the request: the key's ttl starts no earlier than this.
+            sent_at = self._monotonic()
             if not self._client.set(self.key, self.holder_id, nx=True, px=self.ttl_ms):
                 return False
             token = int(self._client.incr(self.fence_key))
             self.token = token
             self.acquired_at = self._wall_clock()
-            self._renewed_at = self._monotonic()
+            self._renewed_at = sent_at
+            self._renew_failed = False
             self._lost = False
             _logger.warning("trader lease %s acquired by %s with fencing token %s", self.key, self.holder_id, token)
             return True
@@ -232,35 +245,25 @@ class RedisLease:
         return renewed is None or (self._monotonic() - renewed) * 1000.0 >= self.ttl_ms
 
     def status(self) -> str:
-        """``held``, ``lost`` (sticky), ``unknown`` (backend unreachable) or ``expired``."""
-        if self._lost:
-            return LOST
-        if self.token is None:
-            return LOST
-        try:
-            holder = _text(self._client.get(self.key))
-            fence = _text(self._client.get(self.fence_key))
-        except Exception:
-            return EXPIRED if self._expired_locally() else UNKNOWN
-        try:
-            fence_value = int(fence) if fence is not None else None
-        except ValueError:
-            fence_value = None
-        if fence_value is None or fence_value != self.token:
-            self._mark_lost(f"fencing token is {fence_value}, ours is {self.token}")
-            return LOST
-        if holder != self.holder_id:
-            self._mark_lost(f"lease key names {holder!r}")
+        """``held``, ``unknown``, ``expired`` or ``lost`` (sticky), from the last renewal; no backend call."""
+        if self._lost or self.token is None:
             return LOST
         if self._expired_locally():
             return EXPIRED
+        if self._renew_failed:
+            return UNKNOWN
         return HELD
+
+    def seconds_since_confirmed(self) -> Optional[float]:
+        renewed = self._renewed_at
+        return None if renewed is None else max(0.0, self._monotonic() - renewed)
 
     def renew(self) -> str:
         """Extend the lease if this holder still has it. Returns the resulting status."""
         with self._lock:
             if self._lost or self.token is None:
                 return LOST
+            sent_at = self._monotonic()
             try:
                 holder = _text(self._client.get(self.key))
                 if holder != self.holder_id:
@@ -275,8 +278,10 @@ class RedisLease:
                     return LOST
             except Exception as exc:
                 _logger.error("trader lease %s renewal failed: %s", self.key, type(exc).__name__)
+                self._renew_failed = True
                 return EXPIRED if self._expired_locally() else UNKNOWN
-            self._renewed_at = self._monotonic()
+            self._renewed_at = sent_at
+            self._renew_failed = False
             return HELD
 
     def release(self) -> None:
@@ -298,7 +303,12 @@ class RedisLease:
 
         def loop() -> None:
             while not self._stop.wait(interval):
-                if self.renew() == LOST:
+                try:
+                    state = self.renew()
+                except Exception as exc:  # the renewal thread must not die
+                    _logger.error("trader lease %s renewal raised %s", self.key, type(exc).__name__)
+                    continue
+                if state == LOST:
                     if on_lost is not None:
                         try:
                             on_lost()
@@ -348,8 +358,15 @@ def _lease_configured(env: Optional[Mapping[str, str]] = None) -> bool:
     return bool(str(source.get("TRADER_LEASE_BACKEND", "") or "").strip())
 
 
-def fencing_decision(risk_increasing: bool, env: Optional[Mapping[str, str]] = None) -> Optional[FencingRefused]:
-    """None when an action may be sent; otherwise the refusal. Never raises."""
+def fencing_decision(risk_increasing: bool, env: Optional[Mapping[str, str]] = None, *,
+                     action_type: str = "") -> Optional[FencingRefused]:
+    """None when an action may be sent; otherwise the refusal. Never raises, never calls the backend.
+
+    ``action_type`` is the exchange action's type (``order``, ``cancel``,
+    ...). Once the lease is ``expired`` only a non-risk-increasing ``order``
+    (every order in it reduce-only) still goes out; an action of any other or
+    unnamed type is refused.
+    """
     lease = active_lease()
     if lease is None:
         if risk_increasing and _lease_configured(env):
@@ -365,6 +382,12 @@ def fencing_decision(risk_increasing: bool, env: Optional[Mapping[str, str]] = N
         return FencingRefused("lease_lost", f"the trader lease was lost (token {lease.token}); another trader holds it")
     if risk_increasing:
         return FencingRefused(f"lease_{state}", f"the trader lease cannot be confirmed ({state}); no new exposure")
+    if state == EXPIRED and action_type != "order":
+        return FencingRefused(
+            "lease_expired_reduce_only",
+            "the trader lease has not been confirmed for a whole ttl; a standby may lead now, so only "
+            f"reduce-only orders go out ({action_type or 'unnamed action'} refused)",
+        )
     return None
 
 
@@ -373,9 +396,10 @@ def check_action(action: Mapping[str, Any]) -> None:
     from market_agent.execution.signer.policy import ActionRefused, classify_action
 
     try:
-        risk_increasing = classify_action(action).risk_increasing
+        classified = classify_action(action)
+        risk_increasing, action_type = classified.risk_increasing, classified.action_type
     except ActionRefused:
-        risk_increasing = True  # unknown to the classifier: treat it as the riskiest kind
-    refusal = fencing_decision(risk_increasing)
+        risk_increasing, action_type = True, ""  # unknown to the classifier: treat it as the riskiest kind
+    refusal = fencing_decision(risk_increasing, action_type=action_type)
     if refusal is not None:
         raise refusal

@@ -136,9 +136,12 @@ def test_standby_takes_over_after_expiry_with_a_newer_token(redis, clock):
     assert standby.try_acquire()
     assert standby.token == 2 and standby.token > (first.token or 0)
     assert standby.status() == lease.HELD
-    # The stale holder sees the newer token and is lost for good.
-    assert first.status() == lease.LOST
+    # Without a confirmed renewal for a whole ttl the stale holder is expired
+    # (served locally, no Redis call); its next renewal sees the newer token
+    # and it is lost for good.
+    assert first.status() == lease.EXPIRED
     assert first.renew() == lease.LOST
+    assert first.status() == lease.LOST
     assert first.lost
 
 
@@ -153,6 +156,7 @@ def test_stale_holders_orders_are_refused_by_fencing_exits_included(redis, clock
     clock.advance(16)
     standby = _lease(redis, clock, "host-b")
     assert standby.try_acquire()
+    assert first.renew() == lease.LOST  # the renewal thread's next attempt
     for action in (entry, exit_order, {"type": "cancel", "cancels": [{"a": 0, "o": 1}]}):
         with pytest.raises(FencingRefused) as raised:
             lease.check_action(action)
@@ -166,18 +170,27 @@ def test_backend_outage_refuses_risk_increases_but_keeps_exits(redis, clock):
     assert held.try_acquire()
     lease.install_lease(held)
     redis.down = True
+    assert held.renew() == lease.UNKNOWN
     entry = {"type": "updateLeverage", "asset": 0, "isCross": True, "leverage": 2}
     with pytest.raises(FencingRefused) as raised:
         lease.check_action(entry)
     assert raised.value.code == "lease_unknown"
+    # Within one ttl of the last confirmation nobody else can hold the key: exits and cancels go out.
     lease.check_action({"type": "cancel", "cancels": [{"a": 0, "o": 1}]})
     clock.advance(16)
     with pytest.raises(FencingRefused) as raised:
         lease.check_action(entry)
     assert raised.value.code == "lease_expired"
-    lease.check_action({"type": "scheduleCancel", "time": 1})
+    # Past a ttl a standby may lead: reduce-only orders only, no cancels.
+    reduce_only = {"type": "order", "grouping": "na",
+                   "orders": [{"a": 0, "b": False, "p": "100", "s": "1", "r": True, "t": {"limit": {"tif": "Ioc"}}}]}
+    lease.check_action(reduce_only)
+    with pytest.raises(FencingRefused) as raised:
+        lease.check_action({"type": "scheduleCancel", "time": 1})
+    assert raised.value.code == "lease_expired_reduce_only"
     # Back up after expiry: the key is gone, so the lease is lost (the process restarts as standby).
     redis.down = False
+    assert held.renew() == lease.LOST
     assert held.status() == lease.LOST
 
 
@@ -186,6 +199,7 @@ def test_unclassifiable_action_is_treated_as_risk_increasing(redis, clock):
     assert held.try_acquire()
     lease.install_lease(held)
     redis.down = True
+    assert held.renew() == lease.UNKNOWN
     with pytest.raises(FencingRefused):
         lease.check_action({"type": "usdSend"})
 
@@ -322,6 +336,7 @@ def test_exchange_client_checks_the_fence_before_posting(redis, clock, monkeypat
     assert len(posted) == 1
     clock.advance(16)
     assert _lease(redis, clock, "host-b").try_acquire()
+    assert held.renew() == lease.LOST
     with pytest.raises(FencingRefused):
         exchange.order("BTC", True, 0.5, 100.0, {"limit": {"tif": "Gtc"}})
     with pytest.raises(FencingRefused):

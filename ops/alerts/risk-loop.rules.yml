@@ -1,0 +1,42 @@
+# Prometheus alerting rules for the trader's risk thread (blueprint SAFE-04).
+#
+# The risk thread steps risk sessions and pending entries while the main loop
+# waits for a model (up to minutes). It exports, on the trader's /metrics:
+#   trader_risk_loop_last_tick_timestamp_seconds  set on every tick (RISK_LOOP_TICK_SECONDS, default 2 s)
+#   trader_risk_loop_errors_total{kind}           kind="tick": a tick raised; kind="restart": the thread was restarted
+# Neither series exists when the thread is off (RISK_LOOP_THREAD_ENABLED=false).
+# Validate: promtool check rules ops/alerts/risk-loop.rules.yml
+#           promtool test rules ops/alerts/risk-loop.rules.test.yml
+groups:
+  - name: agent-trader-risk-loop
+    interval: 15s
+    rules:
+      - alert: TraderRiskLoopStalled
+        expr: time() - max by (instance) (trader_risk_loop_last_tick_timestamp_seconds) > 30
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Risk thread on {{ $labels.instance }} has not ticked for {{ $value | humanizeDuration }}"
+          description: "Soft stops, take-profits and fill reconciliation do not run during model calls. Exchange-resting stops still protect the position; restart the trader if the main loop is also stalled."
+          runbook_url: "ops/runbooks/loop-stalled.md"
+
+      - alert: TraderRiskLoopErrors
+        expr: sum by (instance) (increase(trader_risk_loop_errors_total{kind="tick"}[10m])) > 5
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Risk-thread ticks raised {{ $value }} times in 10 minutes"
+          description: "The risk thread keeps running, but its steps fail (REST errors, a bug). Read the trader log for scope=risk_loop."
+          runbook_url: "ops/runbooks/error-rate.md"
+
+      - alert: TraderRiskLoopRestarted
+        expr: sum by (instance) (increase(trader_risk_loop_errors_total{kind="restart"}[10m])) > 0
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "The risk thread on {{ $labels.instance }} died and was restarted"
+          description: "A restart is automatic; repeated restarts mean the risk thread cannot run. Check the trader log."
+          runbook_url: "ops/runbooks/loop-stalled.md"

@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 _logger = logging.getLogger("market_agent.execution.reconcile")
 
@@ -275,4 +275,166 @@ def reconcile_order_journal(
         )
         switch = halt_switch if halt_switch is not None else executor._halt_switch()
         report.halt = switch.halt(reason, actor="reconcile")
+    return report
+
+
+# ---------------------------------------------------------------------- takeover (SAFE-07)
+
+
+@dataclass
+class TakeoverReport:
+    """What a trader that just took the lease over found on the exchange."""
+
+    open_orders: int = 0
+    adopted_orders: List[Dict[str, Any]] = field(default_factory=list)
+    cancelled_orders: List[Dict[str, Any]] = field(default_factory=list)
+    failed: List[Dict[str, Any]] = field(default_factory=list)
+    positions: List[Dict[str, Any]] = field(default_factory=list)
+    halt: Optional[Dict[str, Any]] = None
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"open_orders": self.open_orders, "adopted_orders": list(self.adopted_orders),
+                "cancelled_orders": list(self.cancelled_orders), "failed": list(self.failed),
+                "positions": list(self.positions), "ok": self.ok, "halt": self.halt}
+
+
+_CLOID_KEYS = frozenset({"client_order_id", "client_order_ids", "cloid"})
+
+
+def journaled_order_ids(entries: Iterable[Mapping[str, Any]]) -> Tuple[Set[str], Set[str]]:
+    """``(client order ids, exchange order ids)`` this host's journal names anywhere in its entries."""
+    cloids: Set[str] = set()
+    oids: Set[str] = set()
+
+    def visit(value: Any, key: str) -> None:
+        if isinstance(value, Mapping):
+            for name, item in value.items():
+                visit(item, str(name))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item, key)
+        elif value is not None and value != "" and not isinstance(value, bool):
+            lowered = key.lower()
+            if lowered in _CLOID_KEYS:
+                cloids.add(str(value).lower())
+            elif lowered == "oid":
+                oids.add(str(value))
+
+    for entry in entries:
+        if entry.get("kind") == "note":
+            continue  # notes (a previous takeover's report among them) place no orders
+        visit(entry, "")
+    return cloids, oids
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _cancel_unknown(executor: Any, executor_for: Any, symbol: str, oid: Any) -> Any:
+    own = str(getattr(executor, "symbol", "") or "")
+    target = executor if symbol == own or executor_for is None else executor_for(symbol)
+    return target.cancel_entry_order(oid=int(oid), reason="takeover_unknown_order")
+
+
+def reconcile_exchange_on_takeover(
+    executor: Any,
+    *,
+    journal: Any = None,
+    halt_switch: Any = None,
+    executor_for: Any = None,
+) -> TakeoverReport:
+    """After a lease takeover: reconcile against the exchange itself, not only this host's journal.
+
+    The previous leader's journal is on its own host, so the exchange is the
+    record. The rule for each open order (``frontendOpenOrders``, every dex):
+
+    - reduce-only (exits, stops, take-profits): **adopted**, left resting.
+      It can only shrink a position and may be the only protection it has;
+    - risk-increasing and named by this host's journal (client or exchange
+      order id): left to the journal reconciliation (:func:`reconcile_order_journal`);
+    - risk-increasing and unknown to this host's journal: **cancelled**. The
+      previous leader placed it and its plan for it is gone; this trader adds
+      exposure only through its own decisions.
+
+    Open positions are adopted (reported; the risk session restores their
+    protection from exchange state). The halt switch is tripped
+    (``actor="failover"``) when the orders or positions cannot be read or a
+    cancel fails; exits keep working while halted.
+    """
+    from market_agent.symbols import canonicalize_execution_symbol
+
+    report = TakeoverReport()
+    reader = executor.reader
+    cloids: Set[str] = set()
+    oids: Set[str] = set()
+    if journal is not None:
+        try:
+            cloids, oids = journaled_order_ids(journal.iter_entries())
+        except Exception as exc:  # an unreadable journal names nothing: every risk increase is unknown
+            _logger.error("takeover: journal unreadable (%s); unknown orders are cancelled", type(exc).__name__)
+    try:
+        orders = list(reader.get_frontend_open_orders() or [])
+    except Exception as exc:
+        report.failed.append({"stage": "list_open_orders", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        orders = []
+    report.open_orders = len(orders)
+    for order in orders:
+        if not isinstance(order, Mapping):
+            continue
+        symbol = canonicalize_execution_symbol(order.get("coin") or "")
+        oid = order.get("oid")
+        cloid = str(order.get("cloid") or "")
+        record = {"symbol": symbol, "oid": oid, "cloid": cloid, "reduce_only": _truthy(order.get("reduceOnly")),
+                  "side": order.get("side"), "size": order.get("sz"), "order_type": order.get("orderType")}
+        if record["reduce_only"]:
+            report.adopted_orders.append({**record, "rule": "reduce_only_adopted"})
+            continue
+        if (cloid and cloid.lower() in cloids) or (oid is not None and str(oid) in oids):
+            report.adopted_orders.append({**record, "rule": "journaled_left_to_journal_reconcile"})
+            continue
+        if not symbol or oid is None:
+            report.failed.append({**record, "stage": "cancel", "error": "order missing coin or oid"})
+            continue
+        try:
+            result = _cancel_unknown(executor, executor_for, symbol, oid)
+        except Exception as exc:
+            report.failed.append({**record, "stage": "cancel", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            continue
+        if isinstance(result, Mapping) and result.get("accepted"):
+            report.cancelled_orders.append({**record, "rule": "unknown_risk_increasing_cancelled"})
+        else:
+            message = str(result.get("message", "") or "") if isinstance(result, Mapping) else ""
+            report.failed.append({**record, "stage": "cancel", "error": message or "cancel not accepted"})
+    try:
+        snapshot = reader.get_all_positions() or {}
+        for position in list(snapshot.get("positions", []) or []):
+            if not isinstance(position, Mapping):
+                continue
+            size = float(position.get("size", position.get("szi", 0.0)) or 0.0)
+            if size:
+                name = canonicalize_execution_symbol(position.get("symbol") or position.get("coin") or "")
+                report.positions.append({"symbol": name, "size": size, "rule": "adopted"})
+    except Exception as exc:
+        report.failed.append({"stage": "list_positions", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    if journal is not None:
+        try:
+            journal.append("note", {"event": "takeover_reconcile", **report.as_dict()})
+        except Exception as exc:  # the outcome is logged below either way
+            _logger.error("takeover reconcile journal write failed: %s", type(exc).__name__)
+    log = _logger.warning if report.ok else _logger.error
+    log("takeover reconcile: open_orders=%s adopted=%s cancelled=%s positions=%s failed=%s", report.open_orders,
+        len(report.adopted_orders), len(report.cancelled_orders), len(report.positions), len(report.failed))
+    if report.failed:
+        first = report.failed[0]
+        reason = (f"takeover reconciliation: {len(report.failed)} step(s) failed (first: {first.get('stage')} "
+                  f"{first.get('error')}); reconcile the previous leader's orders before trading")
+        switch = halt_switch if halt_switch is not None else executor._halt_switch()
+        report.halt = switch.halt(reason, actor="failover")
     return report

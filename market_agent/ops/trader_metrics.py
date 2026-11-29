@@ -202,6 +202,14 @@ class TraderMetrics:
         self.online_eval_review_pending = r.gauge(
             "online_eval_review_queue_pending", "Weekly review items with no label yet"
         )
+        # SAFE-04 risk thread
+        self.risk_loop_last_tick = r.gauge(
+            "trader_risk_loop_last_tick_timestamp_seconds",
+            "Unix time the risk thread last completed a tick (it steps risk sessions during model calls)",
+        )
+        self.risk_loop_errors = r.counter(
+            "trader_risk_loop_errors_total", "Risk-thread ticks that raised, and risk-thread restarts, by kind", ("kind",)
+        )
         self._online_drift_mtime: Optional[float] = None
         self._cost_lock = threading.Lock()
         self._cost_day = ""
@@ -360,6 +368,18 @@ def record_decision(outcome: str, latency_seconds: Optional[float] = None, *, ki
     m.decisions.inc(labels=labels)
     if latency_seconds is not None:
         m.decision_latency.observe(max(0.0, float(latency_seconds)), {"kind": labels["kind"]})
+
+
+@_never_raise
+def record_risk_loop_tick() -> None:
+    """SAFE-04: the risk thread completed one tick (stepped or not)."""
+    metrics().risk_loop_last_tick.set(time.time())
+
+
+@_never_raise
+def record_risk_loop_error(kind: str = "tick") -> None:
+    """SAFE-04: a risk-thread tick raised (``tick``) or the thread had to be restarted (``restart``)."""
+    metrics().risk_loop_errors.inc(labels={"kind": _label(kind)})
 
 
 @_never_raise

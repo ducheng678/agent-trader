@@ -16,8 +16,23 @@ from market_agent.execution.gateway.journal import (
 _PROCESS_STARTED_EPOCH = time.time()
 _reconciled_journals: Set[str] = set()
 _reconcile_lock = threading.Lock()
+_takeover_lock = threading.RLock()
 _EXPORTED_PROCESS_STARTED_EPOCH = _PROCESS_STARTED_EPOCH
 _COMPAT_MODULE = "market_agent.exchange"
+
+
+def _executor_factory(reader: Any) -> Any:
+    """Executors for other symbols (cancelling a previous leader's order on another market)."""
+    cache: dict = {}
+
+    def build(symbol: str) -> Any:
+        if symbol not in cache:
+            from market_agent.exchange import HyperliquidExecutor
+
+            cache[symbol] = HyperliquidExecutor(reader, symbol)
+        return cache[symbol]
+
+    return build
 
 
 def _process_started_epoch() -> float:
@@ -35,6 +50,40 @@ def _process_started_epoch() -> float:
 
 
 class StartupReconcileMixin(ExecutorBase):
+    def _takeover_reconcile(self, journal: Any) -> bool:
+        """SAFE-07: once per lease token, reconcile the exchange's open orders and positions.
+
+        The previous leader's journal is on its host, so this host's journal
+        cannot name its in-flight orders: see
+        :func:`market_agent.execution.reconcile.reconcile_exchange_on_takeover`
+        for the rule. True when it ran. Never raises: a failure halts risk increases.
+        """
+        from market_agent.execution import lease as trader_lease
+        from market_agent.execution import reconcile
+
+        held = trader_lease.active_lease()
+        if held is None or not held.needs_reconcile() or not getattr(self, "enabled", False):
+            return False
+        with _takeover_lock:
+            if not held.needs_reconcile():
+                return False
+            # Marked first: the per-symbol executors built for the cancels must not run it again.
+            held.mark_reconciled()
+            try:
+                report = reconcile.reconcile_exchange_on_takeover(
+                    self, journal=journal, executor_for=_executor_factory(self.reader))
+            except Exception as exc:
+                reason = f"takeover reconciliation failed ({type(exc).__name__}); reconcile before trading"
+                _journal_logger.error(reason)
+                self._halt_switch().halt(reason, actor="failover")
+                return True
+        print(
+            f"[takeover_reconcile] open_orders={report.open_orders} cancelled={len(report.cancelled_orders)} "
+            f"adopted={len(report.adopted_orders)} positions={len(report.positions)} halted={bool(report.halt)}",
+            flush=True,
+        )
+        return True
+
     def reconcile_on_startup(self, *, force: bool = False, before_epoch: Optional[float] = None) -> Any:
         """Resolve the journal's unterminated orders of a previous process (once per process and journal).
 
@@ -51,7 +100,9 @@ class StartupReconcileMixin(ExecutorBase):
             _journal_logger.error(reason)
             if order_journal.journal_required():
                 self._halt_switch().halt(reason, actor="reconcile")
+            self._takeover_reconcile(None)
             return None
+        self._takeover_reconcile(journal)
         if journal is None:
             return None
         key = str(getattr(journal, "path", id(journal)))
