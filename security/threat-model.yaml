@@ -130,6 +130,9 @@ controls:
   C-METRICS:
     description: Trader metrics and alert rules (halt, risk rejections, security verdicts, policy info)
     implemented_by: [market_agent/ops/trader_metrics.py, ops/alerts/agent-trader.rules.yml]
+  C-EXIT-GATE:
+    description: Dry-run exit gate counts missing evidence as a failure; drill records are hash-sealed and need an operator and evidence; a test alert counts only after the one-time receipt code from the notification is entered; the go/no-go sign-off must link a scorecard by hash
+    implemented_by: [market_agent/ops/exit_gate/acceptance.py, market_agent/ops/exit_gate/alerts.py, market_agent/ops/exit_gate/drills.py]
 
 threats:
   # ------------------------------------------------------------------ spoofing
@@ -690,6 +693,19 @@ threats:
     gaps: ["SEC-08 admin capability bound to a nonce; two-person approval (blueprint 6.5)"]
     owner: trading-security
     reviewed: 2026-11-28
+  - id: T-REP-03
+    stride: repudiation
+    title: Dry-run exit evidence that did not happen (hand-written drill records, a test alert that reached nobody, an ALERTMANAGER_URL pointed elsewhere)
+    surfaces:
+      - "env:ALERTMANAGER_URL"
+    controls: [C-EXIT-GATE]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_exit_gate_tools.py::test_fire_test_alert_records_only_after_receipt
+      - pytest:market_agent_test_bundle/tests/test_exit_gate_checker.py::test_failed_latest_drill_and_tampered_record_fail
+      - pytest:market_agent_test_bundle/tests/test_exit_gate_checker.py::test_no_evidence_means_every_dimension_no_evidence_and_exit_1
+    gaps: ["drill records are hash-sealed, not signed: the go/no-go reviewers check each record's evidence link"]
+    owner: trading-security
+    reviewed: 2026-11-29
 
   # ------------------------------------------------------------------ information disclosure
   - id: T-INF-01

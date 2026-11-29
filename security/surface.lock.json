@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 131,
   "egress": 26,
-  "env": 542,
+  "env": 543,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -565,6 +565,9 @@
   ],
   "env:ADP_URLS": [
    "watchers/adp_watcher.py"
+  ],
+  "env:ALERTMANAGER_URL": [
+   "market_agent/ops/exit_gate/alerts.py"
   ],
   "env:AXIOS_KEYWORDS": [
    "watchers/axios_watcher.py"
@@ -1257,7 +1260,7 @@
    "watchers/mni_watcher.py"
   ],
   "env:MODEL_POLICY_PATH": [
-   "market_agent/providers/policy.py"
+   "market_agent/ops/exit_gate/context.py"
   ],
   "env:NYT_FEEDS": [
    "watchers/nyt_watcher.py"
