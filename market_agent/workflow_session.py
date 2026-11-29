@@ -1335,9 +1335,11 @@ def harness_event_store_from_environment(
     if backend == "postgres":
         factory = connection_factory
         if factory is None:
-            dsn = str(source.get("MARKET_AGENT_POSTGRES_DSN", "") or "").strip()
+            from market_agent.execution.key_custody import secret_from_environment
+
+            dsn = secret_from_environment(source, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
             if not dsn:
-                raise ValueError(f"{HARNESS_STORE_BACKEND_ENV}=postgres requires MARKET_AGENT_POSTGRES_DSN")
+                raise ValueError(f"{HARNESS_STORE_BACKEND_ENV}=postgres requires MARKET_AGENT_POSTGRES_DSN(_FILE)")
             from market_agent.postgres_pool import pooled_connection_factory
 
             factory = pooled_connection_factory(dsn, env=source)

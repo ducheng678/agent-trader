@@ -69,10 +69,10 @@ def placed(tmp_path, monkeypatch):
     return SimpleNamespace(client=client, calls=calls, traces=traces)
 
 
-def _order(client: TestClient):
-    return client.post("/api/orders", headers=AUTH,
-                       json={"symbol": "BTC", "order_type": "market", "side": "long", "margin_usd": 50.0,
-                             "leverage": 2})
+def _order(client: TestClient, **extra: Any):
+    payload = {"symbol": "BTC", "order_type": "market", "side": "long", "margin_usd": 50.0, "leverage": 2}
+    payload.update(extra)
+    return client.post("/api/orders", headers=AUTH, json=payload)
 
 
 def test_strict_mode_manual_order_passes_the_trace_check_and_is_journaled_with_the_operator(
@@ -81,7 +81,7 @@ def test_strict_mode_manual_order_passes_the_trace_check_and_is_journaled_with_t
     # The order arrives on a request thread with no trace bound at all.
     token = structured_logging.set_trace_id("")
     try:
-        response = _order(placed.client)
+        response = _order(placed.client, stop_price=95.0)
     finally:
         structured_logging.reset_trace_id(token)
     assert response.status_code == 200, response.text
@@ -136,3 +136,117 @@ def test_rejected_request_records_the_outcome(placed, tmp_path):
     assert [entry["kind"] for entry in entries] == ["intent", "note"]
     assert entries[1]["payload"] == {"origin": "manual", "operator": "alice", "surface": "web_trade",
                                      "action": "place_order", "status": "rejected", "http_status": 400}
+
+
+def test_strict_mode_refuses_a_risk_increasing_manual_order_without_a_stop(placed, monkeypatch):
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "production")
+    response = _order(placed.client)
+    assert response.status_code == 400
+    assert "stop_price is required" in response.json()["detail"]
+    assert placed.calls == []
+
+
+def test_manual_stop_on_the_wrong_side_of_the_entry_is_refused(placed):
+    response = _order(placed.client, stop_price=105.0)
+    assert response.status_code == 400
+    assert placed.calls == []
+
+
+def test_manual_stop_reaches_the_pre_trade_planned_loss_guard(placed, monkeypatch, tmp_path):
+    """With the planned-loss limit on, the manual order's stop is what the guard measures."""
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "production")
+    monkeypatch.setenv("RISK_MAX_PLANNED_LOSS_TO_EQUITY", "0.01")
+    response = _order(placed.client, stop_price=95.0)
+    assert response.status_code == 200, response.text
+    assert response.json()["stop_price"] == 95.0
+    assert placed.calls == ["open"]
+    decisions = [entry["payload"] for entry in OrderJournal(tmp_path / "journal" / "orders.jsonl").iter_entries()
+                 if entry["kind"] == "risk_decision"]
+    assert decisions and all(d["decision"]["allowed"] for d in decisions)
+    assert decisions[0]["inputs"]["stop_price"] == 95.0
+    checks = {c["name"]: c for c in decisions[0]["decision"]["limits_checked"]}
+    assert checks["max_planned_loss_to_equity"]["passed"] is True
+
+
+def test_strict_mode_reduce_only_order_needs_no_stop(placed, monkeypatch):
+    """Exits stay available: a reduce-only order is never refused for a missing stop."""
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "production")
+    snapshot = {"symbol": "BTC", "size": 1.0, "side": "long", "account_equity_usd": 100000.0, "notional_usd": 100.0,
+                "mid_price": 100.0, "available_margin_usd": 5000.0}
+    monkeypatch.setattr(_Reader, "get_position_snapshot", lambda self, symbol, **kwargs: dict(snapshot))
+    response = _order(placed.client, side="short", reduce_only=True, close_all=True)
+    assert response.status_code == 200, response.text
+
+
+def test_strict_mode_leverage_rebalance_without_a_stop_is_refused_before_the_close(placed, monkeypatch):
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "production")
+    snapshot = {"symbol": "BTC", "size": 1.0, "side": "long", "account_equity_usd": 100000.0, "notional_usd": 100.0,
+                "mid_price": 100.0, "leverage": 2.0, "margin_used": 50.0, "max_leverage": 20}
+    monkeypatch.setattr(_Reader, "get_position_snapshot", lambda self, symbol, **kwargs: dict(snapshot))
+    response = placed.client.post("/api/positions/BTC/leverage", headers=AUTH, json={"leverage": 4})
+    assert response.status_code == 400
+    assert "stop_price is required" in response.json()["detail"]
+    assert placed.calls == []
+
+
+def test_remote_signer_mode_signs_through_the_signer_client_and_loads_no_key(tmp_path, monkeypatch):
+    """SAFE-03: with HL_SIGNER=remote web_trade's executor never loads a key; the signer client signs."""
+    from market_agent.execution.gateway import orders as gateway_orders
+    from market_agent.execution.signer import client as signer_client
+
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", TOKEN)
+    monkeypatch.setenv("HL_SIGNER", "remote")
+    monkeypatch.setenv("HYPERLIQUID_NETWORK", "testnet")
+    monkeypatch.delenv("HL_SECRET_KEY", raising=False)
+    monkeypatch.delenv("HL_SECRET_KEY_FILE", raising=False)
+
+    def no_key(*_args: Any, **_kwargs: Any) -> str:
+        raise AssertionError("web_trade loaded a signing key with HL_SIGNER=remote")
+
+    monkeypatch.setattr(gateway_orders, "load_signing_key", no_key)
+    remote_wallet = SimpleNamespace(address="0x9999999999999999999999999999999999999999")
+    monkeypatch.setattr(signer_client.RemoteSigner, "from_env", classmethod(lambda cls, env=None: remote_wallet))
+    built: list = []
+
+    class FakeExchange:
+        def __init__(self, wallet: Any, base: Any, **kwargs: Any) -> None:
+            built.append(wallet)
+
+        def market_open(self, *args: Any, **kwargs: Any) -> dict:
+            return {"status": "ok", "response": {"data": {"statuses": [{"filled": {"totalSz": "0.5"}}]}}}
+
+        def update_leverage(self, *args: Any, **kwargs: Any) -> dict:
+            return {"status": "ok"}
+
+    monkeypatch.setattr(signer_client, "gateway_exchange_class", lambda: FakeExchange)
+    reader = _Reader()
+    reader.base = "https://api.hyperliquid-testnet.xyz"  # type: ignore[attr-defined]
+
+    def factory(reader_: Any, symbol: str) -> HyperliquidExecutor:
+        executor = HyperliquidExecutor(reader_, symbol)
+        executor.enabled = True
+        return executor
+
+    service = WebTradeService(reader=reader, ledger=SyntheticPositionLedger(tmp_path / "positions.json"),
+                              executor_factory=factory, favorites_path=tmp_path / "favorites.json")
+    response = _order(TestClient(create_app(service=service)))
+    assert response.status_code == 200, response.text
+    assert built == [remote_wallet]
+
+
+def test_web_trade_refuses_to_start_holding_a_key_in_remote_mode(monkeypatch):
+    from web_trade.backend.web_trade.api import signer_problems
+
+    monkeypatch.setenv("HL_SIGNER", "remote")
+    monkeypatch.setenv("HL_SECRET_KEY", "0x" + "1" * 64)
+    assert any("HL_SECRET_KEY must not be set" in problem for problem in signer_problems())
+    monkeypatch.delenv("HL_SECRET_KEY")
+    assert signer_problems() == []
+    # Strict live mode requires the remote signer.
+    monkeypatch.setenv("HL_SIGNER", "local")
+    monkeypatch.setenv("MARKET_AGENT_ENVIRONMENT", "production")
+    monkeypatch.setenv("ENABLE_LIVE_TRADING", "true")
+    assert any("HL_SIGNER=remote is required" in problem for problem in signer_problems())
+    with pytest.raises(RuntimeError, match="refuses to start"):
+        with TestClient(create_app(service=SimpleNamespace())):
+            pass

@@ -46,6 +46,9 @@ ENV_EXAMPLE = REPO_ROOT / ".env.example"
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 ENV_PARAM_NAMES = {"env", "environ"}
 
+# Readers of a secret and its owner-only file variant (market_agent/execution/key_custody.py).
+SECRET_PAIR_READERS = {"secret_from_environment"}
+
 # Directories / files that are not part of the runtime configuration surface.
 EXCLUDED_PARTS = {"tests", "node_modules", ".git", "venv", ".venv"}
 EXCLUDED_PREFIXES = ("scripts/config/",)
@@ -344,6 +347,10 @@ class _ModuleScanner(ast.NodeVisitor):
         read = self._env_read_call(node)
         if read is not None:
             self._record(read[0], read[1], read[2], node.lineno)
+        elif (_call_name(node.func) or "") in SECRET_PAIR_READERS:
+            # ``secret_from_environment(source, "NAME", "NAME_FILE")`` reads both names.
+            for name_node in node.args[1:3]:
+                self._record("secret-pair", name_node, None, node.lineno)
         else:
             self._visit_wrapper_call(node)
         self.generic_visit(node)
@@ -613,6 +620,9 @@ PURPOSES: Dict[str, str] = {
     "MARKET_AGENT_REDIS_URL": "Redis URL for the message bus and cache.",
     "MARKET_AGENT_POSTGRES_DSN": "Postgres DSN (contains credentials).",
     "MARKET_AGENT_ADMIN_CAPABILITY_SECRET": "HMAC secret for admin capabilities (>= 32 bytes).",
+    "MARKET_AGENT_POSTGRES_DSN_FILE": "Owner-only file holding the Postgres DSN (instead of MARKET_AGENT_POSTGRES_DSN).",
+    "MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE": "Owner-only file holding MARKET_AGENT_ADMIN_CAPABILITY_SECRET.",
+    "WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE": "Owner-only file holding WORKFLOW_APPROVAL_WEBHOOK_SECRET.",
 }
 
 

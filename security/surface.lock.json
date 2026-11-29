@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 133,
   "egress": 26,
-  "env": 594,
+  "env": 597,
   "model": 11,
   "order": 13,
   "route": 41,
@@ -1127,6 +1127,9 @@
   "env:MANUAL_STRATEGY_QUERY": [
    "scripts/dry_run_passive_prefetch_timing.py"
   ],
+  "env:MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE": [
+   "deployment/host/bindings.py"
+  ],
   "env:MARKET_AGENT_API_HOST": [
    "market_agent/backend/settings.py"
   ],
@@ -1230,7 +1233,7 @@
    "market_agent/workflow_session.py"
   ],
   "env:MARKET_AGENT_HARNESS_EVENT_STORE_PATH": [
-   "deployment/host/bindings.py"
+   "market_agent/workflow_session.py"
   ],
   "env:MARKET_AGENT_HARNESS_HOST_FACTORY": [
    "market_agent/backend/settings.py"
@@ -1267,6 +1270,9 @@
   ],
   "env:MARKET_AGENT_ONLINE_EVAL_DRIFT_FILE": [
    "market_agent/evaluation/online/__init__.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_DSN_FILE": [
+   "market_agent/approvals.py"
   ],
   "env:MARKET_AGENT_POSTGRES_POOL_MAX_IDLE_SECONDS": [
    "market_agent/postgres_pool.py"
@@ -1518,19 +1524,19 @@
    "market_agent/calibration.py"
   ],
   "env:ORDER_JOURNAL_ANCHOR_PATH": [
-   "market_agent/execution/gateway/funding.py"
+   "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_ENABLED": [
    "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_KEY_FILE": [
-   "market_agent/execution/gateway/funding.py"
+   "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_PATH": [
-   "market_agent/execution/gateway/funding.py"
+   "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_SHIP_CURSOR_PATH": [
-   "market_agent/execution/gateway/funding.py"
+   "market_agent/execution/order_journal.py"
   ],
   "env:ORDER_JOURNAL_SHIP_DIR": [
    "market_agent/execution/order_journal.py"
@@ -2262,6 +2268,9 @@
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_TTL_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE": [
    "market_agent/approvals.py"
   ],
   "env:WORKFLOW_APPROVAL_WEBHOOK_URL": [

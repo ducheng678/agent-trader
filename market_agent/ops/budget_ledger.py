@@ -665,9 +665,11 @@ def ledger_from_environment(env: Optional[Mapping[str, str]] = None, *,
     source = os.environ if env is None else env
     backend = str(source.get("LLM_BUDGET_BACKEND", "") or "").strip().lower()
     if backend == "postgres":
-        dsn = str(source.get("MARKET_AGENT_POSTGRES_DSN", "") or "")
+        from market_agent.execution.key_custody import secret_from_environment
+
+        dsn = secret_from_environment(source, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
         if not dsn:
-            raise ValueError("LLM_BUDGET_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN")
+            raise ValueError("LLM_BUDGET_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN(_FILE)")
         import psycopg
 
         return PostgresSpendLedger(lambda: psycopg.connect(dsn))

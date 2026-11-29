@@ -12,6 +12,16 @@ def _environment_value(name: str, default: str = "") -> str:
     return str(os.getenv(name, default) or default).strip()
 
 
+def _secret_value(name: str, file_name: str) -> str:
+    """``name``, or the owner-only file ``file_name`` names (market_agent.execution.key_custody)."""
+    from market_agent.execution.key_custody import SecretFileError, secret_from_environment
+
+    try:
+        return secret_from_environment(os.environ, name, file_name)
+    except SecretFileError as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
 def _integer_value(name: str, default: int) -> int:
     value = _environment_value(name, str(default))
     try:
@@ -103,7 +113,7 @@ class BackendSettings:
     workflow_metric_series_limit: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_METRIC_SERIES_LIMIT", 2048))
     tenant_id: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_TENANT_ID", "default"))
     redis_url: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_REDIS_URL"))
-    postgres_dsn: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_POSTGRES_DSN"))
+    postgres_dsn: str = field(default_factory=lambda: _secret_value("MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE"))
     embedding_dimension: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_EMBEDDING_DIMENSION", 1536))
     prompt_registry_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_PROMPT_REGISTRY_PATH", "runtime/prompt_releases.sqlite3")))
     audit_database_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_AUDIT_DATABASE_PATH", "runtime/workflow_audit.sqlite3")))
@@ -122,7 +132,8 @@ class BackendSettings:
     workflow_request_deadline_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_WORKFLOW_DEADLINE_SECONDS", 120.0))
     workflow_response_cache_ttl_seconds: float = field(default_factory=lambda: _float_value("MARKET_AGENT_WORKFLOW_CACHE_TTL_SECONDS", 300.0))
     local_knowledge_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_LOCAL_KNOWLEDGE_PATH", "config/local_knowledge.jsonl")))
-    admin_capability_secret: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_ADMIN_CAPABILITY_SECRET"))
+    admin_capability_secret: str = field(default_factory=lambda: _secret_value(
+        "MARKET_AGENT_ADMIN_CAPABILITY_SECRET", "MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE"))
     # SEC-08: per-principal scoped tokens, rate limits and body limits.
     api_tokens_file: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_API_TOKENS_FILE"))
     api_rate_limit_per_minute: float = field(default_factory=lambda: _float_value("MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE", 120.0))

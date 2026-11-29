@@ -73,6 +73,42 @@ def key_file_permission_problems(path: Path, info: os.stat_result, env: Optional
     return problems
 
 
+class SecretFileError(ValueError):
+    """A ``*_FILE`` secret that may not be used (missing, empty, readable by others, or set twice)."""
+
+
+def secret_from_environment(source: Mapping[str, str], name: str, file_name: str) -> str:
+    """The secret ``name``, or the contents of the owner-only file ``file_name`` names.
+
+    ``""`` when neither is set. The file follows the key-file rules above
+    (regular file, owner-only ``0600``, or the systemd credentials directory)
+    and may not be empty; setting both ``name`` and ``file_name`` is refused.
+    Used for ``MARKET_AGENT_POSTGRES_DSN(_FILE)``,
+    ``MARKET_AGENT_ADMIN_CAPABILITY_SECRET(_FILE)`` and
+    ``WORKFLOW_APPROVAL_WEBHOOK_SECRET(_FILE)``.
+    """
+    value = str(source.get(name, "") or "").strip()
+    file_value = str(source.get(file_name, "") or "").strip()
+    if not file_value:
+        return value
+    if value:
+        raise SecretFileError(f"Set only one of {name} and {file_name}")
+    path = Path(file_value).expanduser()
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        raise SecretFileError(f"{file_name} {path} does not exist") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise SecretFileError(f"{file_name} {path} is not a regular file")
+    problems = key_file_permission_problems(path, info, source)
+    if problems:
+        raise SecretFileError(f"{file_name} {problems[0]}")
+    secret = path.read_text(encoding="utf-8").strip()
+    if not secret:
+        raise SecretFileError(f"{file_name} {path} is empty")
+    return secret
+
+
 def strict_live_mode(env: Optional[Mapping[str, str]] = None) -> bool:
     """Live trading in an environment that is not explicitly development or test."""
     from market_agent.security.environment import RELAXED_ENVIRONMENTS, environment_name, live_trading_enabled

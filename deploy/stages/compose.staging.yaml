@@ -21,6 +21,8 @@
 #   security_drill.key     >= 32 random bytes
 #   api_tokens.json        per-principal token digests (deploy/README.md)
 #   backend.secrets.env    MARKET_AGENT_ADMIN_CAPABILITY_SECRET=..., OPENAI_API_KEY=...
+#   postgres_dsn           the Postgres DSN the trader and the backend share
+#                          (approval store; MARKET_AGENT_POSTGRES_DSN_FILE)
 #
 # Roll back without a redeploy:
 #   docker compose exec backend python scripts/release/promote.py rollback <version> \
@@ -60,7 +62,11 @@ x-staging-env: &staging-env
   MARKET_AGENT_HARNESS_HOST_FACTORY: deployment.host:create_bindings
   WORKFLOW_DEGRADATION_ENABLED: "true"
   WORKFLOW_APPROVAL_BACKEND: postgres
+  WORKFLOW_APPROVAL_DATABASE_PATH: /app/runtime/workflow_approvals.sqlite3
   WORKFLOW_APPROVAL_NOTIFIER: log
+  # The DSN comes from the postgres_dsn secret file (never both).
+  MARKET_AGENT_POSTGRES_DSN: !reset null
+  MARKET_AGENT_POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
   OTEL_TRACES_EXPORTER: otlp
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
   OUTCOME_RECORDER_PATH: /app/runtime/outcomes/outcomes.jsonl
@@ -110,6 +116,7 @@ services:
       - order_journal_key
       - events_signing_key
       - security_drill_key
+      - postgres_dsn
     volumes:
       - safety:/app/safety
       - signer-socket:/run/agent-trader-signer
@@ -136,6 +143,7 @@ services:
       - events_signing_key
       - security_drill_key
       - api_tokens
+      - postgres_dsn
     volumes:
       - safety:/app/safety
 
@@ -166,3 +174,5 @@ secrets:
     file: ./secrets/security_drill.key
   api_tokens:
     file: ./secrets/api_tokens.json
+  postgres_dsn:
+    file: ./secrets/postgres_dsn

@@ -785,6 +785,10 @@ threats:
       - "secret:TRUTHSOCIAL_TOKEN"
       - "secret:TWELVEDATA_API_KEY"
       - "secret:WEB_ADMIN_TOKEN"
+      # Owner-only secret files (key_custody.secret_from_environment).
+      - "env:MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE"
+      - "env:MARKET_AGENT_POSTGRES_DSN_FILE"
+      - "env:WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE"
     controls: [C-KEY-CUSTODY, C-SIGNER-ISOLATION, C-REDACTION]
     tests:
       - pytest:market_agent_test_bundle/tests/test_review1_pkg_key_custody.py

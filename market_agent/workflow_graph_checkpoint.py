@@ -323,9 +323,11 @@ def checkpointer_from_environment(environ: Mapping[str, str] | None = None) -> B
     namespace = str(source.get("MARKET_AGENT_TENANT_ID", "default") or "default").strip() or "default"
     backend = str(source.get("WORKFLOW_GRAPH_CHECKPOINT_BACKEND", "") or "").strip().lower()
     if backend == "postgres":
-        dsn = str(source.get("MARKET_AGENT_POSTGRES_DSN", "") or "")
+        from market_agent.execution.key_custody import secret_from_environment
+
+        dsn = secret_from_environment(source, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
         if not dsn:
-            raise ValueError("WORKFLOW_GRAPH_CHECKPOINT_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN")
+            raise ValueError("WORKFLOW_GRAPH_CHECKPOINT_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN(_FILE)")
         import psycopg
 
         return PostgresGraphCheckpointer(lambda: psycopg.connect(dsn), namespace=namespace)

@@ -2104,6 +2104,42 @@ def test_execute_management_decision_uses_market_open_for_passive_flat_entry(uma
     assert calls[0]["target_notional_usd"] == pytest.approx(1250.0)
 
 
+def test_passive_flat_entry_binds_playbook_stop_for_pre_trade_guard(uma):
+    """A strict-mode entry without a stop is refused; the passive from-flat entry carries the playbook's stop."""
+    from market_agent.risk_engine.origin_trace import current_order_context
+
+    agent = object.__new__(uma.UnifiedMarketAgent)
+    agent.symbol = "BTC"
+    agent.current_playbook_reason = "passive_event_trigger"
+    agent.position_management_session = None
+    decision = make_management_decision(uma, action="long", notional=1250.0, leverage=8, stop_loss_price=98000.0)
+    flat_snapshot = {"symbol": "BTC", "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": 100000.0, "notional_usd": 0.0}
+    seen = []
+
+    def fake_execute_position_target(**kwargs):
+        ctx = current_order_context()
+        seen.append((ctx.stop_price, ctx.entry_price))
+        return {"mode": "dry_run", "symbol": "BTC", "position_before": dict(flat_snapshot), "actions": [], "accepted": True}
+
+    agent.executor = SimpleNamespace(
+        enabled=False,
+        execute_position_target=fake_execute_position_target,
+        _result_has_exchange_error=lambda result: False,
+    )
+    agent.reader = SimpleNamespace(
+        get_position_snapshot=lambda symbol, **kwargs: dict(flat_snapshot),
+        get_all_positions=lambda: {"positions": [], "positions_count": 0},
+        get_mid_price=lambda symbol: flat_snapshot["mid_price"],
+    )
+    agent._print_json_block = lambda *args, **kwargs: None
+    agent._audit_event = lambda *args, **kwargs: None
+
+    agent.execute_management_decision(decision, "position_management")
+
+    assert seen == [(pytest.approx(98000.0), pytest.approx(100000.0))]
+    assert current_order_context().stop_price is None
+
+
 def test_fee_adjusted_exit_target_price_includes_entry_and_exit_fees(uma):
     agent = make_agent_stub(uma, taker_fee_rate=0.01)
 

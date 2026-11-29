@@ -36,10 +36,13 @@ NEEDS_A_PERSON: tuple[tuple[str, str, str], ...] = (
      "install the Harness trust roots, receipt signing key (or the KMS factory) and the signed confidence artifact"),
     ("harness_signer", r"(points at a missing file|not in the trusted execution key set)",
      "install the Harness receipt signing key and add its public key to the trust roots"),
-    ("approval_notifier", r"approval webhook secret must be at least 16 bytes",
-     "put WORKFLOW_APPROVAL_WEBHOOK_SECRET in backend.secrets.env and point the URL at the approvers' webhook"),
-    ("backend_secrets", r"MARKET_AGENT_(POSTGRES_DSN|ADMIN_CAPABILITY_SECRET) must be set in backend.secrets.env",
-     "fill /etc/agent-trader/backend.secrets.env"),
+    ("approval_notifier", r"WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE .* does not exist",
+     "write the approvers' webhook HMAC secret to WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE (owner-only) "
+     "and point the URL at the approvers' webhook"),
+    ("backend_secrets", r"MARKET_AGENT_(POSTGRES_DSN|ADMIN_CAPABILITY_SECRET)_FILE .* does not exist",
+     "write the Postgres DSN and the admin capability secret to their owner-only *_FILE files"),
+    ("approval_store", r"MARKET_AGENT_POSTGRES_DSN_FILE .* does not exist",
+     "write the Postgres DSN the trader and the backend share to MARKET_AGENT_POSTGRES_DSN_FILE"),
     ("risk_limits_from_policy", r"release \w+ is not signed: .*UNSIGNED: placeholder",
      "sign the preset's release in security/policy/releases.json (author, and a distinct second_approver for live)"),
     ("signer_startup_problems", r"HL_SIGNER=remote: the signer at .* is unavailable",
@@ -55,6 +58,7 @@ _HOST_PREFIXES = ("/etc/agent-trader", "/opt/agent-trader", "/srv/agent-trader-j
 _HMAC_KEY_VARS = ("ORDER_JOURNAL_KEY_FILE", "EVENTS_SIGNING_KEY_FILE", "SECURITY_DRILL_KEY_FILE",
                   "RELEASE_PROMOTION_KEY_FILE")
 _PERSON_SECRETS = ("MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_ADMIN_CAPABILITY_SECRET")
+_PERSON_SECRET_FILES = tuple(f"{name}_FILE" for name in _PERSON_SECRETS)
 
 
 def parse_env_file(path: Path) -> Dict[str, str]:
@@ -136,7 +140,7 @@ def _run(checks: Dict[str, Callable[[], object]]) -> Dict[str, List[str]]:
 def startup_checks(env: Mapping[str, str]) -> Dict[str, Callable[[], object]]:
     """Every start-up check of the trader, signer client, watchers and backend, on ``env``."""
     from market_agent import convergence
-    from market_agent.approvals import notifier_from_environment
+    from market_agent.approvals import notifier_from_environment, store_from_environment
     from market_agent.backend import api as backend_api
     from market_agent.backend.api_security import TokenRegistry, strict_environment
     from market_agent.backend.settings import BackendSettings
@@ -153,9 +157,10 @@ def startup_checks(env: Mapping[str, str]) -> Dict[str, Callable[[], object]]:
     from market_agent.workflow_degradation import DegradationPolicy, default_degradation_ladder
 
     def backend_settings() -> object:
-        # The DSN carries the database password, so it lives in
-        # backend.secrets.env (checked by backend_secrets); a placeholder
-        # stands in for it so every other backend setting is validated.
+        # The DSN and the admin secret are files a person writes (checked
+        # by backend_secrets); a placeholder DSN stands in so every other
+        # backend setting is validated.
+        saved = {name: os.environ.pop(name, None) for name in _PERSON_SECRET_FILES}
         previous = os.environ.get("MARKET_AGENT_POSTGRES_DSN")
         os.environ.setdefault("MARKET_AGENT_POSTGRES_DSN", "postgresql://market_agent@postgres.internal/market_agent")
         try:
@@ -163,6 +168,9 @@ def startup_checks(env: Mapping[str, str]) -> Dict[str, Callable[[], object]]:
         finally:
             if previous is None:
                 os.environ.pop("MARKET_AGENT_POSTGRES_DSN", None)
+            for name, value in saved.items():
+                if value is not None:
+                    os.environ[name] = value
         assert settings.redis_url and settings.api_tokens_file
         assert settings.environment == env["MARKET_AGENT_ENVIRONMENT"]
         # Loopback only on the host; the TLS proxy in deploy/edge/ is the way in.
@@ -200,7 +208,19 @@ def startup_checks(env: Mapping[str, str]) -> Dict[str, Callable[[], object]]:
         return None
 
     def backend_secrets() -> object:
-        return [f"{name} must be set in backend.secrets.env" for name in _PERSON_SECRETS if not env.get(name)]
+        # Secrets come from owner-only files (*_FILE), never from the example.
+        assert not any(env.get(name) for name in _PERSON_SECRETS)
+        return [f"{name} {env[name]} does not exist" for name in _PERSON_SECRET_FILES
+                if env.get(name) and not Path(env[name]).exists()] + [
+            f"{name} is not set" for name in _PERSON_SECRET_FILES
+            if not env.get(name) and env["MARKET_AGENT_ENVIRONMENT"] == "production"]
+
+    def approval_store() -> object:
+        # Strict mode refuses every exceptional action (the first trade on a
+        # symbol among them) when no approval store is configured.
+        assert env.get("WORKFLOW_APPROVAL_DATABASE_PATH")
+        assert store_from_environment(env) is not None
+        return None
 
     def degradation() -> object:
         DegradationPolicy.from_environment(env)
@@ -244,6 +264,7 @@ def startup_checks(env: Mapping[str, str]) -> Dict[str, Callable[[], object]]:
         "backend_tokens": backend_tokens,
         "backend_secrets": backend_secrets,
         "approval_notifier": lambda: notifier_from_environment(env),
+        "approval_store": approval_store,
         "harness_files": harness_files,
         "harness_signer": harness_signer,
     }
@@ -276,7 +297,7 @@ def test_production_example_is_strict_with_every_safeguard_on(tmp_path, apply_en
     found = _run(startup_checks(env))
     assert _unexpected(found) == {}, json.dumps(_unexpected(found), indent=1)
     assert _needs_person(found) == {"validate_live_runtime_config", "harness_files", "harness_signer",
-                                    "approval_notifier", "backend_secrets"}
+                                    "approval_notifier", "backend_secrets", "approval_store"}
 
 
 def test_production_go_live_needs_only_people(tmp_path, apply_env):
@@ -328,3 +349,35 @@ def test_examples_hold_no_secret_values():
 def test_needs_a_person_list_is_documented():
     assert len({name for name, _, _ in NEEDS_A_PERSON}) == len(NEEDS_A_PERSON)
     assert all(action for _, _, action in NEEDS_A_PERSON)
+
+
+@pytest.mark.parametrize("overlay", ["development", "staging", "production"])
+def test_every_stage_names_an_approval_store(overlay, tmp_path, apply_env, monkeypatch):
+    """Without an approval store strict mode refuses every first trade on a symbol (AGT-04)."""
+    import psycopg
+
+    from market_agent import approvals
+    from market_agent.approvals import SqliteApprovalStore, store_from_environment
+
+    dsns: List[str] = []
+    monkeypatch.setattr(psycopg, "connect", lambda dsn: dsns.append(dsn))
+    monkeypatch.setattr(approvals, "PostgresApprovalStore",
+                        lambda factory, namespace: ("postgres", factory()))
+
+    env = build_environment(overlay, tmp_path)
+    assert env.get("WORKFLOW_APPROVAL_DATABASE_PATH"), overlay
+    stage = parse_env_file(STAGES / f"{overlay}.env")
+    assert stage.get("WORKFLOW_APPROVAL_DATABASE_PATH"), f"{overlay}.env must name the approval store itself"
+    if env.get("WORKFLOW_APPROVAL_BACKEND") == "postgres":
+        # The trader reaches the shared store through the DSN file, not backend.secrets.env.
+        dsn_file = Path(env["MARKET_AGENT_POSTGRES_DSN_FILE"])
+        dsn_file.parent.mkdir(parents=True, exist_ok=True)
+        dsn_file.write_text("postgresql://agent_trader@postgres.internal/agent_trader\n", encoding="utf-8")
+        dsn_file.chmod(0o600)
+        apply_env(env)
+        assert store_from_environment(env)[0] == "postgres"
+        assert dsns == ["postgresql://agent_trader@postgres.internal/agent_trader"]
+    else:
+        env["WORKFLOW_APPROVAL_DATABASE_PATH"] = str(tmp_path / "approvals.sqlite3")
+        apply_env(env)
+        assert isinstance(store_from_environment(env), SqliteApprovalStore)

@@ -69,6 +69,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The repository root, for the shared secret-file rules (market_agent.execution.key_custody).
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
 
 from backup_sqlite import (  # noqa: E402
     SQLITE_SUFFIXES,
@@ -342,7 +346,9 @@ def run_backup(*, backup_root: Path, runtime_dir: Path = Path("runtime"), env: O
     if archive.exists() or any(path.name.startswith(archive.name) for path in backup_root.iterdir()):
         raise BackupError(f"backup {archive.name} already exists")
     sources, skipped = discover_sources(source_env, runtime_dir)
-    dsn = pg_dsn or str(source_env.get("MARKET_AGENT_POSTGRES_DSN", "") or "").strip()
+    from market_agent.execution.key_custody import secret_from_environment
+
+    dsn = pg_dsn or secret_from_environment(source_env, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
     if not sources and not dsn:
         raise BackupError("no durable store found to back up")
     staging = backup_root / f".tmp-{stamp}-{os.getpid()}"

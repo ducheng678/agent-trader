@@ -12,6 +12,7 @@ from market_agent.models import (
 )
 from market_agent.playbook import GenericPlaybook
 from market_agent.positions import snapshot_has_open_position
+from market_agent.risk_engine.origin_trace import bound_order_context
 from market_agent.security import action_guardian
 from market_agent.presentation import (
     _status_decision_brief,
@@ -278,16 +279,19 @@ class PlaybookActionsMixin(ExceptionalActionsMixin):
             and not snapshot_has_open_position(position_before)
             and hasattr(self.executor, "execute_position_target")
         ):
-            result = self._call_with_optional_position_before(
-                self.executor.execute_position_target,
-                target_side=str(decision.action or ""),
-                target_notional_usd=float(decision.new_notional_usd or 0.0),
-                requested_leverage=int(decision.leverage or 0),
-                reason="management_market_open_from_flat_passive",
-                plan_name=plan_name,
-                position_before=position_before,
-                execution_mid_price=execution_mid_price,
-            )
+            # SAFE-01: the playbook's planned stop and entry go to the pre-trade
+            # guard (a strict-mode entry without a stop is refused there).
+            with bound_order_context(stop_price=decision.stop_loss_price, entry_price=decision.entry_price):
+                result = self._call_with_optional_position_before(
+                    self.executor.execute_position_target,
+                    target_side=str(decision.action or ""),
+                    target_notional_usd=float(decision.new_notional_usd or 0.0),
+                    requested_leverage=int(decision.leverage or 0),
+                    reason="management_market_open_from_flat_passive",
+                    plan_name=plan_name,
+                    position_before=position_before,
+                    execution_mid_price=execution_mid_price,
+                )
             result["decision"] = decision.to_dict()
             return result
         if hasattr(self.executor, "execute_management"):

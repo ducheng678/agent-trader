@@ -354,3 +354,53 @@ def test_receipts_are_signed_by_the_configured_trusted_key(key_dir: Path, tmp_pa
     assert snapshot.trust_key_id == "host-rsa-test-1"
     assert execution_backend.verify_committed_execution_snapshot(snapshot)
     assert len(snapshot.signature) == 512
+
+
+# --- the Harness event store and the admin secret come from the configured factories ------
+
+def _dev_env(key_dir: Path, **extra: str) -> dict[str, str]:
+    env = _env(key_dir, MARKET_AGENT_ENVIRONMENT="development", **extra)
+    del env["MARKET_AGENT_HARNESS_TRUSTED_KEYS"]
+    return env
+
+
+def test_bindings_use_the_configured_harness_event_store_backend(key_dir: Path, tmp_path: Path,
+                                                                 monkeypatch) -> None:
+    """MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND=postgres is honoured, never a silent SQLite fallback."""
+    import market_agent.workflow_session as workflow_session
+    from market_agent import postgres_pool
+
+    with pytest.raises(ValueError, match="requires MARKET_AGENT_POSTGRES_DSN"):
+        create_bindings(env=_dev_env(key_dir, MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND="postgres"))
+    dsn_file = tmp_path / "postgres_dsn"
+    dsn_file.write_text("postgresql://harness@db.internal/harness\n", encoding="utf-8")
+    dsn_file.chmod(0o600)
+    opened: list = []
+
+    class Store(workflow_session.SQLiteHarnessEventStore):
+        def __init__(self, factory) -> None:
+            opened.append(factory)
+            super().__init__(tmp_path / "stand-in.sqlite3")
+
+    monkeypatch.setattr(postgres_pool, "pooled_connection_factory", lambda dsn, env=None: ("pool", dsn))
+    monkeypatch.setattr(workflow_session, "PostgresHarnessEventStore", Store)
+    bindings = create_bindings(env=_dev_env(
+        key_dir, MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND="postgres", MARKET_AGENT_POSTGRES_DSN_FILE=str(dsn_file),
+        MARKET_AGENT_HARNESS_EVENT_STORE_PATH=str(tmp_path / "unused.sqlite3")))
+    assert opened == [("pool", "postgresql://harness@db.internal/harness")]
+    assert bindings.kernel is not None
+    assert not (tmp_path / "unused.sqlite3").exists()
+
+
+def test_bindings_read_the_admin_capability_secret_from_an_owner_only_file(key_dir: Path, tmp_path: Path) -> None:
+    secret = tmp_path / "admin_capability_secret"
+    secret.write_text("a" * 40, encoding="utf-8")
+    secret.chmod(0o600)
+    store = str(tmp_path / "events.sqlite3")
+    bindings = create_bindings(env=_dev_env(key_dir, MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE=str(secret),
+                                            MARKET_AGENT_HARNESS_EVENT_STORE_PATH=store))
+    assert bindings.admin_capability_verifier is not None
+    secret.chmod(0o640)
+    with pytest.raises(ValueError, match="readable by group or others"):
+        create_bindings(env=_dev_env(key_dir, MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE=str(secret),
+                                     MARKET_AGENT_HARNESS_EVENT_STORE_PATH=store))

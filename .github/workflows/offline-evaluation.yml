@@ -52,6 +52,10 @@ jobs:
       # AGT-11: documentation never links to a file that does not exist.
       - name: Documentation links resolve
         run: python scripts/docs/check_links.py
+      # ENG-09: every release manifest is valid and the newest describes the
+      # tree (a policy, prompt or model-policy change needs a version bump).
+      - name: Release manifests match the tree
+        run: python scripts/release/make_release.py --check
 
   knowledge-as-of:
     name: knowledge documents are not backdated (AGT-08)

@@ -25,6 +25,8 @@ _logger = logging.getLogger("web_trade.api")
 
 class LeverageRequest(BaseModel):
     leverage: int
+    # The reopen after the close is a risk increase: strict mode needs its stop.
+    stop_price: float = 0.0
 
 
 class MarginRequest(BaseModel):
@@ -43,6 +45,9 @@ class OrderRequest(BaseModel):
     reduce_only: bool = False
     close_all: bool = False
     position_action: str = "open"
+    # SAFE-01: the planned stop of a risk-increasing order. Required in strict
+    # mode unless the order is reduce_only.
+    stop_price: float = 0.0
 
 
 class TpslRequest(BaseModel):
@@ -195,6 +200,28 @@ def manual_order_context(request: Request, response: Response, action: str, deta
             _journal_manual("note", outcome, trace_id)
 
 
+def signer_problems(env: Optional[Dict[str, str]] = None) -> list[str]:
+    """Why web_trade may not start with this signer setup (SAFE-03), as for the trader.
+
+    Orders are signed by the gateway executor: with ``HL_SIGNER=remote`` it
+    signs through the signer daemon and never loads a key, so this process
+    must hold none (no ``HL_SECRET_KEY``, no readable key file). Strict live
+    mode requires ``HL_SIGNER=remote``.
+    """
+    from market_agent.execution.key_custody import signer_startup_problems
+    from market_agent.execution.signer.client import remote_signer_problems, signer_mode
+
+    problems = signer_startup_problems(env, probe=False)
+    if not problems:
+        try:
+            remote = signer_mode(env) == "remote"
+        except RuntimeError as exc:
+            return [str(exc)]
+        if remote:
+            problems = remote_signer_problems(env, probe=False)
+    return problems
+
+
 def _public_session(payload: Dict[str, Any]) -> Dict[str, Any]:
     result = dict(payload)
     result["account_address"] = None
@@ -222,6 +249,9 @@ def create_app(service: WebTradeService | Any | None = None, *, token_auth: Toke
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        problems = signer_problems()
+        if problems:
+            raise RuntimeError("web_trade refuses to start: " + "; ".join(problems))
         get_trade_service()
         yield
 
@@ -310,7 +340,7 @@ def create_app(service: WebTradeService | Any | None = None, *, token_auth: Toke
     def rebalance_leverage(symbol: str, request: LeverageRequest, http: Request, response: Response) -> Any:
         with manual_order_context(http, response, "rebalance_leverage", {"symbol": symbol, **request.model_dump()}):
             try:
-                return get_trade_service().rebalance_leverage(symbol, request.leverage)
+                return get_trade_service().rebalance_leverage(symbol, request.leverage, stop_price=request.stop_price)
             except ValueError as exc:
                 raise _bad_request(exc) from exc
 
@@ -353,6 +383,7 @@ def create_app(service: WebTradeService | Any | None = None, *, token_auth: Toke
                     reduce_only=request.reduce_only,
                     close_all=request.close_all,
                     position_action=request.position_action,
+                    stop_price=request.stop_price,
                 )
             except ValueError as exc:
                 raise _bad_request(exc) from exc

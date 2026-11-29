@@ -449,10 +449,19 @@ def unsigned_release_problem(preset: str, digest: str, policy_dir: Optional[Path
     )
 
 
+# The halt file and the guard state (and their mirrors of the shared ones) are
+# group-readable: in production they live in the shared safety directory
+# (setgid, group agent-trader-sign, deploy/systemd/agent-trader-signer.service),
+# so the signer, a member of that group, reads the halt and its reason. Never
+# world-readable, and only the owner writes.
+SAFETY_FILE_MODE = 0o640
+
+
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
+        os.fchmod(fd, SAFETY_FILE_MODE)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(dict(payload), handle, sort_keys=True)
             handle.flush()

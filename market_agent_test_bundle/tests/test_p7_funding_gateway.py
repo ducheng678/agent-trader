@@ -284,6 +284,35 @@ def test_policy_leverage_cap_refuses_a_hedge_needing_more(monkeypatch):
     assert fake.calls == []
 
 
+def test_strict_planned_loss_limit_lets_a_hedge_open_through_as_a_hedge_leg(monkeypatch):
+    """SAFE-01: strict mode refuses a stopless risk increase unless it is a hedge leg; hedge opens are one."""
+    from market_agent.execution.risk_guard import PreTradeGuard
+
+    _policy(monkeypatch, max_planned_loss_to_equity=0.01)
+    monkeypatch.setattr(PreTradeGuard, "_strict", lambda self: True)
+    fake = FakeExchange()
+    executor = make(fake)
+    result = open_hedge(executor)
+    assert result.accepted is True, result.error
+    decision = [entry["payload"] for entry in hedge_journal().iter_entries() if entry["kind"] == "risk_decision"][0]
+    checks = {check["name"]: check for check in decision["decision"]["limits_checked"]}
+    assert checks["stop_known"]["limit"] == "hedge leg" and checks["stop_known"]["passed"] is True
+    assert close_hedge(executor).accepted is True
+
+
+def test_strict_planned_loss_limit_refuses_an_open_not_marked_as_a_hedge(monkeypatch):
+    from market_agent.execution.risk_guard import PreTradeGuard
+
+    _policy(monkeypatch, max_planned_loss_to_equity=0.01)
+    monkeypatch.setattr(PreTradeGuard, "_strict", lambda self: True)
+    fake = FakeExchange()
+    gateway = make(fake).gateway
+    result = gateway._open_hedge(symbol=SYMBOL, signed_size=Decimal("-2"), cloid=stable_cloid("cycle", "open:1"),
+                                 leverage=1, deadline_ms=int(DEADLINE.timestamp() * 1000))
+    assert result["accepted"] is False and result["risk_guard"]["code"] == "stop_required"
+    assert fake.orders() == []
+
+
 def test_a_policy_that_does_not_load_blocks_opens_not_closes(monkeypatch):
     from market_agent.security import policy as security_policy
 

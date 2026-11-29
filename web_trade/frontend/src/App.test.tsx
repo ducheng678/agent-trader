@@ -1046,6 +1046,7 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
     await userEvent.type(screen.getByLabelText(/^margin$/i), '250');
+    await userEvent.type(screen.getByLabelText(/^stop price$/i), '95000');
     expect(screen.queryByRole('spinbutton', { name: /^leverage$/i })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /leverage 1x max 40x/i }));
     await userEvent.click(screen.getByRole('button', { name: /^20x$/i }));
@@ -1060,8 +1061,28 @@ describe('App', () => {
       order_type: 'market',
       side: 'long',
       margin_usd: 250,
-      leverage: 20
+      leverage: 20,
+      stop_price: 95000
     });
+  });
+
+  test('a reduce-only order hides the stop price and sends no stop', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
+    expect(screen.getByLabelText(/^stop price$/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText(/reduce only/i));
+    expect(screen.queryByLabelText(/^stop price$/i)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/^margin$/i), '250');
+    await userEvent.click(screen.getByRole('button', { name: /place long/i }));
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/orders'))).toBe(true)
+    );
+    const orderCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/orders'));
+    expect(JSON.parse(String(orderCall?.[1]?.body))).toMatchObject({ reduce_only: true, stop_price: 0 });
   });
 
   test('shows the exchange partial fill message for a market order', async () => {

@@ -894,8 +894,11 @@ def notifier_from_environment(environ: Mapping[str, str] | None = None) -> Appro
     source = os.environ if environ is None else environ
     kind = str(source.get("WORKFLOW_APPROVAL_NOTIFIER", "log") or "log").strip().lower()
     if kind == "webhook":
+        from market_agent.execution.key_custody import secret_from_environment
+
         return WebhookNotifier(str(source.get("WORKFLOW_APPROVAL_WEBHOOK_URL", "")),
-                               str(source.get("WORKFLOW_APPROVAL_WEBHOOK_SECRET", "")))
+                               secret_from_environment(source, "WORKFLOW_APPROVAL_WEBHOOK_SECRET",
+                                                       "WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE"))
     if kind == "telegram":
         return TelegramNotifier(str(source.get("WORKFLOW_APPROVAL_TELEGRAM_CHAT_ID", "")))
     if kind == "slack":
@@ -1422,9 +1425,11 @@ def store_from_environment(environ: Mapping[str, str] | None = None) -> _SqlAppr
     namespace = str(source.get("MARKET_AGENT_TENANT_ID", "default") or "default").strip() or "default"
     backend = str(source.get("WORKFLOW_APPROVAL_BACKEND", "") or "").strip().lower()
     if backend == "postgres":
-        dsn = str(source.get("MARKET_AGENT_POSTGRES_DSN", "") or "")
+        from market_agent.execution.key_custody import secret_from_environment
+
+        dsn = secret_from_environment(source, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
         if not dsn:
-            raise ValueError("WORKFLOW_APPROVAL_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN")
+            raise ValueError("WORKFLOW_APPROVAL_BACKEND=postgres requires MARKET_AGENT_POSTGRES_DSN(_FILE)")
         import psycopg
 
         return PostgresApprovalStore(lambda: psycopg.connect(dsn), namespace=namespace)

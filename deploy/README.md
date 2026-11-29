@@ -125,8 +125,21 @@ close everything, use the execution commands, which work while the trader runs:
 python -m market_agent.execution halt --reason "investigating fills"   # blocks risk-increasing orders everywhere
 python -m market_agent.execution status
 python -m market_agent.execution flatten --reason "runaway agent" --yes  # halt, cancel all orders, close all positions
-python -m market_agent.execution resume                                 # a person clears the halt
 ```
+
+Clearing a halt takes two registered operators (blueprint 6.5,
+`market_agent/execution/halt_control.py`): one requests the resume, a
+different one approves it within 30 minutes. Every step is journaled.
+
+```bash
+python -m market_agent.execution resume --request --reason "cause fixed" --operator alice   # prints the request id
+python -m market_agent.execution resume --list                                              # pending requests
+python -m market_agent.execution resume --approve resume-1a2b3c4d5e6f --operator bob        # a second person
+```
+
+Operators authenticate with `--operator-token-file` or by running the command
+through `sudo -u` the service user (`SUDO_USER`). Strict mode refuses the
+development-only `resume --single-operator`.
 
 In Compose, run them inside the trader container so they use the same halt file
 and key: `docker compose -f deploy/docker/compose.yaml exec trader python -m market_agent.execution status`.
@@ -181,11 +194,12 @@ Layout assumed by the units (edit them if yours differs):
                                           read-only to the signer
 /etc/agent-trader/agent-trader.env        config/production.env.example, root:agent-trader 0640
 /etc/agent-trader/stage.env               config/stages/production.env, root:agent-trader 0640 (loaded second)
-/etc/agent-trader/backend.secrets.env     MARKET_AGENT_ADMIN_CAPABILITY_SECRET, MARKET_AGENT_POSTGRES_DSN,
-                                          WORKFLOW_APPROVAL_WEBHOOK_SECRET, root:root 0600
+/etc/agent-trader/backend.secrets.env     the backend's remaining secrets (OPENAI_API_KEY), root:root 0600
 /etc/agent-trader/keys/                   root:agent-trader 0750; HMAC keys agent-trader 0600:
                                           order_journal.key, events_signing.key, security_drill.key,
-                                          release_promotion.key; api_tokens.json root:agent-trader 0640
+                                          release_promotion.key; api_tokens.json root:agent-trader 0640;
+                                          secret files agent-trader 0600 (the *_FILE variables):
+                                          postgres_dsn, admin_capability_secret, approval_webhook_secret
 /etc/agent-trader/credentials/hl_api_wallet.key   API-wallet key, root:root 0400 (signer unit only)
 /etc/agent-trader/credentials/signer_journal.key  signer's journal HMAC key, root:root 0400
 ```
@@ -362,11 +376,13 @@ standby**, not as several active replicas (blueprint section 3.5).
      lease's Redis (`agent-trader:safety:<network>:<account>:halt` and
      `:risk_guard_state`) and mirrored to the local files every ttl/3. Halted
      anywhere means halted everywhere: a halt on either host, or in Redis,
-     halts both; `resume` (from any host with the lease settings) clears both.
+     halts both; the two-person `resume --request` / `resume --approve` (from any
+     host with the lease settings) clears both.
      On conflict the more conservative baseline wins (the higher peak, the
      later day, and for the same day the higher day-start equity). **If the
      shared state is unreadable at takeover the trader starts halted** (exits
-     allowed); check Redis, then `status` and `resume`.
+     allowed); check Redis, then `status` and the two-person resume
+     (`resume --request`, then `resume --approve`).
   3. **Reconciles against the exchange**, not only its own journal (the old
      leader's journal is on the old host). Rule for each open order:
      reduce-only orders (stops, take-profits, exits) are **adopted** and left
@@ -388,7 +404,8 @@ standby**, not as several active replicas (blueprint section 3.5).
   2. Make sure the old trader is stopped: `systemctl stop agent-trader-trader` and
      `systemctl disable agent-trader-trader`, or power the old host off.
   3. On the standby: `systemctl enable --now agent-trader-trader`, check
-     `/healthz` and `python -m market_agent.execution status`, then `resume`.
+     `/healthz` and `python -m market_agent.execution status`, then the two-person
+     resume (`resume --request`, then `resume --approve` by a second operator).
   Copy `runtime/risk_guard_state.json` and `runtime/risk_session_state.json`
   to the standby when you can; without them the daily-loss baseline restarts
   from current equity and the risk session is rebuilt from exchange fills.

@@ -30,12 +30,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 import os
-from pathlib import Path
 import time
 from typing import Callable, Mapping
 import uuid
 
 from market_agent.backend.governed_bootstrap import HarnessHostBindings
+from market_agent.execution.key_custody import secret_from_environment
 from market_agent.security.environment import is_strict
 from market_agent.workflow_budget import WorkflowBudgetLedger
 from market_agent.workflow_confidence_calibration import ConfidenceGate
@@ -47,7 +47,7 @@ from market_agent.workflow_execution_backend import (
 from market_agent.workflow_harness import HarnessKernel
 from market_agent.workflow_harness_contracts import HarnessPlan
 from market_agent.workflow_loop_guard import LoopGuard, SeverityPolicy
-from market_agent.workflow_session import HarnessEventStore, SQLiteHarnessEventStore
+from market_agent.workflow_session import HarnessEventStore, harness_event_store_from_environment
 from market_agent.workflow_state_machine import GlobalTaskStateMachine
 
 from deployment.host import plans
@@ -98,9 +98,8 @@ def create_bindings(
 
     store = event_store
     if store is None:
-        path = Path(str(source.get("MARKET_AGENT_HARNESS_EVENT_STORE_PATH", "") or DEFAULT_EVENT_STORE))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        store = SQLiteHarnessEventStore(path)
+        # The configured backend (SQLite file or the shared Postgres store); never a silent fallback.
+        store = harness_event_store_from_environment(source, default_path=DEFAULT_EVENT_STORE)
 
     completion_factory: CompletionCandidateFactory | None = None
     gate_factory: Callable[[HarnessPlan], ConfidenceGate] = _unbound_gate
@@ -132,7 +131,8 @@ def create_bindings(
         identifiers=RandomIdentifiers(),
     )
     admin_verifier = None
-    secret = str(source.get("MARKET_AGENT_ADMIN_CAPABILITY_SECRET", "") or "").strip()
+    secret = secret_from_environment(source, "MARKET_AGENT_ADMIN_CAPABILITY_SECRET",
+                                     "MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE")
     if secret:
         from market_agent.workflow_capabilities import SignedCapabilityVerifier
 

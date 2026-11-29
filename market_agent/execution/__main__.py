@@ -63,12 +63,16 @@ def _journal_command(args: argparse.Namespace) -> int:
     # SEC-06: the signer daemon's own journal ("signature" entries) is shipped
     # and verified with the order journal whenever SIGNER_JOURNAL_PATH is set
     # (--journal orders|signer|all; tail defaults to orders).
+    # The funding bot's hedge journal (per hedge account) likewise whenever
+    # FUNDING_HEDGE_ACCOUNT_ADDRESS is set (--journal hedge).
     selection = str(getattr(args, "journal", None) or ("orders" if args.journal_command == "tail" else "all"))
     want_orders = selection in {"orders", "all"}
     want_signer = selection == "signer" or (selection == "all" and order_journal.signer_journal_configured())
+    want_hedge = selection == "hedge" or (selection == "all" and order_journal.hedge_journal_configured())
     try:
         journal = order_journal.OrderJournal.from_env() if want_orders else None
         signer = order_journal.signer_journal_from_env() if want_signer else None
+        hedge = order_journal.hedge_journal_from_env() if want_hedge else None
     except order_journal.JournalError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 2
@@ -90,11 +94,15 @@ def _journal_command(args: argparse.Namespace) -> int:
         # before), the signer journal's under "signer"; "ok" covers both.
         ok = all(bool(item.get("ok")) for item in results.values())
         if "orders" not in results:
-            return {"journal": "signer", **results["signer"]}, ok
+            if len(results) == 1:
+                name, only = next(iter(results.items()))
+                return {"journal": name, **only}, ok
+            return {"ok": ok, **results}, ok
         output = dict(results["orders"])
-        if "signer" in results:
-            output["signer"] = results["signer"]
-            output["ok"] = ok
+        for name in ("signer", "hedge"):
+            if name in results:
+                output[name] = results[name]
+                output["ok"] = ok
         return output, ok
 
     if args.journal_command == "verify":
@@ -104,11 +112,13 @@ def _journal_command(args: argparse.Namespace) -> int:
         if signer is not None:
             against = order_journal.signer_offsite_dir(fallback=args.against) if args.against else ""
             verified_all["signer"] = verify_one(signer, against, order_journal.SIGNER_SHIP_FILENAME)
+        if hedge is not None:
+            verified_all["hedge"] = verify_one(hedge, args.against, hedge.path.name)
         output, ok = combine(verified_all)
         print(json.dumps(output, sort_keys=True))
         return 0 if ok else 1
     if args.journal_command == "tail":
-        target = journal if journal is not None else signer
+        target = journal if journal is not None else signer if signer is not None else hedge
         if target is None:
             return 2
         for entry in target.tail(max(1, int(args.count))):
@@ -119,6 +129,8 @@ def _journal_command(args: argparse.Namespace) -> int:
         shipped_all["orders"] = order_journal.ship_pending(journal, order_journal.sinks_from_env(key=journal.hmac_key))
     if signer is not None:
         shipped_all["signer"] = order_journal.ship_signer_journal()
+    if hedge is not None:
+        shipped_all["hedge"] = order_journal.ship_hedge_journal()
     shipped, ok = combine(shipped_all)
     print(json.dumps(shipped, sort_keys=True))
     return 0 if ok else 1
@@ -187,8 +199,9 @@ def main(argv: list[str] | None = None) -> int:
     journal = sub.add_parser("journal", help="Verify, tail or ship the order journal")
     journal_sub = journal.add_subparsers(dest="journal_command", required=True)
     verify = journal_sub.add_parser("verify", help="Check the whole hash chain")
-    verify.add_argument("--journal", choices=("orders", "signer", "all"), default=None,
-                        help="default all: orders, plus the signer journal when SIGNER_JOURNAL_PATH is set")
+    verify.add_argument("--journal", choices=("orders", "signer", "hedge", "all"), default=None,
+                        help="default all: orders, plus the signer journal when SIGNER_JOURNAL_PATH is set "
+                             "and the hedge journal when FUNDING_HEDGE_ACCOUNT_ADDRESS is set")
     verify.add_argument("--require-hmac", action="store_true", help="Fail when entries are not signed")
     verify.add_argument("--against", default="", metavar="OFFSITE_DIR",
                         help="Also compare with the off-host copy shipped to this directory")
@@ -196,10 +209,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Fail when the high-water anchor is missing for a non-empty journal")
     tail = journal_sub.add_parser("tail", help="Print the last entries")
     tail.add_argument("-n", "--count", type=int, default=20)
-    tail.add_argument("--journal", choices=("orders", "signer"), default=None, help="default orders")
+    tail.add_argument("--journal", choices=("orders", "signer", "hedge"), default=None, help="default orders")
     ship = journal_sub.add_parser("ship", help="Copy new entries to the configured off-host sinks")
-    ship.add_argument("--journal", choices=("orders", "signer", "all"), default=None,
-                      help="default all: orders, plus the signer journal when SIGNER_JOURNAL_PATH is set")
+    ship.add_argument("--journal", choices=("orders", "signer", "hedge", "all"), default=None,
+                      help="default all: orders, plus the signer journal when SIGNER_JOURNAL_PATH is set "
+                           "and the hedge journal when FUNDING_HEDGE_ACCOUNT_ADDRESS is set")
     args = parser.parse_args(argv)
     if args.command == "journal":
         return _journal_command(args)

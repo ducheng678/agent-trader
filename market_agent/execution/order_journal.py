@@ -649,7 +649,7 @@ def sinks_from_env(env: Optional[Mapping[str, str]] = None, *, key: Optional[byt
 #                                       ``X-Journal-Name: signer``
 
 SIGNER_SHIP_FILENAME = "signer-journal.jsonl"
-JOURNAL_NAMES = ("orders", "signer")
+JOURNAL_NAMES = ("orders", "signer", "hedge")
 
 
 def signer_journal_configured(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -701,6 +701,67 @@ def ship_signer_journal(env: Optional[Mapping[str, str]] = None) -> Dict[str, An
     if not result.get("ok") and "no sink configured" in str(result.get("error", "")):
         result["error"] = ("no sink configured (SIGNER_JOURNAL_SHIP_DIR/URL or ORDER_JOURNAL_SHIP_DIR/URL)")
     return {"journal": "signer", "path": str(journal.path), **result}
+
+
+# The funding bot's hedge journal (market_agent/execution/gateway/funding.py):
+# the order journal's path, anchor and ship cursor with the hedge account in
+# the file name (``orders.jsonl`` -> ``orders.<account>.jsonl``), signed with
+# the order journal's key. It is shipped next to the order journal copy under
+# the same file name (HTTP batches carry ``X-Journal-Name: hedge``) and
+# verified with the order journal whenever ``FUNDING_HEDGE_ACCOUNT_ADDRESS``
+# is set.
+
+
+def account_scoped_path(path: str | os.PathLike[str], account_address: str) -> str:
+    """``path`` with the account in its name: ``orders.jsonl`` -> ``orders.0xabc....jsonl``."""
+    account = "".join(ch for ch in str(account_address or "").strip().lower() if ch.isalnum()) or "unknown"
+    target = Path(path)
+    return str(target.with_name(f"{target.stem}.{account}{target.suffix}"))
+
+
+def hedge_journal_configured(env: Optional[Mapping[str, str]] = None) -> bool:
+    source = os.environ if env is None else env
+    return bool(str(source.get("FUNDING_HEDGE_ACCOUNT_ADDRESS", "") or "").strip())
+
+
+def hedge_journal_from_env(env: Optional[Mapping[str, str]] = None, account_address: str = "") -> OrderJournal:
+    """The hedge account's journal. Raises :class:`JournalError` when unusable."""
+    source = os.environ if env is None else env
+    account = str(account_address or source.get("FUNDING_HEDGE_ACCOUNT_ADDRESS", "") or "").strip()
+    if not account:
+        raise JournalError("FUNDING_HEDGE_ACCOUNT_ADDRESS is not set")
+    base = str(source.get("ORDER_JOURNAL_PATH", "") or "").strip() or DEFAULT_JOURNAL_PATH
+    key_file = str(source.get("ORDER_JOURNAL_KEY_FILE", "") or "").strip()
+    if not key_file and journal_required(source):
+        raise JournalError("ORDER_JOURNAL_KEY_FILE is required in strict mode")
+    anchor = str(source.get("ORDER_JOURNAL_ANCHOR_PATH", "") or "").strip()
+    cursor = str(source.get("ORDER_JOURNAL_SHIP_CURSOR_PATH", "") or "").strip()
+    return OrderJournal(
+        account_scoped_path(base, account),
+        hmac_key=load_hmac_key(key_file) if key_file else None,
+        anchor_path=account_scoped_path(anchor, account) if anchor else None,
+        cursor_path=account_scoped_path(cursor, account) if cursor else None,
+    )
+
+
+def hedge_sinks_from_env(journal: OrderJournal, env: Optional[Mapping[str, str]] = None) -> List[JournalSink]:
+    source = os.environ if env is None else env
+    sinks: List[JournalSink] = []
+    directory = str(source.get("ORDER_JOURNAL_SHIP_DIR", "") or "").strip()
+    if directory:
+        sinks.append(LocalDirectorySink(directory, journal.path.name))
+    url = str(source.get("ORDER_JOURNAL_SHIP_URL", "") or "").strip()
+    if url:
+        sinks.append(HttpSink(url, key=journal.hmac_key, journal_name="hedge"))
+    return sinks
+
+
+def ship_hedge_journal(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """Ship the hedge journal with its own cursor; same contract as :func:`ship_pending`."""
+    source = os.environ if env is None else env
+    journal = hedge_journal_from_env(source)
+    result = ship_pending(journal, hedge_sinks_from_env(journal, source), cursor_path=journal.cursor_path, env=source)
+    return {"journal": "hedge", "path": str(journal.path), **result}
 
 
 def ship_pending(

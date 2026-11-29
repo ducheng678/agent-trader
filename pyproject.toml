@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-trader"
-version = "0.1.0"
+version = "0.2.0"
 description = "LLM-driven market agent and trading runtime for Hyperliquid"
 readme = "README.md"
 requires-python = ">=3.11"

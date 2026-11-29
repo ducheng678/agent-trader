@@ -376,6 +376,15 @@ def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
 
     source: Mapping[str, str] = os.environ if env is None else env
     network = require_explicit_network(source)
+    strict = is_strict(source)
+    allowed_uids = parse_allowed_uids(str(source.get("HL_SIGNER_ALLOWED_UIDS", "") or ""))
+    if strict and not allowed_uids:
+        # The trader runs as another user: without its uid listed every request is
+        # refused, so a strict signer refuses to start instead of looking healthy.
+        raise SignerConfigError(
+            "HL_SIGNER_ALLOWED_UIDS must list the trader's uid in strict mode "
+            "(the signer unit's drop-in sets it); refusing to start"
+        )
     key = load_signing_key(source, for_signer=True)
     if env is None:
         os.environ.pop("HL_SECRET_KEY", None)
@@ -398,7 +407,6 @@ def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
         _logger.error("signer could not load asset names (%s); risk increases will be refused", type(exc).__name__)
     policy = SignerPolicy.from_env(source, asset_names=asset_names, reference_price=ReferencePrices(mids).price,
                                    lease_check=lease_check)
-    strict = is_strict(source)
     journal: Optional[order_journal.OrderJournal]
     try:
         journal = order_journal.OrderJournal.from_env(source) if order_journal.journal_enabled(source) else None
@@ -412,7 +420,7 @@ def build_from_env(env: Optional[Mapping[str, str]] = None) -> SignerDaemon:
         socket_path=protocol.socket_path_from_env(source),
         journal=journal,
         journal_required=strict,
-        allowed_uids=parse_allowed_uids(str(source.get("HL_SIGNER_ALLOWED_UIDS", "") or "")),
+        allowed_uids=allowed_uids,
         socket_mode=parse_socket_mode(str(source.get("HL_SIGNER_SOCKET_MODE", "") or "")),
         socket_group=str(source.get("HL_SIGNER_SOCKET_GROUP", "") or "").strip(),
         key_path=_absolute(str(source.get("HL_SECRET_KEY_FILE", "") or "").strip()),

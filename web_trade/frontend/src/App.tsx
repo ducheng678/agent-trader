@@ -2362,6 +2362,7 @@ function OrderTicket({
   const [sizeDraft, setSizeDraft] = useState('');
   const [leverage, setLeverage] = useState(1);
   const [limitPrice, setLimitPrice] = useState('');
+  const [stopPrice, setStopPrice] = useState('');
   const [reduceOnly, setReduceOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -2420,7 +2421,9 @@ function OrderTicket({
         margin_usd: Number(margin || 0),
         leverage,
         limit_price: orderType === 'limit' ? Number(limitPrice || 0) : 0,
-        reduce_only: reduceOnly
+        reduce_only: reduceOnly,
+        // A risk-increasing order carries its planned stop; strict mode refuses one without it.
+        stop_price: reduceOnly ? 0 : Number(stopPrice || 0)
       });
       if (result.accepted === false) {
         const rejectedMessage = operationFailureMessage(result, 'Order rejected');
@@ -2528,6 +2531,19 @@ function OrderTicket({
             placeholder="0.00"
             value={limitPrice}
             onChange={(event) => setLimitPrice(event.target.value)}
+          />
+        </label>
+      )}
+      {!reduceOnly && (
+        <label>
+          Stop Price
+          <input
+            type="number"
+            min="0"
+            step="0.000001"
+            placeholder="0.00"
+            value={stopPrice}
+            onChange={(event) => setStopPrice(event.target.value)}
           />
         </label>
       )}

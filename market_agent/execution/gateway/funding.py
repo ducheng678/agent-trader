@@ -43,7 +43,6 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from market_agent.execution import order_journal
@@ -60,13 +59,16 @@ from market_agent.execution.gateway.journal import (
 from market_agent.execution.risk_guard import (
     DEFAULT_STATE_PATH,
     HaltSwitch,
+    OrderInputs,
     PreTradeGuard,
     RiskLimits,
     SharedSafetyState,
+    bound_order_inputs,
     halt_path_from_env,
     verify_signer_is_not_account,
 )
 from market_agent.ops import structured_logging, trader_metrics
+from market_agent.risk_engine.origin_trace import bound_order_context, current_order_context
 from market_agent.symbols import canonicalize_execution_symbol, split_execution_symbol
 
 ACCOUNT_KINDS = frozenset({"subaccount", "wallet"})
@@ -146,11 +148,8 @@ def _canonical_market_name(raw: Any, dex: str) -> str:
 # --------------------------------------------------------------------------- per-account state
 
 
-def account_scoped_path(path: str | os.PathLike[str], account_address: str) -> str:
-    """``path`` with the account in its name: ``orders.jsonl`` -> ``orders.0xabc....jsonl``."""
-    account = "".join(ch for ch in str(account_address or "").strip().lower() if ch.isalnum()) or "unknown"
-    target = Path(path)
-    return str(target.with_name(f"{target.stem}.{account}{target.suffix}"))
+# ``orders.jsonl`` -> ``orders.<account>.jsonl`` (shared with the journal ship/verify commands).
+account_scoped_path = order_journal.account_scoped_path
 
 
 class AccountHaltSwitch(HaltSwitch):
@@ -354,20 +353,8 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
         if not order_journal.journal_enabled(self.env):
             self._journal_loaded = True
             return None
-        source = self.env
-        account = self.account_address
-        path = account_scoped_path((_setting(source, "ORDER_JOURNAL_PATH") or order_journal.DEFAULT_JOURNAL_PATH), account)
-        key_file = _setting(source, "ORDER_JOURNAL_KEY_FILE")
-        if not key_file and order_journal.journal_required(source):
-            raise order_journal.JournalError("ORDER_JOURNAL_KEY_FILE is required in strict mode")
-        anchor = _setting(source, "ORDER_JOURNAL_ANCHOR_PATH")
-        cursor = _setting(source, "ORDER_JOURNAL_SHIP_CURSOR_PATH")
-        self.order_journal = order_journal.OrderJournal(
-            path,
-            hmac_key=order_journal.load_hmac_key(key_file) if key_file else None,
-            anchor_path=account_scoped_path(anchor, account) if anchor else None,
-            cursor_path=account_scoped_path(cursor, account) if cursor else None,
-        )
+        # The same file `journal ship/verify --journal hedge` reads.
+        self.order_journal = order_journal.hedge_journal_from_env(self.env, self.account_address)
         self._journal_loaded = True
         return self.order_journal
 
@@ -543,10 +530,12 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
         """Every check a risk increase passes; True when the open may be sent."""
         side = "long" if signed_size > 0 else "short"
         mark: Optional[Decimal] = None
+        mark_read_at: Optional[float] = None
         equity: Optional[Decimal] = None
         position = Decimal("0")
         try:
             mark = self._mark_price(symbol)
+            mark_read_at = time.time()
             equity, position = self._account_state(symbol)
         except Exception as exc:  # unknown market data: the guard fails closed below
             result["market_data_error"] = f"{type(exc).__name__}: {structured_logging.redact_text(str(exc))[:200]}"
@@ -586,13 +575,18 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
             return False
         # The leverage the bot sets on the exchange is checked as is (not capped):
         # a hedge needing more leverage than the policy allows is refused.
-        decision = guard.check_risk_increase(
-            symbol=symbol,
-            order_notional_usd=order_notional,
-            resulting_position_notional_usd=resulting_notional,
-            leverage=int(leverage),
-            account_equity_usd=float(equity) if equity is not None else None,
-        )
+        # The SAFE-01 facts of the open: a hedge leg (open_hedge binds hedge=True),
+        # so the strict-mode stop requirement does not apply to it.
+        inputs = OrderInputs(side=side, entry_price=float(price), mark_price=float(mark),
+                             mark_read_at=mark_read_at, hedge=current_order_context().hedge)
+        with bound_order_inputs(inputs):
+            decision = guard.check_risk_increase(
+                symbol=symbol,
+                order_notional_usd=order_notional,
+                resulting_position_notional_usd=resulting_notional,
+                leverage=int(leverage),
+                account_equity_usd=float(equity) if equity is not None else None,
+            )
         result["risk_guard"] = decision.as_dict()
         trader_metrics.record_guard_decision(decision)
         journaled = self._journal_write(
@@ -725,8 +719,10 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
 
         def run() -> Dict[str, Any]:
             self.symbol = canonical
-            return self._open_hedge(symbol=canonical, signed_size=signed_size, cloid=cloid,
-                                    leverage=int(leverage), deadline_ms=int(deadline_ms))
+            # SAFE-01: a hedge open is an explicit hedge leg for the pre-trade guard.
+            with bound_order_context(hedge=True):
+                return self._open_hedge(symbol=canonical, signed_size=signed_size, cloid=cloid,
+                                        leverage=int(leverage), deadline_ms=int(deadline_ms))
 
         return self._traced(run)
 

@@ -22,6 +22,61 @@ Convention:
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+The rest of blueprint Phase 6 (production safety) and Phase 7 (the audit
+remainder: default-path safeguards, data layer, admin controls).
+
+### Added
+
+- Signer daemon holding the key in its own user (`HL_SIGNER=remote`), with
+  peer-uid checks, its own action policy and journal; strict live mode
+  refuses to start a trading process that can read the key. (SAFE-03)
+- Cross-host trader lease with a fencing token, shared halt and guard
+  baselines in Redis, and standby takeover with exchange reconciliation.
+  (SAFE-07)
+- Risk loop on its own thread; watcher heartbeats and forked polls; shared
+  rate limits with a protective exchange lane; OpenTelemetry spans; the
+  exit gate. (SAFE-04, REL-06, REL-07, OBS-02)
+- Pre-trade guard checks for total notional, the price band around the
+  mark, mark and event age, and planned loss to the stop (strict mode
+  refuses a risk increase with no stop unless it is a hedge leg); the
+  `RiskDecision` contract and intent-derived client order ids. (SAFE-01)
+- Funding bot hedge orders through the execution gateway, with their own
+  guard state, halt, journal and lease (keyed by the hedge account).
+- Live-engine evaluation gate, approval of exceptional live actions, legacy
+  trade intents, durable event bus, Postgres Harness event store, backup
+  and restore, signer and hedge journal shipping, traced web_trade orders.
+- Two-person halt resume (`resume --request` / `resume --approve`), runtime
+  refusal of unapproved looser policies, halt on a persistent position
+  mismatch.
+- `*_FILE` variants for `MARKET_AGENT_POSTGRES_DSN`,
+  `MARKET_AGENT_ADMIN_CAPABILITY_SECRET` and
+  `WORKFLOW_APPROVAL_WEBHOOK_SECRET` (owner-only files).
+
+### Changed
+
+- web_trade: a risk-increasing manual order (and a leverage rebalance)
+  carries `stop_price`; strict mode refuses one without it. Reduce-only
+  orders need none. web_trade refuses to start holding a key with
+  `HL_SIGNER=remote`.
+- The halt file and guard state are written `0640` so the signer (group
+  member of the safety directory) reads the halt reason.
+- The reference Harness host builds its event store from
+  `MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND` (SQLite or Postgres).
+
+### Security
+
+- The signer daemon refuses to start in strict mode with an empty
+  `HL_SIGNER_ALLOWED_UIDS`.
+
+### Configuration
+
+- Production and staging examples start strict with every safeguard on and
+  name an approval store (`WORKFLOW_APPROVAL_*`, Postgres DSN as a file).
+- Policy presets, live prompt pin `live-r2` and model policy as recorded in
+  `deploy/releases/0.2.0/release.json`.
+
 ## [0.1.0] - 2026-11-29
 
 First versioned release: the state at the end of blueprint Phase 5 plus the
