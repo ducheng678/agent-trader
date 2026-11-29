@@ -158,11 +158,18 @@ class EventRecord(MemoryRecord):
         return self
 
 
+MemoryKind = Literal["market_note", "lesson", "playbook_rule"]
+MEMORY_KINDS: tuple[str, ...] = ("market_note", "lesson", "playbook_rule")
+
+
 class KnowledgeRevision(MemoryRecord):
     lifecycle: Lifecycle = Lifecycle.PROPOSED
     knowledge_id: ShortText
     revision: PositiveInt
     rule: Text
+    # AGT-07: the retrieval window depends on the kind. Market notes go stale
+    # within a day; a market-verified lesson stays useful for weeks.
+    memory_kind: MemoryKind = "market_note"
     applicability: Ids = ()
     confidence: FiniteUnit
     effective_at: AwareDatetime

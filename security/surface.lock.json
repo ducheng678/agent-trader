@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 482,
+  "env": 488,
   "model": 7,
   "order": 13,
   "route": 36,
@@ -1031,6 +1031,9 @@
   "env:MARKET_AGENT_HARNESS_TRUSTED_KEYS": [
    "market_agent/workflow_execution_backend.py"
   ],
+  "env:MARKET_AGENT_KNOWLEDGE_DIR": [
+   "market_agent/knowledge/corpus.py"
+  ],
   "env:MARKET_AGENT_LEGACY_PLAYBOOK_API_ENABLED": [
    "market_agent/backend/settings.py"
   ],
@@ -1288,6 +1291,9 @@
   ],
   "env:ORDER_JOURNAL_SHIP_URL": [
    "market_agent/execution/order_journal.py"
+  ],
+  "env:OUTCOME_RECORDER_PATH": [
+   "market_agent/outcomes.py"
   ],
   "env:PASSIVE_DUPLICATE_RELEVANT_CONFLICT_MULTIPLIER": [
    "market_agent/agent_runtime.py"
@@ -1934,6 +1940,9 @@
   "env:WORKFLOW_GRAPH_CHECKPOINT_PATH": [
    "market_agent/workflow_graph_checkpoint.py"
   ],
+  "env:WORKFLOW_KNOWLEDGE_RETRIEVAL": [
+   "market_agent/knowledge/context.py"
+  ],
   "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS": [
    "market_agent/workflow_production_application.py"
   ],
@@ -1945,6 +1954,15 @@
   ],
   "env:WORKFLOW_MAX_RESUME_AGE_SECONDS": [
    "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_LESSON": [
+   "market_agent/workflow_memory_retrieval.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_MARKET_NOTE": [
+   "market_agent/workflow_memory_retrieval.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_PLAYBOOK_RULE": [
+   "market_agent/workflow_memory_retrieval.py"
   ],
   "env:WORKFLOW_SPECIALIST_CONCURRENCY": [
    "market_agent/workflow_coordinator_agent.py"

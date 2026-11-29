@@ -240,7 +240,7 @@ class PostgresMemoryRepository:
               FROM candidates WHERE distance < %s"""
             parameters: tuple = (vector, query.tenant_id, query.scope, Lifecycle.ACTIVE.value,
                 query.model_version, query.vector_version, query.memory_schema_version,
-                query.now - timedelta(seconds=query.max_age_seconds), query.now, query.now,
+                query.now - timedelta(seconds=query.longest_window()), query.now, query.now,
                 query.now, query.min_confidence, float("inf"))
             if continuation is not None:
                 statement += " AND (distance, record_id) > (%s, %s)"

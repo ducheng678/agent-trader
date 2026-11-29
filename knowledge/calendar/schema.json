@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "knowledge/calendar/schema.json",
+  "title": "Event calendar row",
+  "description": "One scheduled market event per JSONL line. Rows become point-in-time knowledge documents (market_agent/knowledge/corpus.py). Load real rows from an official source (Federal Reserve, BLS, BEA); rows with status 'example' are illustrative and never reach the live or governed workflow.",
+  "type": "object",
+  "required": ["id", "event", "scheduled_at", "as_of", "valid_until", "source", "owner", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,95}$"},
+    "event": {"type": "string", "description": "Human name, e.g. 'US CPI (March data)' or 'FOMC rate decision'"},
+    "event_type": {"type": "string", "enum": ["cpi", "pce", "payrolls", "fomc", "fomc_minutes", "gdp", "other"]},
+    "scheduled_at": {"type": "string", "format": "date-time", "description": "Release time with timezone"},
+    "as_of": {"type": "string", "format": "date-time", "description": "When the schedule was published or last confirmed"},
+    "valid_until": {"type": "string", "format": "date-time", "description": "After this the row is excluded (normally one day after scheduled_at)"},
+    "source": {"type": "string", "description": "Official source URL or feed name"},
+    "owner": {"type": "string"},
+    "status": {"type": "string", "enum": ["confirmed", "tentative", "example"]},
+    "impact": {"type": "string", "enum": ["high", "medium", "low"]},
+    "instruments": {"type": "array", "items": {"type": "string"}},
+    "tags": {"type": "array", "items": {"type": "string"}},
+    "notes": {"type": "string"}
+  }
+}

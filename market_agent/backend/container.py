@@ -521,8 +521,12 @@ class BackendContainer:
                 knowledge_path = resolved_settings.local_knowledge_path
                 if not knowledge_path.is_absolute():
                     knowledge_path = Path(__file__).resolve().parents[2] / knowledge_path
+                # AGT-08: the knowledge corpus backs the approved policy
+                # documents (point-in-time, cite or refuse).
+                from market_agent.knowledge.context import optional_knowledge_base
+
                 container.local_knowledge_base = LocalKnowledgeBase.from_jsonl(
-                    knowledge_path
+                    knowledge_path, corpus=optional_knowledge_base(),
                 )
             except FileNotFoundError:
                 # The local provider is optional in development.  Production
