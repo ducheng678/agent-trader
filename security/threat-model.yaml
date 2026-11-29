@@ -729,6 +729,8 @@ threats:
     surfaces:
       - "env:ALERTMANAGER_URL"
       - "env:EXIT_GATE_RECORDER_KEY_FILE"
+      - "env:SUDO_UID"
+      - "env:SUDO_USER"
     controls: [C-EXIT-GATE]
     tests:
       - pytest:market_agent_test_bundle/tests/test_exit_gate_tools.py::test_fire_test_alert_records_only_after_receipt
