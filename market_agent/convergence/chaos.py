@@ -709,66 +709,143 @@ def scenario_process_kill_mid_order(workdir: Path) -> ScenarioResult:
     return result
 
 
-def _long_result(workflow_id: str, trace_id: str) -> Any:
+def _long_result(request: Any) -> Any:
+    """A governed long playbook for ``request`` (what the coordinated workflow would assemble)."""
     from market_agent.workflow_contracts import (
         Action, DecisionDraft, KnowledgeStatus, TerminalMode, WorkflowResult,
     )
 
-    draft = DecisionDraft(knowledge_status=KnowledgeStatus.KNOWN, uncertainty_reason=None, action=Action.LONG,
-                          execute_now=True, entry_price=100.0, stop_price=95.0, decision_confidence=0.8,
-                          selected_setup="breakout")
-    return WorkflowResult(knowledge_status=KnowledgeStatus.KNOWN, uncertainty_reason=None, workflow_id=workflow_id,
-                          trace_id=trace_id, terminal_mode=TerminalMode.PLAYBOOK, final_action=Action.LONG,
-                          playbook_payload=draft)
+    return WorkflowResult(
+        workflow_id=request.workflow_id, trace_id=request.trace_id,
+        knowledge_status=KnowledgeStatus.KNOWN, uncertainty_reason=None,
+        terminal_mode=TerminalMode.PLAYBOOK, final_action=Action.LONG,
+        evidence_references=("trigger-event", "trade-symbol-context"),
+        route_history=("coordinated_graph", "plan", "dispatch", "recover", "risk", "guardian_allow", "assemble",
+                       "playbook_assembled"),
+        playbook_payload=DecisionDraft(
+            knowledge_status=KnowledgeStatus.KNOWN, uncertainty_reason=None, action=Action.LONG,
+            execute_now=True, entry_price=100000.0, stop_price=98000.0, decision_confidence=0.9,
+            selected_setup="long_setup",
+        ),
+    )
+
+
+@contextlib.contextmanager
+def harness_bindings(workdir: Path) -> Iterator[Any]:
+    """Real Harness host bindings (signing key, trusted keys, event store, confidence artifact) under
+    ``workdir``. The process-wide Harness trust roots are restored on exit."""
+    import market_agent.workflow_execution_backend as execution_backend
+    from deployment.host.bindings import create_bindings
+    from deployment.host.keygen import write_key_pair
+    from deployment.host.make_confidence_artifact import (
+        DEFAULT_PARAMETERS, build_artifact, load_parameters, write_artifact,
+    )
+    from deployment.host.signers import FileKeyReceiptSigner
+
+    key_dir = workdir / "harness-keys"
+    key_dir.mkdir(parents=True, exist_ok=True)
+    key_id = "host-rsa-chaos-1"
+    write_key_pair(key_dir, key_id)
+    env = {
+        "MARKET_AGENT_ENVIRONMENT": "staging",
+        "MARKET_AGENT_HARNESS_SIGNING_KEY_FILE": str(key_dir / f"{key_id}.key"),
+        "MARKET_AGENT_HARNESS_SIGNING_KEY_ID": key_id,
+        "MARKET_AGENT_HARNESS_TRUSTED_KEYS": str(key_dir / "trusted_keys.json"),
+        "MARKET_AGENT_HARNESS_EVENT_STORE_PATH": str(workdir / "harness-events.sqlite3"),
+    }
+    saved = (execution_backend._PINNED_PUBLIC_KEYS, execution_backend._EXPECTED_TRUST_CONFIG_DIGEST)
+    try:
+        execution_backend.install_trusted_keys_from_environment(env)
+        signer = FileKeyReceiptSigner(key_dir / f"{key_id}.key", key_id, env={})
+        artifact = write_artifact(build_artifact(load_parameters(DEFAULT_PARAMETERS), signer),
+                                  workdir / "confidence-artifact.json")
+        yield create_bindings(env={**env, "MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT": str(artifact)})
+    finally:
+        execution_backend._PINNED_PUBLIC_KEYS, execution_backend._EXPECTED_TRUST_CONFIG_DIGEST = saved
 
 
 def scenario_stale_market_data(workdir: Path) -> ScenarioResult:
-    from datetime import datetime, timedelta, timezone
+    from deployment.host.staging_run import default_payload
 
     from market_agent.convergence.governed import GovernedDecisionEngine
-    from market_agent.convergence.request_builder import LiveContext, build_workflow_request
+    from market_agent.convergence.intent import GovernedIntentGuard
+    from market_agent.convergence.request_builder import stamped_snapshot
+    from market_agent.convergence.runner import harness_runner_from_bindings
+    from market_agent.execution.risk_guard import RiskLimits
+    from market_agent.structured_outputs import StructuredOutputMixin
     from market_agent.workflow_risk_gate import measure_market_data_freshness
 
     result = ScenarioResult("stale_market_data")
     calls: List[str] = []
 
-    def runner(request: Any) -> Any:
+    def run_workflow(request: Any) -> Any:
         calls.append(request.workflow_id)
-        return _long_result(request.workflow_id, request.trace_id)
+        return _long_result(request)
 
-    engine = GovernedDecisionEngine(SimpleNamespace(), runner, canary_fraction=0.05, max_market_data_age_seconds=900.0)
-    stale_at = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-    stale_context = {"execution_symbol": "BTC", "display_name": "BTC", "current_price": 100.0, "observed_at": stale_at}
-    fresh_context = {"execution_symbol": "BTC", "display_name": "BTC", "current_price": 100.0}
-    executor = make_executor(workdir, FakeReader(FLAT), exchange := FakeExchange())
+    class Legacy:
+        _sanitize_playbook_trade_symbol_context = StructuredOutputMixin._sanitize_playbook_trade_symbol_context
+
+        def _select_playbook_trade_symbol_context(self, sanitized: Any, active_symbol: Any, mainline: Any) -> Any:
+            return sanitized
+
+    payload = default_payload("passive_event")
+    # The loop's live context carries no timestamp of its own (as in production)...
+    context = {key: value for key, value in payload["trade_symbol_context"].items() if key != "observed_at"}
+    context.update(execution_symbol="BTC", display_name="BTC")
+    # ...so freshness comes from when the loop fetched the live context (its real fetch time), not the decision time.
+    fetched_at = {"epoch": time.time() - 7200.0}
     started = time.monotonic()
-    with captured_stdout(), _TraceBound("chaos-stale"):
-        stale = run_live_loop(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
-                                                          stale_context, "BTC")[0], executor, ticks=1,
-                              position_open=False)
-        stale_debug = dict(engine.last_call_debug)
-        executor.reader.snapshot = dict(FLAT)
-        fresh = run_live_loop(lambda: engine.get_playbook("q", [], "active_periodic_refresh", None, [],
-                                                          fresh_context, "BTC")[0], executor, ticks=1)
-        exit_result = fresh.exits[0] if fresh.exits else {}
+    with harness_bindings(workdir) as bindings:
+        engine = GovernedDecisionEngine(
+            Legacy(), harness_runner_from_bindings(bindings, run_workflow=run_workflow), canary_fraction=0.05,
+            max_market_data_age_seconds=900.0,
+            live_inputs=lambda symbol: {"position": {"side": "flat", "size": 0.0},
+                                        "context_fetched_at": fetched_at["epoch"]})
+        executor = make_executor(workdir, FakeReader(FLAT), exchange := FakeExchange())
+        # The governed canary guard: no risk increase without a verified, unexpired Harness intent.
+        executor.risk_guard = GovernedIntentGuard(
+            RiskLimits(halt_path=str(workdir / "halt.json"),
+                       state_path=str(workdir / "risk_state.json")).scaled_for_canary(0.05),
+            intent_source=engine.current_intent)
+
+        def decide() -> Any:
+            return engine.get_playbook(payload["user_query"], [], "passive_event_trigger", payload["trigger_event"],
+                                       payload["recent_events"], context, "BTC")[0]
+
+        with captured_stdout(), _TraceBound("chaos-stale"):
+            stale = run_live_loop(decide, executor, ticks=1, position_open=False)
+            stale_debug = dict(engine.last_call_debug)
+            stale_intent = engine.active_intent
+            fetched_at["epoch"] = time.time() - 2.0
+            fresh = run_live_loop(decide, executor, ticks=1)
+            fresh_debug = dict(engine.last_call_debug)
+            intent = engine.active_intent
+            exit_result = fresh.exits[0] if fresh.exits else {}
     elapsed = time.monotonic() - started
-    request = build_workflow_request(LiveContext(trace_id="chaos-stale", reason="active_periodic_refresh",
-                                                 symbol="BTC", trade_symbol_context=stale_context,
-                                                 captured_at=time.time()), workflow_id="shadow-stale")
-    gate = measure_market_data_freshness(request.trade_symbol_context, request_epoch=time.time()).violation()
+    now = time.time()
+    gate = measure_market_data_freshness(stamped_snapshot(context, now - 7200.0), request_epoch=now,
+                                         max_age_seconds=900.0).violation()
+    receipt = getattr(intent, "harness_receipt", None)
     result.check("backoff", len(calls) == 1,
-                 f"stale snapshot: workflow not run and not retried (runner calls {len(calls)}, the fresh control only)")
-    result.check("breaker", stale_debug.get("governed_outcome") == "market_data_stale" and gate == "market_data_stale",
-                 f"freshness gate fired in the governed engine ({stale_debug.get('governed_outcome')}) and in the "
-                 f"governed risk gate for a shadow request ({gate})")
+                 f"stale snapshot: workflow not run and not retried (Harness workflow runs {len(calls)}, "
+                 "the fresh control only)")
+    result.check("breaker", stale_debug.get("governed_outcome") == "market_data_stale" and stale_intent is None
+                 and gate == "market_data_stale",
+                 "freshness gate fired in the governed engine on the 2h-old fetch "
+                 f"({stale_debug.get('governed_outcome')}) and in the governed risk gate ({gate})")
+    entry = fresh.entries[0] if fresh.entries else {}
     result.check("safe_degradation", stale.decisions == 1 and not stale.entries and not stale.decision_errors
-                 and len(fresh.entries) == 1 and exchange.closes() == 1,
-                 "real run_forever: no entry from stale data; the fresh control trades through the guard; exit works "
-                 f"(accepted={exit_result.get('accepted', True)})")
-    result.check("bounded", elapsed < 10.0, f"{elapsed:.2f}s")
+                 and fresh_debug.get("governed_outcome") == "governed_intent" and receipt is not None
+                 and bool(getattr(receipt, "verified", False)) and entry.get("accepted") is True
+                 and exchange.opens() == 1 and exchange.closes() == 1,
+                 "real run_forever: no entry from stale data; the fresh control ran through the real Harness "
+                 f"(receipt verified={getattr(receipt, 'verified', False)}, run "
+                 f"{getattr(receipt, 'run_state', '-')}) and traded through the governed intent guard "
+                 f"(accepted={entry.get('accepted')}); exit works (accepted={exit_result.get('accepted', True)})")
+    result.check("bounded", elapsed < 30.0, f"{elapsed:.2f}s")
     entries = journal_entries(workdir)
     result.check("failure_chain", "market_data_stale" in json.dumps(stale_debug.get("validated_playbook"))
-                 and any(e["kind"] == "order" for e in entries),
+                 and any(e["kind"] == "order" for e in entries) and any(e["kind"] == "close" for e in entries),
                  "decision debug names market_data_stale; the control order and the exit are journaled")
     return result
 
