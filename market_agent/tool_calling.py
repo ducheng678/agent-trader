@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -63,7 +64,7 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
-from market_agent.ops import budget_ledger, trader_metrics
+from market_agent.ops import budget_ledger, rate_limit, tracing, trader_metrics
 from market_agent.ops.replay import capture as replay_capture
 
 
@@ -473,6 +474,12 @@ class ToolCallingMixin:
                 )
             if not quiet_success_log:
                 print_line(f"[openai_call_start] phase={phase} attempt={attempt}/{max_attempts}")
+            # OBS-02: one model.call span per attempt, in the bound event's trace.
+            call_trace = contextlib.ExitStack()
+            call_span = call_trace.enter_context(
+                tracing.model_call_span(provider="openai", model=model_label, phase=phase, attempt=attempt,
+                                        **{"market_agent.fallback_reason": fallback_reason})
+            )
             try:
                 def invoke_once():
                     if hasattr(self.client, "create"):
@@ -480,11 +487,21 @@ class ToolCallingMixin:
                     return self.client.responses.create(timeout=timeout_seconds, **request_kwargs)
 
                 workflow = getattr(self, "llm_workflow", None)
-                response = workflow.run_single(invoke_once) if workflow is not None else invoke_once()
+                # REL-07: requests/tokens-per-minute buckets and the concurrency cap for this
+                # model; an empty bucket waits a bounded time, then raises a retryable 429.
+                with rate_limit.model_call(
+                    "openai", model_label, tokens=sum(budget_ledger.estimate_request_tokens(request_kwargs)),
+                ):
+                    response = workflow.run_single(invoke_once) if workflow is not None else invoke_once()
             except Exception as exc:
                 error_class, reason, retry_after = classify_provider_error(exc)
                 message = f"{type(exc).__name__}: {exc}".strip()
                 last_class, last_reason, last_message = error_class, reason, message
+                call_span.record_error(exc).set_outcome(
+                    "rate_limited" if reason == "rate_limit" else ("timeout" if reason == "timeout" else "error"),
+                    **{"market_agent.error_class": error_class, "market_agent.error_reason": reason},
+                )
+                call_trace.close()
                 if error_class == TRANSIENT:
                     if breaker.record(model_label, False):
                         print_line(
@@ -522,9 +539,19 @@ class ToolCallingMixin:
             breaker.record(model_label, True)
             if not quiet_success_log:
                 print_line(f"[openai_call_done] phase={phase} attempt={attempt}/{max_attempts}")
-            cost_usd = budget_ledger.charge_live_call(
-                request_budget, phase=phase, model=model_label, response=response
-            )
+            try:
+                cost_usd = budget_ledger.charge_live_call(
+                    request_budget, phase=phase, model=model_label, response=response
+                )
+                if call_span.recording:
+                    try:
+                        call_span.record_usage(extract_response_usage(response), cost_usd=cost_usd)
+                        tracing.record_tool_calls(response, phase=phase)
+                    except Exception:  # tracing never fails a served call
+                        pass
+                    call_span.set_outcome("success")
+            finally:
+                call_trace.close()
             trader_metrics.record_llm_call(
                 model_label, "success", cost_usd,
                 agent=phase, duration_seconds=time.monotonic() - call_started,

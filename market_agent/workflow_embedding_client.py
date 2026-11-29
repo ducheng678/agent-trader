@@ -37,6 +37,16 @@ class EmbeddingNotDispatched(RuntimeError):
     """The transport guarantees no provider call occurred."""
 
 
+class EmbeddingRateLimited(EmbeddingNotDispatched):
+    """The client-side rate limit (REL-07) refused the call before dispatch; retryable like HTTP 429."""
+
+    status_code = 429
+
+    def __init__(self, message: str, *, retry_after: float = 1.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class _CancelledBeforeDispatch(EmbeddingCancelled, EmbeddingNotDispatched):
     pass
 
@@ -184,8 +194,21 @@ class OpenAIEmbeddingClient:
                 projected_usd=float(admission.reserved_cost_usd))
         except budget_ledger.BudgetExhaustedError as exc:
             raise EmbeddingNotDispatched(f"model budget refused the embedding call ({exc.scope})") from exc
+        from market_agent.ops import rate_limit, tracing
+
         try:
-            response = self._dispatch(request, remaining)
+            # REL-07: the embedding model's request/token buckets (bounded wait, then a
+            # retryable 429-like refusal that never reached the provider). OBS-02: one span.
+            with tracing.model_call_span(provider="openai", model=request.model_id, phase=f"embedding:{request.node}",
+                                         trace_id=request.trace_id, attempt=request.attempt) as span:
+                try:
+                    with rate_limit.model_call("openai", request.model_id, tokens=admission.input_tokens_upper_bound,
+                                               max_wait_seconds=min(remaining, 15.0)):
+                        response = self._dispatch(request, check_embedding_active(request, self._clock()))
+                except rate_limit.RateLimitExceededError as exc:
+                    span.set_outcome("rate_limited")
+                    raise EmbeddingRateLimited(str(exc), retry_after=exc.retry_after) from exc
+                span.record_usage(input_tokens=response.prompt_tokens, cost_usd=response.estimated_cost_usd)
         except BaseException:
             shared.release()
             raise

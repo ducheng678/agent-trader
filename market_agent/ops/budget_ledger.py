@@ -87,7 +87,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from market_agent.ops import trader_metrics
+from market_agent.ops import rate_limit, trader_metrics
 
 _logger = logging.getLogger("market_agent.ops.budget_ledger")
 
@@ -1289,7 +1289,8 @@ class BudgetedModelClient:
             trace_id=str(getattr(request, "trace_id", "") or ""), request=None,
             projected_usd=float(getattr(request, "cost_limit_usd", 0.0) or 0.0))
         try:
-            response = self._inner.invoke(request)
+            # REL-07: requests/tokens-per-minute buckets and the concurrency cap per model.
+            response = rate_limit.limited_invoke(self._inner, request)
         except BaseException:
             admission.release()
             raise

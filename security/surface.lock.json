@@ -5,9 +5,9 @@
   "authority": 12,
   "binary": 4,
   "cron": 2,
-  "dep": 122,
+  "dep": 131,
   "egress": 26,
-  "env": 509,
+  "env": 516,
   "model": 11,
   "order": 13,
   "route": 40,
@@ -154,6 +154,9 @@
   "dep:fonttools==4.69.1": [
    "requirements.lock"
   ],
+  "dep:googleapis-common-protos==1.76.0": [
+   "requirements.lock"
+  ],
   "dep:h11==0.16.0": [
    "requirements.lock"
   ],
@@ -292,6 +295,27 @@
   "dep:opentelemetry-api==1.45.2": [
    "requirements.lock"
   ],
+  "dep:opentelemetry-exporter-http-transport==0.66b2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-common==0.66b2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-proto-common==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-proto-http==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-proto==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-sdk==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-semantic-conventions==0.66b2": [
+   "requirements.lock"
+  ],
   "dep:orjson==3.13.0": [
    "requirements.lock"
   ],
@@ -308,6 +332,9 @@
    "requirements.lock"
   ],
   "dep:pluggy==1.7.0": [
+   "requirements.lock"
+  ],
+  "dep:protobuf==7.36.2": [
    "requirements.lock"
   ],
   "dep:psycopg-binary==3.3.9": [
@@ -693,6 +720,9 @@
    "scripts/dry_run_passive_prefetch_timing.py"
   ],
   "env:EVENTS_MAX_LINE_BYTES": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_MAX_PER_POLL": [
    "market_agent/events.py"
   ],
   "env:EVENTS_MAX_TEXT_CHARS": [
@@ -1352,6 +1382,21 @@
   "env:ORDER_JOURNAL_SHIP_URL": [
    "market_agent/execution/order_journal.py"
   ],
+  "env:OTEL_EXPORTER_OTLP_ENDPOINT": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_SDK_DISABLED": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_SERVICE_NAME": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_TRACES_EXPORTER": [
+   "market_agent/ops/tracing.py"
+  ],
   "env:OUTCOME_MEMORY_DB_PATH": [
    "market_agent/outcomes.py"
   ],
@@ -1411,6 +1456,9 @@
   ],
   "env:PROXY_WATCHER_SOURCES": [
    "watchers/watcher_proxy_config.py"
+  ],
+  "env:RATE_LIMITS_ENABLED": [
+   "market_agent/ops/rate_limit.py"
   ],
   "env:RECENT_EVENT_BUFFER_SIZE": [
    "unified_market_agent.py"

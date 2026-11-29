@@ -308,6 +308,28 @@ class PreTradeGuard:
         leverage: int,
         account_equity_usd: Any,
     ) -> GuardDecision:
+        # OBS-02: the risk decision is one span in the event's trace.
+        from market_agent.ops import tracing
+
+        with tracing.risk_span(symbol=symbol, order_notional_usd=order_notional_usd, leverage=leverage) as span:
+            decision = self._check_risk_increase(
+                symbol=symbol, order_notional_usd=order_notional_usd,
+                resulting_position_notional_usd=resulting_position_notional_usd, leverage=leverage,
+                account_equity_usd=account_equity_usd,
+            )
+            span.set_outcome("allowed" if decision.allowed else "rejected",
+                             **{"market_agent.risk.code": decision.code})
+            return decision
+
+    def _check_risk_increase(
+        self,
+        *,
+        symbol: str,
+        order_notional_usd: float,
+        resulting_position_notional_usd: float,
+        leverage: int,
+        account_equity_usd: Any,
+    ) -> GuardDecision:
         with self._lock:
             halt = self.halt_switch.status()
             if halt.get("halted"):

@@ -13,6 +13,7 @@ from typing import Callable, Iterable, Literal, Mapping, Protocol
 from pydantic import BaseModel
 
 from market_agent.openai_usage import UsageTokens as PricedUsageTokens, estimate_workflow_usage_cost
+from market_agent.ops import tracing
 from market_agent.workflow_model_budget import pricing_band_for_cost_admission
 from market_agent.workflow_agent_contracts import AgentFailure, AgentInvocation, AgentResult, AgentUsage, ModelTier
 from market_agent.workflow_audit import AuditEvent, AuditObserver, AuditPayload
@@ -710,7 +711,12 @@ class AgentDriver:
                 memory_injected = bool(memory_message)
                 invoked_at = dispatch_now
                 self._note_in_flight(run, request)
-                response = self._client.invoke(request)
+                # OBS-02: one model.call span per provider attempt, in the run's trace.
+                with tracing.model_call_span(provider="openai", model=f"tier:{request.model_tier.value}",
+                                             phase=request.output_schema_id, trace_id=request.trace_id,
+                                             attempt=request.attempt) as model_span:
+                    response = self._client.invoke(request)
+                    model_span.record_usage(getattr(response, "usage", None))
             except Exception as error:
                 latency_ms = max(0, int((self._clock.now() - locals().get("invoked_at", self._clock.now())) * 1000))
                 try:

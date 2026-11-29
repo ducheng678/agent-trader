@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from market_agent.constants import EVENT_TIME_KEYS
-from market_agent.ops import structured_logging
+from market_agent.ops import structured_logging, tracing
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +190,8 @@ DEFAULT_MAX_TEXT_CHARS = 50_000
 DEFAULT_DEDUP_CAPACITY = 20_000
 DEFAULT_PERSISTED_DEDUP_KEYS = 5_000
 DEFAULT_MAX_IN_FLIGHT = 1_000
+# REL-07: new events one poll hands the loop (EVENTS_MAX_PER_POLL); the rest wait in the file.
+DEFAULT_MAX_EVENTS_PER_POLL = 100
 EVENT_REQUIRED_FIELDS = ("source", "item_id")
 EVENT_TEXT_FIELDS = ("title", "summary")
 EVENT_OPTIONAL_STRING_FIELDS = ("title", "summary", "url", "event_id")
@@ -336,6 +338,7 @@ class EventFileWatcher:
         consumer_name: str = "",
         signing_key: Optional[bytes] = None,
         require_signature: Optional[bool] = None,
+        max_events_per_poll: Optional[int] = None,
     ):
         # SEC-01: verify the watcher's HMAC on every line before anything else
         # reads it. A missing key while signatures are required fails start-up.
@@ -385,6 +388,14 @@ class EventFileWatcher:
             max_text_chars if max_text_chars is not None else _env_int("EVENTS_MAX_TEXT_CHARS", DEFAULT_MAX_TEXT_CHARS)
         )
         self.required_fields = tuple(required_fields)
+        # REL-07 bounded fan-out: one poll hands the loop at most this many new
+        # events; the rest stay in the file (offset not advanced) for the next
+        # poll, so a burst is spread over polls instead of fanned out at once.
+        self.max_events_per_poll = max(
+            1,
+            int(max_events_per_poll if max_events_per_poll is not None
+                else _env_int("EVENTS_MAX_PER_POLL", DEFAULT_MAX_EVENTS_PER_POLL)),
+        )
         self.dedup_capacity = max(1, int(dedup_capacity))
         self.persisted_dedup_keys = max(0, min(int(persisted_dedup_keys), self.dedup_capacity))
         self._lock = threading.RLock()
@@ -412,6 +423,7 @@ class EventFileWatcher:
             "skipped_start_from_end": 0,
             "skipped_start_from_end_bytes": 0,
             "bad_signature": 0,
+            "polls_capped": 0,
         }
         self.expired_in_flight_on_start: List[Dict[str, Any]] = []
         self.resume_mode = ""
@@ -925,6 +937,9 @@ class EventFileWatcher:
             with self.path.open("rb") as handle:
                 handle.seek(self.offset)
                 while True:
+                    if len(new_events) >= self.max_events_per_poll:
+                        self.stats["polls_capped"] += 1  # REL-07: the rest waits for the next poll
+                        break
                     line_start = self.offset
                     raw = handle.readline(self.max_line_bytes + 1)
                     if not raw:
@@ -984,6 +999,7 @@ class EventFileWatcher:
                     self._remember_processed(key)
                     self._add_context(key, normalized)
                     self._track_in_flight(key, normalized)
+                    tracing.record_event(normalized)  # OBS-02: the event span roots its trace
                     new_events.append(normalized)
             if self._backlog_end_offset and self.offset >= self._backlog_end_offset:
                 self._backlog_end_offset = 0

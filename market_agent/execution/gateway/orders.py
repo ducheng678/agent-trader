@@ -4,6 +4,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, cast
 
+from market_agent.execution.gateway.exchange_lanes import GatedExchangeAttribute
 from market_agent.execution.gateway.guards import PreTradeGuardMixin
 from market_agent.execution.gateway.idempotency import IdempotencyMixin
 from market_agent.execution.gateway.journal import (
@@ -22,6 +23,7 @@ from market_agent.execution.risk_guard import (
     require_explicit_network,
     verify_signer_is_not_account,
 )
+from market_agent.ops import rate_limit
 from market_agent.positions import snapshot_has_open_position
 from market_agent.symbols import canonicalize_execution_symbol
 from market_agent.utils import safe_float
@@ -35,6 +37,10 @@ class HyperliquidExecutor(
     JournalMixin,
     SizingMixin,
 ):
+    # REL-07/OBS-02: every SDK Exchange call goes through its rate-limit lane
+    # (exits, stops and cancels on the protective lane) and one order span.
+    _exchange = GatedExchangeAttribute()
+
     def __init__(self, reader: HyperliquidRestReader, symbol: str):
         self.reader = reader
         self.symbol = canonicalize_execution_symbol(symbol)
@@ -432,6 +438,7 @@ class HyperliquidExecutor(
             result["message"] = str(open_attempt.get("message", "") or "Exchange rejected entry limit order.")
         return result
 
+    @rate_limit.protective
     @_journaled("cancel")
     def cancel_entry_order(
         self,
@@ -580,6 +587,7 @@ class HyperliquidExecutor(
         result["position_after"] = snapshot
         return result
 
+    @rate_limit.protective
     @_journaled("order")
     def place_reduce_only_tpsl_order(
         self,
@@ -658,6 +666,7 @@ class HyperliquidExecutor(
             result["message"] = "Exchange rejected reduce-only trigger order."
         return result
 
+    @rate_limit.protective
     @_journaled("order")
     def place_reduce_only_limit_order(
         self,
@@ -740,6 +749,7 @@ class HyperliquidExecutor(
             result["message"] = "Exchange rejected reduce-only limit order."
         return result
 
+    @rate_limit.protective
     @_journaled("cancel")
     def cancel_reduce_only_tpsl_orders(self, order_refs: List[Dict[str, Any]], plan_name: Optional[str] = None) -> Dict[str, Any]:
         snapshot = self.reader.get_position_snapshot(self.symbol)
@@ -788,6 +798,7 @@ class HyperliquidExecutor(
             result["message"] = "Exchange rejected risk order cancellation."
         return result
 
+    @rate_limit.protective
     @_journaled("order", preallocate=False)
     def modify_reduce_only_tpsl_orders(
         self,
@@ -898,6 +909,7 @@ class HyperliquidExecutor(
         result["updated_refs"] = updated_refs
         return result
 
+    @rate_limit.protective
     @_journaled("close")
     def reduce_position(
         self,
@@ -956,6 +968,7 @@ class HyperliquidExecutor(
         )
         return result
 
+    @rate_limit.protective
     def close_position(
         self,
         side: str,

@@ -21,6 +21,7 @@ from market_agent.constants import (
     DEFAULT_CHART_IMAGE_HEIGHT_PX,
     DEFAULT_CHART_IMAGE_WIDTH_PX,
 )
+from market_agent.ops import rate_limit
 from market_agent.positions import normalize_spot_user_state
 from market_agent.symbols import (
     base_url,
@@ -96,6 +97,11 @@ class HyperliquidRestReader:
         payload_type = str(payload.get("type", "unknown"))
         last_error: Optional[Exception] = None
         for attempt in range(1, attempts + 1):
+            # REL-07: info polling has its own lane; it never draws the shared
+            # exchange bucket into the order or protective reserve. Inside an
+            # exit (rate_limit.protective_scope) the read rides the protective lane.
+            rate_limit.acquire_exchange(rate_limit.INFO, weight=rate_limit.info_weight(payload_type),
+                                        label=payload_type)
             try:
                 resp = self.session.post(
                     self.base.rstrip("/") + "/info",
