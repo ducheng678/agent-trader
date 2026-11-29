@@ -4,6 +4,7 @@ import base64
 import json
 import math
 import os
+import signal
 import re
 import statistics
 import sys
@@ -724,7 +725,8 @@ def main() -> None:
             raise SystemExit(2)
         shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
         agent.shutdown_requested = shutdown.requested
-        shutdown.install()
+        # SIGHUP is the configuration reload (installed above), never a shutdown.
+        shutdown.install((signal.SIGTERM,))
         if held_lease is not None:
             def _lease_lost() -> None:
                 # Another trader holds the lease now: stop at the next loop boundary.
