@@ -7,7 +7,7 @@
   "cron": 2,
   "dep": 122,
   "egress": 26,
-  "env": 477,
+  "env": 478,
   "model": 7,
   "order": 13,
   "route": 36,
@@ -817,6 +817,9 @@
   ],
   "env:GITHUB_REPOSITORY": [
    "market_agent/security/incident_pipeline.py"
+  ],
+  "env:GOVERNED_INTENT_TTL_SECONDS": [
+   "market_agent/convergence/intent.py"
   ],
   "env:HELPER_DIAGNOSTIC_INSTRUMENT_UNIVERSE": [
    "market_agent/agent_runtime.py"

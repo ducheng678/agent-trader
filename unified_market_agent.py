@@ -601,7 +601,12 @@ def main() -> None:
     try:
         trader_metrics.start_trader_status_server()
         agent = UnifiedMarketAgent(args.query)
-        convergence_handle = convergence.start_for_agent(agent, config=decision_source)
+        try:
+            convergence_handle = convergence.start_for_agent(agent, config=decision_source)
+        except convergence.ConvergenceConfigError as exc:
+            # governed without loadable Harness host bindings: refuse to trade at all.
+            print(exc, file=sys.stderr, flush=True)
+            raise SystemExit(2)
         shutdown = GracefulShutdown(on_request=lambda: agent._passive_event_judge_wake_event().set())
         agent.shutdown_requested = shutdown.requested
         shutdown.install()

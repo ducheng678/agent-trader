@@ -640,6 +640,41 @@ class ExecutionLoopMixin:
             legacy_outcome=outcome,
         )
 
+    def _decision_capture_inputs(self, symbol: str) -> Dict[str, Any]:
+        """What the shadow records of this decision's inputs: data fetch time and the symbol's position.
+
+        Never reads the exchange: the position comes from the positions this
+        query already read (``None`` when it read none, e.g. a prefetched
+        passive context; the shadow worker then looks it up).
+        """
+        from market_agent.convergence.request_builder import position_from_all_positions
+
+        inputs = getattr(self, "_decision_inputs", None) or {}
+        all_positions = inputs.get("all_positions")
+        return {
+            "context_fetched_at": inputs.get("context_fetched_at"),
+            "position": position_from_all_positions(all_positions, symbol) if all_positions is not None else None,
+        }
+
+    def _governed_decision_inputs(self, symbol: str) -> Dict[str, Any]:
+        """The governed engine's ``live_inputs``: the live position of ``symbol`` and the data fetch time.
+
+        Uses the positions this query read; when it read none (prefetched
+        passive context) the positions are read live now. Raises when they
+        cannot be read, and returns ``position: None`` when the side is
+        unknown, so the governed engine fails closed (no trade).
+        """
+        from market_agent.convergence.request_builder import position_from_all_positions
+
+        inputs = getattr(self, "_decision_inputs", None) or {}
+        all_positions = inputs.get("all_positions")
+        if all_positions is None:
+            all_positions = self.reader.get_all_positions()
+        return {
+            "position": position_from_all_positions(all_positions, symbol),
+            "context_fetched_at": inputs.get("context_fetched_at"),
+        }
+
     def _shadow_capture(self, **fields: Any) -> None:
         """Remember the live context the legacy engine decided on (cheap; no copies of the tape)."""
         if getattr(self, "_shadow_bridge", None) is None:
@@ -682,6 +717,8 @@ class ExecutionLoopMixin:
                 user_query=str(captured.get("user_query") or ""),
                 has_live_position=bool(captured.get("has_live_position")),
                 captured_at=float(captured.get("captured_at") or time.time()),
+                context_fetched_at=safe_float(captured.get("context_fetched_at"), None),
+                position=dict(captured["position"]) if isinstance(captured.get("position"), dict) else None,
                 legacy_playbook=override.get("legacy_playbook") if override else getattr(self, "_shadow_legacy_playbook", None),
                 legacy_outcome=str(override.get("legacy_outcome", outcome) if override else outcome),
                 legacy_latency_ms=None if override else latency_ms,
@@ -1516,12 +1553,16 @@ class ExecutionLoopMixin:
             open_positions: List[Dict[str, Any]] = []
             query_symbol = canonicalize_execution_symbol(prefetched_context.get("execution_symbol", "")) or canonicalize_execution_symbol(self.symbol or "")
             trade_symbol_context = dict(prefetched_context) if prefetched_context else self._build_lightweight_passive_trade_symbol_context()
+            # The prefetched context carries no fetched market data and no positions.
+            self._decision_inputs = {"all_positions": None, "context_fetched_at": None}
         else:
             all_positions = self.reader.get_all_positions()
             query_trade_symbol_context, _ = self._resolve_query_trade_symbol_context(all_positions, reason=reason)
             open_positions = [pos for pos in (all_positions.get("positions", []) or []) if snapshot_has_open_position(pos)]
             query_symbol = self._find_management_symbol(all_positions) or ""
+            context_fetched_at = time.time()  # before the price read: the data is at least this old
             trade_symbol_context = self._build_trade_symbol_context(all_positions, query_trade_symbol_context)
+            self._decision_inputs = {"all_positions": all_positions, "context_fetched_at": context_fetched_at}
         event_tape = self.events.recent()
         buffer_symbol = self._resolve_recent_passive_event_symbol(
             query_symbol=query_symbol,
@@ -1687,6 +1728,10 @@ class ExecutionLoopMixin:
             user_query=effective_query,
             symbol=(query_symbol or self.symbol or ""),
             has_live_position=had_open_position,
+            **self._decision_capture_inputs(
+                canonicalize_execution_symbol((trade_symbol_context or {}).get("execution_symbol", ""))
+                or (query_symbol or self.symbol or "")
+            ),
         )
         playbook, mode = self.engine.get_playbook(
             user_query=effective_query,

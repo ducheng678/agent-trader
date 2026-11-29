@@ -97,13 +97,20 @@ def live_context(**overrides):
 
 
 def test_request_built_from_live_context_is_valid_and_stamped():
-    context = live_context()
+    fetched_at = time.time() - 30.0
+    context = live_context(context_fetched_at=fetched_at)
     request = build_workflow_request(context, workflow_id="shadow-abc")
     assert request.trace_id == "trace-1" and request.active_symbol == "BTC"
     assert "_private" not in request.trigger_event
     assert len(request.recent_events) == 50
-    assert request.trade_symbol_context["observed_at"].startswith(
-        datetime.fromtimestamp(context.captured_at, tz=timezone.utc).isoformat()[:16])
+    # Stamped with the time the data was fetched, not the capture/decision time (review M1).
+    assert request.trade_symbol_context["observed_at"] == datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat()
+    assert request.trade_symbol_context["symbol_position"] == {"side": "flat", "size": 0.0}
+
+
+def test_request_without_a_fetch_time_stays_untimestamped():
+    request = build_workflow_request(live_context(), workflow_id="shadow-abc")
+    assert "observed_at" not in request.trade_symbol_context
 
 
 def test_existing_snapshot_timestamp_is_kept():
@@ -261,9 +268,18 @@ def test_governed_falls_back_to_shadow_in_relaxed_mode_without_the_section():
 
 
 def test_governed_allowed_with_a_released_section():
-    config = resolve_decision_source(STRICT, policy=FakePolicy({"convergence": {"decision_source": "governed",
-                                                                                "canary_fraction": 0.05}}))
+    env = {**STRICT, "MARKET_AGENT_HARNESS_HOST_FACTORY": "deployment.host:create_bindings"}
+    config = resolve_decision_source(env, policy=FakePolicy({"convergence": {"decision_source": "governed",
+                                                                             "canary_fraction": 0.05}}))
     assert config.source == "governed" and config.canary_fraction == 0.05
+
+
+def test_governed_refuses_to_start_in_strict_mode_without_harness_bindings():
+    section = FakePolicy({"convergence": {"decision_source": "governed", "canary_fraction": 0.05}})
+    with pytest.raises(ConvergenceConfigError, match="MARKET_AGENT_HARNESS_HOST_FACTORY"):
+        resolve_decision_source(STRICT, policy=section)
+    relaxed = resolve_decision_source(RELAXED, policy=section)
+    assert relaxed.source == "shadow" and "HARNESS" in relaxed.note
 
 
 def test_unknown_decision_source_is_refused():
@@ -304,9 +320,11 @@ def test_canary_fraction_scales_the_guard_limits():
     assert scaled.max_position_notional_to_equity == pytest.approx(0.3)
     assert scaled.max_order_notional_usd == pytest.approx(100.0)
     assert scaled.max_position_notional_usd == 0.0  # disabled stays disabled
-    assert scaled.daily_loss_limit_ratio == pytest.approx(0.003)
+    # Loss limits are account-wide and measured on account equity: never scaled (review M2).
+    assert scaled.daily_loss_limit_ratio == limits.daily_loss_limit_ratio
+    assert scaled.max_drawdown_ratio == limits.max_drawdown_ratio
     assert scaled.max_planned_loss_ratio == pytest.approx(0.001)
-    assert scaled.max_risk_orders_per_minute == limits.max_risk_orders_per_minute
+    assert scaled.max_risk_orders_per_minute == 1  # 6 * 0.1, floored at 1
     for bad in (0.0, -0.1, 1.01):
         with pytest.raises(ValueError):
             limits.scaled_for_canary(bad)
@@ -340,12 +358,17 @@ def test_governed_engine_fails_safe():
         return long_result(request)
 
     engine = GovernedDecisionEngine(SimpleNamespace(), runner, canary_fraction=0.1)
-    fresh = {"execution_symbol": "BTC", "display_name": "BTC", "current_price": 100.0}
+    fresh = {"execution_symbol": "BTC", "display_name": "BTC", "current_price": 100.0,
+             "observed_at": datetime.now(timezone.utc).isoformat()}
     playbook, _ = engine.get_playbook("q", [], "active_periodic_refresh", None, [], fresh, "BTC")
-    assert playbook.entry_plan.execute_now and playbook.entry_plan.action_decision.action == "long"
-    assert playbook.entry_plan.action_decision.suggested_notional_usd == 0.0  # size comes from code, not the model
+    # A direct (non-Harness) run is never executable (review H1): no kernel, gate or receipt.
+    assert playbook.entry_plan.execute_now is False and engine.active_intent is None
+    assert engine.last_call_debug["governed_outcome"] == "harness_bypassed" and len(runner_calls) == 1
     stale = {**fresh, "observed_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
     playbook, _ = engine.get_playbook("q", [], "active_periodic_refresh", None, [], stale, "BTC")
+    assert playbook.entry_plan.action_decision.action == "no_trade" and len(runner_calls) == 1
+    untimestamped = {"execution_symbol": "BTC", "display_name": "BTC", "current_price": 100.0}
+    playbook, _ = engine.get_playbook("q", [], "active_periodic_refresh", None, [], untimestamped, "BTC")
     assert playbook.entry_plan.action_decision.action == "no_trade" and len(runner_calls) == 1
     broken = GovernedDecisionEngine(SimpleNamespace(), lambda request: 1 / 0, canary_fraction=0.1)
     playbook, _ = broken.get_playbook("q", [], "active_periodic_refresh", None, [], fresh, "BTC")

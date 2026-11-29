@@ -15,9 +15,12 @@
     Allowed ONLY when the active security policy has a ``convergence`` section
     with ``decision_source: governed`` and ``canary_fraction`` in (0, 1].
     That section is in no preset: adding it changes the policy hash and needs
-    a person-approved policy release. In strict mode ``governed`` without the
-    section refuses to start; in relaxed mode it falls back to ``shadow`` with
-    a warning, so the governed workflow never trades by accident.
+    a person-approved policy release. It also needs the Harness host
+    bindings (``MARKET_AGENT_HARNESS_HOST_FACTORY``): governed intents run
+    through the Harness and carry a verified signed receipt. In strict mode
+    ``governed`` without the section or the bindings refuses to start; in
+    relaxed mode it falls back to ``shadow`` with a warning, so the governed
+    workflow never trades by accident.
 """
 
 from __future__ import annotations
@@ -69,6 +72,16 @@ class DecisionSourceConfig:
             "policy_hash": self.policy_hash,
             "note": self.note,
         }
+
+
+HARNESS_HOST_FACTORY_ENV = "MARKET_AGENT_HARNESS_HOST_FACTORY"
+
+
+def harness_host_factory_configured(env: Optional[Mapping[str, str]] = None) -> bool:
+    """The Harness host factory (``module:callable``) the governed runner needs is configured."""
+    source = os.environ if env is None else env
+    module, separator, attribute = str(source.get("MARKET_AGENT_HARNESS_HOST_FACTORY", "") or "").strip().rpartition(":")
+    return bool(separator and module and attribute)
 
 
 def requested_decision_source(env: Optional[Mapping[str, str]] = None) -> str:
@@ -137,6 +150,9 @@ def resolve_decision_source(
             fraction = _canary_fraction(section)
             if fraction is None:
                 problem = f"policy preset {preset} convergence.canary_fraction must be in (0, 1]"
+    if not problem and not harness_host_factory_configured(env):
+        problem = (f"{HARNESS_HOST_FACTORY_ENV} is not set; governed intents must run through the Harness "
+                   "(kernel, confidence gate, signed receipt)")
     if not problem:
         return DecisionSourceConfig(
             source=GOVERNED, canary_fraction=fraction, requested=requested,

@@ -35,7 +35,12 @@ from typing import Any, Callable, Dict, List, Optional
 
 from market_agent.convergence import decisions
 from market_agent.convergence.config import SHADOW, ShadowSettings
-from market_agent.convergence.request_builder import LiveContext, build_workflow_request, workflow_id_for
+from market_agent.convergence.request_builder import (
+    LiveContext,
+    build_workflow_request,
+    prepare_trade_context,
+    workflow_id_for,
+)
 from market_agent.convergence.runner import GovernedRun, Runner, normalise_run
 from market_agent.convergence.store import ComparisonStore, record_due_outcomes
 from market_agent.ops import structured_logging, trader_metrics
@@ -147,9 +152,15 @@ class ShadowBridge:
         price_of: Optional[Callable[[str], Optional[float]]] = None,
         clock: Callable[[], float] = time.time,
         decision_source: str = SHADOW,
+        snapshot_builder: Optional[Callable[[str], Any]] = None,
+        position_of: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
     ) -> None:
         self.settings = settings or ShadowSettings()
         self.runner = runner
+        # Built in the worker, never on the main loop: the AGT-02 market
+        # snapshot and the live position when the loop did not record one.
+        self.snapshot_builder = snapshot_builder
+        self.position_of = position_of
         self.store = store if store is not None else ComparisonStore(self.settings.store_path)
         self._journal = journal
         self.price_of = price_of
@@ -314,9 +325,34 @@ class ShadowBridge:
         return {"workflow_id": workflow_id, "status": status, "legacy": legacy, "governed": governed,
                 "comparison": comparison, "error": error}
 
+    def _prepared(self, context: LiveContext) -> tuple[Optional[Dict[str, Any]], str, bool]:
+        """The governed trade context, built exactly as the governed engine builds it (worker thread)."""
+        symbol = str(context.symbol or "").strip().upper()
+        if context.position is None and self.position_of is not None and symbol:
+            try:
+                position = self.position_of(symbol)
+            except Exception:
+                return None, "open_position_side_unknown", bool(context.has_live_position)
+            if position is None:  # unreadable side: the governed engine refuses too
+                return None, "open_position_side_unknown", bool(context.has_live_position)
+            context.position = position
+        snapshot = None
+        if self.snapshot_builder is not None and symbol:
+            try:
+                snapshot = self.snapshot_builder(symbol)
+            except Exception:
+                return None, "market_snapshot_failed", bool(context.has_live_position)
+        prepared, refusal, live, _ = prepare_trade_context(context, snapshot=snapshot)
+        return prepared, refusal, live
+
     def _run_governed(self, context: LiveContext, workflow_id: str) -> tuple[Optional[GovernedRun], str, str]:
         try:
-            request = build_workflow_request(context, workflow_id=workflow_id)
+            prepared, refusal, live = self._prepared(context)
+            if refusal:
+                # The governed engine refuses this context before running the workflow.
+                return None, refusal, ""
+            request = build_workflow_request(context, workflow_id=workflow_id, trade_symbol_context=prepared,
+                                             has_live_position=live)
         except Exception as exc:
             self._count("failed")
             return None, "invalid_request", f"{type(exc).__name__}: {exc}"[:500]

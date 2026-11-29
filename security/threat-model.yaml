@@ -111,8 +111,8 @@ controls:
     description: One trader per account and network (process lock); graceful shutdown
     implemented_by: [market_agent/execution/process_guard.py]
   C-DECISION-SOURCE:
-    description: DECISION_SOURCE switch; shadow runs the governed workflow with no execution path; governed needs a released policy convergence section and trades at canary-scaled guard limits
-    implemented_by: [market_agent/convergence/config.py, market_agent/convergence/bridge.py, market_agent/execution/risk_guard.py]
+    description: DECISION_SOURCE switch; shadow runs the governed workflow with no execution path and silent shadow-local approvals; governed needs a released policy convergence section and Harness host bindings, runs through the Harness, and executes only intents with a verified signed receipt before their short expiry, at canary-scaled exposure caps (loss limits stay account-wide)
+    implemented_by: [market_agent/convergence/config.py, market_agent/convergence/bridge.py, market_agent/convergence/governed.py, market_agent/convergence/intent.py, market_agent/convergence/runner.py, market_agent/execution/risk_guard.py]
   C-LIVE-LLM-RESILIENCE:
     description: Live-path provider error taxonomy, full-jitter retries, per-model breaker; cheaper fallback model for non-decision phases only
     implemented_by: [market_agent/tool_calling.py]
@@ -1068,12 +1068,17 @@ threats:
     surfaces:
       - "env:DECISION_SOURCE"
       - "env:SHADOW_*"
+      - "env:GOVERNED_INTENT_TTL_SECONDS"
       - "model:gpt-5.4-mini"
     controls: [C-DECISION-SOURCE, C-LIVE-LLM-RESILIENCE, C-SEC-POLICY, C-RISK-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_shadow_never_places_an_order_and_journals_both_sides
       - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_governed_refuses_to_start_in_strict_mode_without_the_policy_section
       - pytest:market_agent_test_bundle/tests/test_convergence_bridge.py::test_shadow_worker_cannot_block_the_main_loop
+      - pytest:market_agent_test_bundle/tests/test_review4_governed_paths.py::test_governed_intent_through_the_harness_has_a_verified_receipt_and_expires
+      - pytest:market_agent_test_bundle/tests/test_review4_governed_paths.py::test_harness_degraded_run_or_tampered_receipt_never_trades
+      - pytest:market_agent_test_bundle/tests/test_review4_governed_paths.py::test_governed_fails_closed_when_a_live_position_side_is_unknown
+      - pytest:market_agent_test_bundle/tests/test_review4_governed_paths.py::test_canary_does_not_halt_on_a_small_preexisting_account_drawdown
       - pytest:market_agent_test_bundle/tests/test_rel03_live_resilience.py::test_breaker_opens_on_a_timeout_storm_and_the_playbook_is_not_downgraded
       - pytest:market_agent_test_bundle/tests/test_chaos_suite.py
     gaps: ["governed mode translates only execute-now intents; observation scenarios become no-trade"]

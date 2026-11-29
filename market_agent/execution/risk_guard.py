@@ -81,10 +81,17 @@ class RiskLimits:
     def scaled_for_canary(self, fraction: float) -> "RiskLimits":
         """These limits shrunk to a canary ``fraction`` in (0, 1] (blueprint 12, stage 3).
 
-        Used only for intents from the governed workflow. Every exposure cap
-        and loss budget is multiplied by ``fraction``; leverage is floored at
-        1. A cap that is 0 (disabled) stays disabled, so the ratio caps still
-        bound the canary. Rate limits, halt and allowlist are unchanged.
+        Used only for intents from the governed workflow. Only the exposure
+        caps are scaled: leverage (floored at 1), position-to-equity, order
+        and position notional, the planned loss per trade and the count of
+        risk-increasing orders per minute (floored at 1). A cap that is 0
+        (disabled) stays disabled, so the ratio caps still bound the canary.
+
+        The daily-loss and drawdown limits are NOT scaled: the guard measures
+        them against the whole account's equity (day start and peak), so a
+        canary-scaled ratio would halt the entire trader on account-level
+        moves that have nothing to do with the canary. They stay the
+        account-wide limits. Halt and allowlist are unchanged.
         """
         value = float(fraction)
         if not 0.0 < value <= 1.0:
@@ -101,9 +108,10 @@ class RiskLimits:
             max_position_notional_to_equity=shrink(self.max_position_notional_to_equity),
             max_order_notional_usd=shrink(self.max_order_notional_usd),
             max_position_notional_usd=shrink(self.max_position_notional_usd),
-            daily_loss_limit_ratio=shrink(self.daily_loss_limit_ratio),
-            max_drawdown_ratio=shrink(self.max_drawdown_ratio),
             max_planned_loss_ratio=shrink(self.max_planned_loss_ratio),
+            max_risk_orders_per_minute=(
+                max(1, int(self.max_risk_orders_per_minute * value)) if self.max_risk_orders_per_minute > 0 else 0
+            ),
         )
 
 
