@@ -43,7 +43,7 @@ from market_agent.convergence.request_builder import (
 )
 from market_agent.convergence.runner import GovernedRun, Runner, normalise_run
 from market_agent.convergence.store import ComparisonStore, record_due_outcomes
-from market_agent.ops import budget_ledger, structured_logging, trader_metrics
+from market_agent.ops import budget_ledger, rate_limit, structured_logging, trader_metrics
 from market_agent.ops.replay import capture as replay_capture
 from market_agent.utils import safe_float
 
@@ -181,7 +181,7 @@ class ShadowBridge:
         self.stats: Dict[str, int] = {
             "submitted": 0, "dropped_queue_full": 0, "dropped_stopped": 0, "processed": 0, "completed": 0,
             "failed": 0, "timeouts": 0, "budget_skipped": 0, "breaker_skipped": 0, "journal_failures": 0,
-            "store_failures": 0,
+            "store_failures": 0, "fanout_dropped": 0,
         }
         self._pending = 0
 
@@ -296,8 +296,16 @@ class ShadowBridge:
             elif not self.breaker.allow():
                 status = "runner_breaker_open"
                 self._count("breaker_skipped")
+            elif not rate_limit.enter_fanout("governed_decisions"):
+                # REL-07: concurrent governed decisions are capped process-wide;
+                # a job that finds no slot in the bounded wait is dropped and counted.
+                status = "fanout_dropped"
+                self._count("fanout_dropped")
             else:
-                run, status, error = self._run_governed(context, workflow_id, prepared_out=prepared_out)
+                try:
+                    run, status, error = self._run_governed(context, workflow_id, prepared_out=prepared_out)
+                finally:
+                    rate_limit.leave_fanout("governed_decisions")
             features: Dict[str, Any] = {}
             if run is not None:
                 governed = decisions.governed_decision_from_result(run.result, symbol=symbol)

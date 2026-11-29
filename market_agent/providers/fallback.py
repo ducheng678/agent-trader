@@ -118,11 +118,19 @@ class ProviderRouter:
     ``budget_path``. A refusal raises
     :class:`~market_agent.ops.budget_ledger.BudgetExhaustedError`, which is
     not a :class:`ProviderError`: no fallback serves it, the caller fails.
+
+    Every attempt also takes the model's REL-07 request and token buckets
+    (``rate_limits``, default the process registry) and opens an OBS-02
+    ``model.call`` span. A rate-limit refusal is a retryable
+    :class:`ProviderError`, like a provider 429.
     """
 
     def __init__(self, adapters: Mapping[str, ProviderAdapter], *, policy: ModelPolicy | None = None,
-                 budgeted: bool = False, budget_path: str = "provider", budget_tenant: str | None = None) -> None:
+                 budgeted: bool = False, budget_path: str = "provider", budget_tenant: str | None = None,
+                 rate_limits: Any = None) -> None:
         self._adapters = dict(adapters)
+        # REL-07: a :class:`market_agent.ops.rate_limit.RateLimitRegistry`; default the process one.
+        self._rate_limits = rate_limits
         self._policy = policy
         self.budgeted = bool(budgeted)
         self.budget_path = budget_path
@@ -132,6 +140,14 @@ class ProviderRouter:
     def policy(self) -> ModelPolicy:
         return self._policy or model_policy()
 
+    @property
+    def rate_limits(self) -> Any:
+        if self._rate_limits is None:
+            from market_agent.ops import rate_limit
+
+            return rate_limit.default_registry()
+        return self._rate_limits
+
     def adapter_for(self, model_id: str) -> ProviderAdapter:
         provider = self.policy.model(model_id).provider
         adapter = self._adapters.get(provider)
@@ -140,7 +156,28 @@ class ProviderRouter:
         return adapter
 
     def _attempt(self, request: ModelRequest, *, agent: str) -> ModelResponse:
+        """One attempt: REL-07 rate limits, an OBS-02 ``model.call`` span, then the (budgeted) call."""
+        from market_agent.ops import rate_limit, tracing
+
         adapter = self.adapter_for(request.model)
+        provider = str(getattr(adapter, "name", "") or self.policy.model(request.model).provider)
+        tokens = estimate_text_tokens(request.system, request.user) + request.max_output_tokens
+        with tracing.model_call_span(provider=provider, model=request.model,
+                                     phase=agent or str(request.metadata.get("agent", "") or "")) as span:
+            try:
+                with self.rate_limits.model_call(provider, request.model, tokens=tokens):
+                    response = self._budgeted_attempt(adapter, request, agent=agent)
+            except rate_limit.RateLimitExceededError as error:
+                span.set_outcome("rate_limited")
+                # Classified like a provider 429: retryable, so fallbacks and breakers treat it so.
+                raise ProviderError(f"{provider} request refused by the client rate limit: {error}",
+                                    provider=provider, retryable=True) from error
+            span.record_usage(input_tokens=response.input_tokens, output_tokens=response.output_tokens,
+                              cached_input_tokens=response.cached_input_tokens)
+            span.set_outcome("success", **{"gen_ai.response.model": response.model})
+            return response
+
+    def _budgeted_attempt(self, adapter: ProviderAdapter, request: ModelRequest, *, agent: str) -> ModelResponse:
         if not self.budgeted:
             return adapter.complete(request)
         from market_agent.ops import budget_ledger

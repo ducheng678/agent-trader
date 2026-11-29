@@ -85,6 +85,9 @@ controls:
   C-BUDGET:
     description: Per-node model, attempt, token, tool-call and cost caps; shared request, tenant, daily and global budgets (OBS-05) on the live, governed, shadow, approval and backend task-queue paths
     implemented_by: [market_agent/workflow_model_routing.py, market_agent/workflow_budget.py, market_agent/ops/budget_ledger.py]
+  C-RATE-LIMIT:
+    description: Client-side requests and tokens per minute per provider and model, a concurrent-call cap, exchange weight lanes with a never-refused protective lane for exits, stops and cancels, a per-poll event cap and a governed-decision fan-out cap (REL-07); bounded waits, then a retryable 429-like refusal
+    implemented_by: [market_agent/ops/rate_limit.py, market_agent/execution/gateway/exchange_lanes.py, config/model_policy.json]
   C-LOOP-GUARD:
     description: Loop guard and circuit breaker around model calls
     implemented_by: [market_agent/workflow_loop_guard.py, market_agent/workflow_circuit_breaker.py]
@@ -466,6 +469,7 @@ threats:
       - "dep:eth-utils==*"
       - "dep:fastapi==*"
       - "dep:fonttools==*"
+      - "dep:googleapis-common-protos==*"
       - "dep:h11==*"
       - "dep:hexbytes==*"
       - "dep:httpcore2==*"
@@ -512,12 +516,20 @@ threats:
       - "dep:openai==*"
       - "dep:openpyxl==*"
       - "dep:opentelemetry-api==*"
+      - "dep:opentelemetry-exporter-http-transport==*"
+      - "dep:opentelemetry-exporter-otlp-common==*"
+      - "dep:opentelemetry-exporter-otlp-proto-common==*"
+      - "dep:opentelemetry-exporter-otlp-proto-http==*"
+      - "dep:opentelemetry-proto==*"
+      - "dep:opentelemetry-sdk==*"
+      - "dep:opentelemetry-semantic-conventions==*"
       - "dep:orjson==*"
       - "dep:ormsgpack==*"
       - "dep:packaging==*"
       - "dep:parsimonious==*"
       - "dep:pillow==*"
       - "dep:pluggy==*"
+      - "dep:protobuf==*"
       - "dep:psycopg-binary==*"
       - "dep:psycopg==*"
       - "dep:pycparser==*"
@@ -726,10 +738,14 @@ threats:
     title: Exception text or secrets returned by an API or written to logs
     # OBS-06: the decision replay capture (event text, model answers) and the
     # replay report are redacted on write and on output.
-    surfaces: ["route:backend:*", "route:web_trade:*", "env:DECISION_REPLAY_CAPTURE_PATH", "env:DECISION_REPLAY_LOG_PATHS"]
+    # OBS-02: span attributes exported to the OTLP collector pass the same redaction.
+    surfaces: ["route:backend:*", "route:web_trade:*", "env:DECISION_REPLAY_CAPTURE_PATH", "env:DECISION_REPLAY_LOG_PATHS",
+               "env:OTEL_EXPORTER_OTLP_ENDPOINT", "env:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "env:OTEL_SDK_DISABLED",
+               "env:OTEL_SERVICE_NAME", "env:OTEL_TRACES_EXPORTER"]
     controls: [C-REDACTION, C-API-AUTH]
     tests:
       - pytest:market_agent_test_bundle/tests/test_review1_pkg_structured_logging.py
+      - pytest:market_agent_test_bundle/tests/test_obs02_tracing.py::test_attributes_are_redacted
       - pytest:market_agent_test_bundle/tests/test_obs06_replay.py
       - pytest:web_trade/backend/tests/test_api.py::test_api_exposes_account_history_without_real_address
     gaps: ["SEC-11 one redaction filter on every API response"]
@@ -840,7 +856,8 @@ threats:
       - "env:*BUDGET*"
       - "env:LLM_LIVE_RESERVED_USD"
       - "env:OPENAI_*"
-    controls: [C-BUDGET, C-LOOP-GUARD]
+      - "env:RATE_LIMITS_ENABLED"
+    controls: [C-BUDGET, C-LOOP-GUARD, C-RATE-LIMIT]
     tests:
       - pytest:market_agent_test_bundle/tests/test_workflow_budget_routing.py
       - pytest:market_agent_test_bundle/tests/test_obs05_budgets.py
@@ -849,7 +866,8 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_review5_provider_routing.py
       - pytest:market_agent_test_bundle/tests/test_workflow_loop_guard.py
       - pytest:market_agent_test_bundle/tests/test_workflow_circuit_breaker.py
-    gaps: ["SEC-08 watcher and model rate limits (policy rate_limits is data only)"]
+      - pytest:market_agent_test_bundle/tests/test_rel07_rate_limits.py
+    gaps: ["SEC-08 watcher rate limits; REL-07 model and exchange limits are configured defaults, not verified provider limits"]
     owner: trading-security
     reviewed: 2026-11-28
   - id: T-DOS-02

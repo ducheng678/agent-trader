@@ -14,7 +14,7 @@ policy change needs a new evaluation report like a prompt change.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from hashlib import sha256
@@ -78,6 +78,12 @@ class ModelEntry:
         return bool(value)
 
     @property
+    def rate_limits(self) -> Mapping[str, Any]:
+        """The entry's ``rate_limits`` (REL-07: configured defaults, not verified provider limits)."""
+        value = self.raw.get("rate_limits") or {}
+        return value if isinstance(value, Mapping) else {}
+
+    @property
     def accepts_temperature(self) -> bool:
         """False for models that reject sampling parameters; the adapters then never send them."""
         return self.capability("temperature")
@@ -96,6 +102,9 @@ class ModelPolicy:
     live: Mapping[str, Any]
     security: Mapping[str, Any]
     web_search_price_per_1k: Decimal
+    # REL-07: the top-level ``rate_limits`` block (burst fraction, default model
+    # limits, fan-out caps, exchange weights). Configured defaults, unverified.
+    rate_limits: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     def model(self, model_id: str) -> ModelEntry:
         try:
@@ -143,6 +152,24 @@ def _decimal(value: Any, where: str) -> Decimal:
     return number
 
 
+_RATE_LIMIT_FIELDS = frozenset({"requests_per_minute", "tokens_per_minute", "max_concurrent"})
+
+
+def _check_rate_limits(value: Any, where: str) -> None:
+    """A ``rate_limits`` object: positive numbers for the limit fields it sets (REL-07)."""
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        raise ModelPolicyError(f"{where} must be an object")
+    for name in _RATE_LIMIT_FIELDS & set(value):
+        number = value[name]
+        if isinstance(number, bool) or not isinstance(number, (int, float)) or not number > 0:
+            raise ModelPolicyError(f"{where}.{name} must be a positive number")
+    wait = value.get("max_wait_seconds", 0)
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
+        raise ModelPolicyError(f"{where}.max_wait_seconds must be a non-negative number")
+
+
 def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> ModelPolicy:
     if content.get("schema_version") != SCHEMA_VERSION:
         raise ModelPolicyError("model policy schema is not supported")
@@ -176,6 +203,7 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
         effort = entry.get("effort")
         if effort is not None and effort != "env" and effort not in _EFFORTS:
             raise ModelPolicyError(f"model {model_id} effort is invalid")
+        _check_rate_limits(entry.get("rate_limits"), f"model {model_id} rate_limits")
         capabilities = entry.get("capabilities", {})
         if not isinstance(capabilities, dict) or any(type(value) is not bool for value in capabilities.values()):
             raise ModelPolicyError(f"model {model_id} capabilities must be boolean flags")
@@ -203,6 +231,10 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
     for name in SECURITY_MODEL_KEYS:
         if security.get(name) and security[name] not in models:
             raise ModelPolicyError(f"security {name} is not in the model policy")
+    rate_limits = content.get("rate_limits") or {}
+    if not isinstance(rate_limits, dict):
+        raise ModelPolicyError("model policy rate_limits must be an object")
+    _check_rate_limits(rate_limits.get("default_model"), "rate_limits.default_model")
     embedding = workflow.get("embedding_model")
     if embedding not in models:
         raise ModelPolicyError("workflow embedding model is not in the model policy")
@@ -215,6 +247,7 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
         embedding_model=str(embedding), live=MappingProxyType(dict(live)),
         security=MappingProxyType(dict(security)),
         web_search_price_per_1k=_decimal(tool.get("price_usd_per_1k_calls", "0"), "web search price"),
+        rate_limits=MappingProxyType(dict(rate_limits)),
     )
 
 
