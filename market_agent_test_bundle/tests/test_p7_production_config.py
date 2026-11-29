@@ -40,6 +40,8 @@ NEEDS_A_PERSON: tuple[tuple[str, str, str], ...] = (
      "put WORKFLOW_APPROVAL_WEBHOOK_SECRET in backend.secrets.env and point the URL at the approvers' webhook"),
     ("backend_secrets", r"MARKET_AGENT_(POSTGRES_DSN|ADMIN_CAPABILITY_SECRET) must be set in backend.secrets.env",
      "fill /etc/agent-trader/backend.secrets.env"),
+    ("risk_limits_from_policy", r"release \w+ is not signed: .*UNSIGNED: placeholder",
+     "sign the preset's release in security/policy/releases.json (author, and a distinct second_approver for live)"),
     ("signer_startup_problems", r"HL_SIGNER=remote: the signer at .* is unavailable",
      "start agent-trader-signer (key installed, HL_SIGNER_ALLOWED_UIDS set) before the trader"),
 )
@@ -283,7 +285,7 @@ def test_production_go_live_needs_only_people(tmp_path, apply_env):
     apply_env(env)
     found = _run(startup_checks(env))
     assert _unexpected(found) == {}, json.dumps(_unexpected(found), indent=1)
-    assert "signer_startup_problems" in _needs_person(found)
+    assert {"signer_startup_problems", "risk_limits_from_policy"} <= _needs_person(found)
 
 
 def test_staging_overlay_starts_with_the_remote_signer(tmp_path, apply_env):
