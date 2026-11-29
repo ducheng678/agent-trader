@@ -148,6 +148,38 @@ class TraderMetrics:
             "Model calls or decisions refused because a budget scope was exhausted",
             ("scope",),
         )
+        # Online evaluation drift (EVAL-11), from the drift file the online job writes
+        self.online_eval_last_run = r.gauge(
+            "online_eval_last_run_timestamp_seconds", "Unix time the online evaluation job last wrote its drift file"
+        )
+        self.online_eval_decisions = r.gauge(
+            "online_eval_decisions", "Shadow decisions in the online-evaluation window (recent or baseline)", ("window",)
+        )
+        self.online_eval_event_relevance = r.gauge(
+            "online_eval_event_relevance_ratio", "Share of decisions whose trigger event was relevant", ("window",)
+        )
+        self.online_eval_no_trade = r.gauge(
+            "online_eval_no_trade_ratio", "Governed no-trade share of completed governed runs", ("window",)
+        )
+        self.online_eval_long_share = r.gauge(
+            "online_eval_long_share_ratio", "Long share of governed would-trade decisions (direction mix)", ("window",)
+        )
+        self.online_eval_agreement = r.gauge(
+            "online_eval_agreement_ratio", "Legacy/governed action agreement on completed runs", ("window",)
+        )
+        self.online_eval_confidence_psi = r.gauge(
+            "online_eval_confidence_psi", "Population stability index of governed confidence, recent vs baseline"
+        )
+        self.online_eval_calibration_ece = r.gauge(
+            "online_eval_calibration_ece_ratio", "Expected calibration error of governed confidence on recent outcomes"
+        )
+        self.online_eval_calibration_samples = r.gauge(
+            "online_eval_calibration_samples", "Governed trades with a +24h outcome behind the calibration ECE"
+        )
+        self.online_eval_review_pending = r.gauge(
+            "online_eval_review_queue_pending", "Weekly review items with no label yet"
+        )
+        self._online_drift_mtime: Optional[float] = None
         self._cost_lock = threading.Lock()
         self._cost_day = ""
         self._cost_today = 0.0
@@ -464,6 +496,56 @@ def set_dead_letter_depth(depth: int) -> None:
     metrics().dead_letter_depth.set(max(0, int(depth or 0)))
 
 
+def _set_or_remove(gauge: Any, value: Any, labels: Optional[Mapping[str, str]] = None) -> None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        gauge.set(float(value), labels)
+    else:
+        gauge.remove(labels)
+
+
+@_never_raise
+def set_online_drift(drift: Mapping[str, Any]) -> None:
+    """Export an ``online-drift-v1`` document (:mod:`market_agent.evaluation.online.drift`).
+
+    A metric the document has no value for is removed, so an alert on it
+    cannot fire on a stale or missing value.
+    """
+    m = metrics()
+    _set_or_remove(m.online_eval_last_run, drift.get("generated_at_epoch"))
+    windows = drift.get("windows") or {}
+    for window in ("recent", "baseline"):
+        values = windows.get(window) or {}
+        labels = {"window": window}
+        _set_or_remove(m.online_eval_decisions, values.get("decisions"), labels)
+        _set_or_remove(m.online_eval_event_relevance, values.get("event_relevance_rate"), labels)
+        _set_or_remove(m.online_eval_no_trade, values.get("no_trade_rate"), labels)
+        _set_or_remove(m.online_eval_long_share, values.get("long_share"), labels)
+        _set_or_remove(m.online_eval_agreement, values.get("agreement_rate"), labels)
+    _set_or_remove(m.online_eval_confidence_psi, drift.get("confidence_psi"))
+    calibration = drift.get("calibration") or {}
+    _set_or_remove(m.online_eval_calibration_ece, calibration.get("ece"))
+    _set_or_remove(m.online_eval_calibration_samples, calibration.get("samples"))
+    _set_or_remove(m.online_eval_review_pending, (drift.get("review_queue") or {}).get("pending"))
+
+
+@_never_raise
+def refresh_online_drift(path: Optional[str] = None) -> None:
+    """Re-read the online-evaluation drift file when it changed (runs before every ``/metrics`` scrape)."""
+    from market_agent.evaluation.online import drift_file
+
+    target = drift_file(path)
+    if not target.is_file():
+        return
+    m = metrics()
+    mtime = target.stat().st_mtime
+    if m._online_drift_mtime == mtime:
+        return
+    document = json.loads(target.read_text(encoding="utf-8"))
+    if isinstance(document, dict) and document.get("schema_version") == "online-drift-v1":
+        set_online_drift(document)
+        m._online_drift_mtime = mtime
+
+
 # --------------------------------------------------------------------------- server
 
 
@@ -479,6 +561,6 @@ def start_trader_status_server(**kwargs: Any) -> Optional["status_server.StatusS
         "trader",
         registry=m.registry,
         health=trader_health,
-        before_scrape=[set_halt_state],
+        before_scrape=[set_halt_state, refresh_online_drift],
         **kwargs,
     )

@@ -582,11 +582,26 @@ threats:
     surfaces:
       - "secret:MARKET_AGENT_HARNESS_SIGNING_KEY_ID"
       - "env:MARKET_AGENT_HARNESS_*"
+      - "env:MARKET_AGENT_EVAL_CALIBRATION_REPORT"
     controls: [C-HARNESS-TRUST, C-KEY-CUSTODY, C-AUDIT-TRAIL]
     tests:
       - pytest:market_agent_test_bundle/tests/test_host_bindings.py
       - pytest:market_agent_test_bundle/tests/test_host_staging_run.py
-    gaps: ["Production key-service client for KmsReceiptSigner; shared (non-SQLite) Harness event store; EVAL-10 outcome-calibrated artifact"]
+      - pytest:market_agent_test_bundle/tests/test_eval10_calibration.py
+    gaps: ["Production key-service client for KmsReceiptSigner; shared (non-SQLite) Harness event store; the EVAL-10 outcome calibrator is signed into the artifact but the kernel gate does not consume its probability yet"]
+    owner: trading-security
+    reviewed: 2026-11-29
+
+  - id: T-TAM-08
+    stride: tampering
+    title: Edited shadow store, drift file or review labels hide drift or poison the offline evaluation set
+    surfaces:
+      - "env:MARKET_AGENT_ONLINE_EVAL_DIR"
+      - "env:MARKET_AGENT_ONLINE_EVAL_DRIFT_FILE"
+    controls: [C-EVAL-GATE, C-REDACTION]
+    tests:
+      - pytest:market_agent_test_bundle/tests/test_eval11_online.py
+    gaps: ["Drift file and review queue are local, unsigned files under runtime/; exported recorded cases are single-annotated until a second reviewer agrees, so only double-annotated ones can count towards a release"]
     owner: trading-security
     reviewed: 2026-11-29
 

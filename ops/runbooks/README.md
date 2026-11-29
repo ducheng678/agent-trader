@@ -28,6 +28,7 @@ One runbook per alert in `ops/alerts/agent-trader.rules.yml`.
 | SecurityBlockRateAboveBaseline | warning / critical | [security-verdicts.md](security-verdicts.md) |
 | SecurityDeniedCapabilityBurst | warning / critical | [security-verdicts.md](security-verdicts.md) |
 | DeadLetterStreamNotEmpty | warning | [dead-letter.md](dead-letter.md) |
+| OnlineEvalJobStale, OnlineEvalConfidenceDrift, OnlineEvalNoTradeRateDrift, OnlineEvalAgreementRateDrop, OnlineEvalEventRelevanceDrift, OnlineEvalDirectionMixDrift, OnlineEvalCalibrationErrorHigh, OnlineReviewQueueBacklog (`online-evaluation.rules.yml`) | warning | [online-evaluation.md](online-evaluation.md) |
 
 ## Common tools
 

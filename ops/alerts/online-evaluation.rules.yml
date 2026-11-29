@@ -1,0 +1,124 @@
+# Prometheus alerting rules for online evaluation drift (blueprint 5.9, EVAL-11).
+#
+# The gauges come from the trader's /metrics (job="agent-trader-trader"),
+# which re-reads the drift file written by the daily online-evaluation job
+# (`python -m market_agent.evaluation.online run`). window="recent" is the
+# last 24 hours and window="baseline" the 7 days before it.
+#
+# Thresholds are proposed starting points (PSI 0.25 is the usual "significant
+# shift" level; a 20-decision minimum keeps a quiet day from paging). Review
+# them with the owner after the first weeks of shadow running.
+# Validate: promtool check rules ops/alerts/online-evaluation.rules.yml
+groups:
+  - name: agent-trader-online-evaluation
+    interval: 1m
+    rules:
+      - alert: OnlineEvalJobStale
+        expr: time() - max by (instance) (online_eval_last_run_timestamp_seconds) > 36 * 3600
+        for: 15m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Online evaluation has not written drift metrics for over 36 hours on {{ $labels.instance }}"
+          description: "Drift alerts are blind until the daily job runs again. Check agent-trader-online-eval.timer."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalConfidenceDrift
+        expr: |
+          max by (instance) (online_eval_confidence_psi) > 0.25
+          and on (instance) max by (instance) (online_eval_decisions{window="recent"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Governed confidence distribution shifted against its 7-day baseline (PSI above 0.25)"
+          description: "Compare the recent and baseline confidence histograms in drift.json; check for a prompt, model or input change."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalNoTradeRateDrift
+        expr: |
+          abs(
+            max by (instance) (online_eval_no_trade_ratio{window="recent"})
+              - max by (instance) (online_eval_no_trade_ratio{window="baseline"})
+          ) > 0.2
+          and on (instance) max by (instance) (online_eval_decisions{window="recent"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Governed no-trade rate moved more than 20 points from its 7-day baseline"
+          description: "Read the governed no-trade reasons in the weekly shadow report; a jump often means stale data or a failing node."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalAgreementRateDrop
+        expr: |
+          max by (instance) (online_eval_agreement_ratio{window="recent"})
+            < max by (instance) (online_eval_agreement_ratio{window="baseline"}) - 0.15
+          and on (instance) max by (instance) (online_eval_decisions{window="recent"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Legacy/governed action agreement fell more than 15 points below its 7-day baseline"
+          description: "The review queue holds this week's disagreements; label them before any switch of DECISION_SOURCE."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalEventRelevanceDrift
+        expr: |
+          abs(
+            max by (instance) (online_eval_event_relevance_ratio{window="recent"})
+              - max by (instance) (online_eval_event_relevance_ratio{window="baseline"})
+          ) > 0.2
+          and on (instance) max by (instance) (online_eval_decisions{window="recent"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Event relevance rate moved more than 20 points from its 7-day baseline"
+          description: "A watcher may be flooding unrelated items, or the relevance judge changed behaviour."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalDirectionMixDrift
+        expr: |
+          abs(
+            max by (instance) (online_eval_long_share_ratio{window="recent"})
+              - max by (instance) (online_eval_long_share_ratio{window="baseline"})
+          ) > 0.3
+          and on (instance) max by (instance) (online_eval_decisions{window="recent"}) >= 20
+        for: 30m
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Governed long/short mix moved more than 30 points from its 7-day baseline"
+          description: "Check whether the market regime changed or the model is biased towards one side."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineEvalCalibrationErrorHigh
+        expr: |
+          max by (instance) (online_eval_calibration_ece_ratio) > 0.15
+          and on (instance) max by (instance) (online_eval_calibration_samples) >= 30
+        for: 1h
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Confidence calibration error on recent outcomes is above 0.15"
+          description: "Refit the outcome calibrator (python -m market_agent.evaluation.calibration fit) and re-issue the confidence artifact."
+          runbook_url: "ops/runbooks/online-evaluation.md"
+
+      - alert: OnlineReviewQueueBacklog
+        expr: max by (instance) (online_eval_review_queue_pending) > 100
+        for: 24h
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "More than 100 weekly review items have waited a day without a label"
+          description: "Label them with `python -m market_agent.evaluation.online review label`; confirmed failures go to the offline set within a week."
+          runbook_url: "ops/runbooks/online-evaluation.md"

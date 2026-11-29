@@ -1,0 +1,14 @@
+# Runs agent-trader-online-eval.service once a day.
+#   sudo install -m 0644 deploy/systemd/agent-trader-online-eval.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-online-eval.timer
+
+[Unit]
+Description=agent-trader online evaluation, daily
+
+[Timer]
+OnCalendar=*-*-* 03:17:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

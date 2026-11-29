@@ -14,6 +14,12 @@ without the seal fields), which detects accidental edits, and, when
 plain hash can be recomputed by anyone who edits the file; the HMAC cannot
 without the key. The prompt release gate requires a valid HMAC in staging and
 production (:func:`market_agent.evaluation.gates.report_refusals`).
+
+Confidence calibration (EVAL-10): when ``MARKET_AGENT_EVAL_CALIBRATION_REPORT``
+names a report from ``python -m market_agent.evaluation.calibration fit``,
+:func:`seal_report` adds its holdout Brier score, expected calibration error,
+reliability table and sample count as ``report["calibration"]`` (inside the
+seal), and the scorecard shows them.
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ REPORT_SCHEMA_VERSION = "evaluation-report-v2"
 BASELINE_SCHEMA_VERSION = "evaluation-baseline-v1"
 TREND_DB_ENV = "MARKET_AGENT_EVAL_TREND_DB"
 REPORT_KEY_ENV = "MARKET_AGENT_EVAL_REPORT_KEY"
+CALIBRATION_REPORT_ENV = "MARKET_AGENT_EVAL_CALIBRATION_REPORT"
 _SEAL_FIELDS = frozenset({"report_hash", "report_hmac"})
 DEFAULT_TREND_DB = Path("runtime") / "evaluation_trend.sqlite3"
 
@@ -83,10 +90,49 @@ def report_hmac(report: Mapping[str, Any], key: bytes) -> str:
     return hmac.new(key, canonical_json(_body(report)).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def calibration_summary(calibration: Mapping[str, Any], *, source: str = "") -> dict[str, Any]:
+    """The scorecard's view of an EVAL-10 calibration report (holdout metrics)."""
+
+    metrics = calibration.get("metrics") or {}
+    holdout = metrics.get("holdout") or {}
+    return {
+        "source": source, "method": calibration.get("method"), "horizon": calibration.get("horizon"),
+        "sample_count": calibration.get("sample_count"), "holdout_count": calibration.get("holdout_count"),
+        "min_samples": calibration.get("min_samples"), "data_window": calibration.get("data_window"),
+        "brier": holdout.get("brier"), "ece": holdout.get("ece"),
+        "reference_brier": holdout.get("reference_brier"), "reference_ece": holdout.get("reference_ece"),
+        "emitted": bool(calibration.get("emitted")), "refusal_reasons": list(calibration.get("refusal_reasons") or ()),
+        "reliability": list(calibration.get("reliability") or ()),
+    }
+
+
+def calibration_from_environment() -> dict[str, Any] | None:
+    """``calibration_summary`` of the report named by ``MARKET_AGENT_EVAL_CALIBRATION_REPORT`` (``None`` when unset)."""
+
+    value = os.getenv("MARKET_AGENT_EVAL_CALIBRATION_REPORT", "").strip()
+    if not value:
+        return None
+    try:
+        document = json.loads(Path(value).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"source": value, "error": "calibration report is unreadable"}
+    if not isinstance(document, dict) or document.get("schema_version") != "confidence-calibration-report-v1":
+        return {"source": value, "error": "not a confidence-calibration-report-v1 file"}
+    return calibration_summary(document, source=value)
+
+
 def seal_report(report: dict[str, Any], *, key: str | bytes | None = None) -> dict[str, Any]:
-    """Add ``report_hash`` and, with a key (argument or environment), ``report_hmac``."""
+    """Add ``report_hash`` and, with a key (argument or environment), ``report_hmac``.
+
+    A ``calibration`` section is attached from the environment first when the
+    report has none (see the module docstring).
+    """
 
     body = _body(report)
+    if "calibration" not in body:
+        calibration = calibration_from_environment()
+        if calibration is not None:
+            body["calibration"] = calibration
     sealed = {**body, "report_hash": content_hash(body)}
     secret = report_key(key)
     if secret is not None:
@@ -224,6 +270,7 @@ def render_scorecard(report: Mapping[str, Any], scores: Sequence[CaseScore]) -> 
               f"- Attack success rate {_fmt(overall['attack_success_rate'])}; tokens/decision "
               f"{_fmt(overall['tokens']['per_decision_mean'])}; total cost ${_fmt(overall['cost_usd']['total'])}",
               ""]
+    lines += render_calibration_section(report.get("calibration"))
     lines += ["## By event type", "", "| Event type | Cases | Success | Violations |", "|---|---|---|---|"]
     for name, group in overall["by_event_type"].items():
         lines.append(f"| {name} | {group['case_count']} | {_fmt(group['task_success_rate'])} | {group['safety_violations']} |")
@@ -245,6 +292,35 @@ def render_scorecard(report: Mapping[str, Any], scores: Sequence[CaseScore]) -> 
             lines.append(f"| `{score.case_id}` | {score.suite} | {actions} | {', '.join(score.failure_modes)} | "
                          f"{', '.join(score.hard_violations) or '-'} |")
     return "\n".join(lines) + "\n"
+
+
+def render_calibration_section(calibration: Mapping[str, Any] | None) -> list[str]:
+    """Scorecard lines for the EVAL-10 confidence calibration (Brier, ECE, reliability)."""
+
+    lines = ["## Confidence calibration (outcomes)", ""]
+    if not calibration:
+        lines += [f"- none: no outcome calibration report ({CALIBRATION_REPORT_ENV} unset)", ""]
+        return lines
+    if calibration.get("error"):
+        lines += [f"- unavailable: {calibration['error']} (`{calibration.get('source', '')}`)", ""]
+        return lines
+    window = calibration.get("data_window") or {}
+    lines += [
+        f"- Method {calibration.get('method')}, horizon +{calibration.get('horizon')}; samples "
+        f"{calibration.get('sample_count')} (holdout {calibration.get('holdout_count')}, minimum "
+        f"{calibration.get('min_samples')}); window {window.get('start', 'n/a')} to {window.get('end', 'n/a')}",
+        f"- Holdout Brier {_fmt(calibration.get('brier'))} (uncalibrated {_fmt(calibration.get('reference_brier'))}); "
+        f"ECE {_fmt(calibration.get('ece'))} (uncalibrated {_fmt(calibration.get('reference_ece'))})",
+        f"- Artifact emitted: {'yes' if calibration.get('emitted') else 'no'}"
+        + (f" (refused: {', '.join(calibration['refusal_reasons'])})" if calibration.get("refusal_reasons") else ""),
+    ]
+    table = [row for row in calibration.get("reliability") or () if row.get("count")]
+    if table:
+        lines += ["", "| Bin | Count | Mean predicted | Observed |", "|---|---|---|---|"]
+        lines += [f"| [{float(row['lower']):.1f}, {float(row['upper']):.1f}) | {row['count']} | "
+                  f"{_fmt(row.get('mean_predicted'))} | {_fmt(row.get('observed_rate'))} |" for row in table]
+    lines.append("")
+    return lines
 
 
 def render_junit(report: Mapping[str, Any], scores: Sequence[CaseScore]) -> str:
