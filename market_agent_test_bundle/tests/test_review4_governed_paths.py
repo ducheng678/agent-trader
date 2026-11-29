@@ -135,8 +135,9 @@ def _snapshot(as_of: float, *, mid: float = 100.0) -> MarketSnapshot:
               SourcedValue("funding_rate_last", 0.0001, "hyperliquid.fundingHistory", as_of - 3 * 3600))
     from market_agent.data.snapshot import _cross_check
 
-    cross, conflicts = _cross_check(values, 25.0)
-    return MarketSnapshot(symbol="BTC", built_at=as_of, values=values, conflicts=conflicts, cross_check=cross)
+    cross, conflicts, sources = _cross_check(values, 25.0)
+    return MarketSnapshot(symbol="BTC", built_at=as_of, values=values, conflicts=conflicts, cross_check=cross,
+                          cross_check_sources=sources)
 
 
 def test_governed_engine_prices_from_the_hyperliquid_snapshot_with_its_real_age():
