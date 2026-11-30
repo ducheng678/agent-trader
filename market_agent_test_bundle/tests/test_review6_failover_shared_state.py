@@ -92,8 +92,9 @@ def test_a_local_halt_is_pushed_and_a_resume_clears_every_host(tmp_path, redis):
     b.activate()
     status = HaltSwitch(b.halt_path).resume()
     assert not status["halted"] and "shared_resume_error" not in status
-    assert redis.data.get(b.store.halt_key) is None
-    # The resumed halt was known to the shared store, so host a drops its copy instead of re-halting.
+    # Review 7: a signed "resumed" record, not a deleted key (a missing key is never a resume).
+    assert json.loads(redis.data[b.store.halt_key][0])["state"] == "resumed"
+    # The resume cleared every cause of host a's halt, so host a drops its copy instead of re-halting.
     assert a.store.sync()["halt"] == "resumed_elsewhere"
     assert not HaltSwitch(a.halt_path).is_halted()
 
@@ -133,8 +134,8 @@ def test_the_guard_uses_the_synced_shared_baseline_without_a_backend_call(tmp_pa
     day = 1_700_000_000.0
     host = Host(tmp_path / "a", redis).activate()
     today = "2023-11-14"
-    redis.set(host.store.state_key, json.dumps({"day": today, "day_start_equity_usd": 2000.0,
-                                                "peak_equity_usd": 2000.0}))
+    redis.set(host.store.state_key, host.store.signed(host.store.state_key, {
+        "day": today, "day_start_equity_usd": 2000.0, "peak_equity_usd": 2000.0}))
     host.store.sync()
     host.state_path.write_text(json.dumps({"day": today, "day_start_equity_usd": 1000.0}), encoding="utf-8")
     redis.down = True  # the order path must not need Redis

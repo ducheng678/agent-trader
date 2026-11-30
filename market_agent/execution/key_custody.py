@@ -109,6 +109,43 @@ def secret_from_environment(source: Mapping[str, str], name: str, file_name: str
     return secret
 
 
+#: Redis credentials of this process (review 7): an ACL user and its password
+#: from an owner-only secret file, added to every Redis URL the lease, the
+#: shared safety state and the funding gateway use (:func:`redis_url_with_credentials`).
+REDIS_USERNAME_ENV = "REDIS_USERNAME"
+REDIS_PASSWORD_ENV = "REDIS_PASSWORD"  # noqa: S105 - a variable name, not a password
+REDIS_PASSWORD_FILE_ENV = "REDIS_PASSWORD_FILE"  # noqa: S105 - a variable name
+
+
+def redis_url_with_credentials(url: str, source: Optional[Mapping[str, str]] = None) -> str:
+    """``url`` with this process's Redis ACL user and password (``REDIS_USERNAME``, ``REDIS_PASSWORD_FILE``).
+
+    The password follows the secret-file rules of :func:`secret_from_environment`.
+    Unchanged when neither is set; a URL that already carries credentials and
+    a configured password is refused (one source only). ``rediss://`` (TLS)
+    URLs keep their query (for example ``ssl_ca_certs=/run/secrets/redis_ca.crt``).
+    """
+    from urllib.parse import quote, urlsplit, urlunsplit
+
+    env = os.environ if source is None else source
+    text = str(url or "").strip()
+    password = secret_from_environment(env, "REDIS_PASSWORD", "REDIS_PASSWORD_FILE")
+    username = str(env.get("REDIS_USERNAME", "") or "").strip()
+    if not text or not (password or username):
+        return text
+    parts = urlsplit(text)
+    if parts.password or parts.username:
+        raise SecretFileError("the Redis URL already carries credentials; set them only through "
+                              f"{REDIS_USERNAME_ENV} and {REDIS_PASSWORD_FILE_ENV}")
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    userinfo = quote(username, safe="") + (":" + quote(password, safe="") if password else "")
+    return urlunsplit((parts.scheme, f"{userinfo}@{host}", parts.path, parts.query, parts.fragment))
+
+
 def strict_live_mode(env: Optional[Mapping[str, str]] = None) -> bool:
     """Live trading in an environment that is not explicitly development or test."""
     from market_agent.security.environment import RELAXED_ENVIRONMENTS, environment_name, live_trading_enabled

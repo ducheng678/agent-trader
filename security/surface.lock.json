@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 133,
   "egress": 26,
-  "env": 597,
+  "env": 599,
   "model": 11,
   "order": 13,
   "route": 41,
-  "secret": 29,
+  "secret": 32,
   "tool": 1,
   "watcher": 19
  },
@@ -908,6 +908,9 @@
   "env:GOVERNED_INTENT_TTL_SECONDS": [
    "market_agent/convergence/intent.py"
   ],
+  "env:HALT_CONTROL_KEY_FILE": [
+   "market_agent/execution/halt_control.py"
+  ],
   "env:HELPER_DIAGNOSTIC_INSTRUMENT_UNIVERSE": [
    "market_agent/agent_runtime.py"
   ],
@@ -1634,6 +1637,12 @@
   "env:RECENT_EVENT_WINDOW_HOURS": [
    "unified_market_agent.py"
   ],
+  "env:REDIS_PASSWORD_FILE": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:REDIS_USERNAME": [
+   "market_agent/execution/key_custody.py"
+  ],
   "env:REDTEAM_ATTACKER_MODEL": [
    "market_agent/security/incident_pipeline.py"
   ],
@@ -1865,6 +1874,9 @@
   "env:RISK_TRAILING_TIMEFRAME": [
    "unified_market_agent.py"
   ],
+  "env:SAFETY_STATE_KEY_FILE": [
+   "market_agent/execution/risk_guard.py"
+  ],
   "env:SCHWAB_POLL_SECONDS": [
    "watchers/schwab_watcher.py"
   ],
@@ -2014,12 +2026,6 @@
   ],
   "env:START_FROM": [
    "unified_market_agent.py"
-  ],
-  "env:SUDO_UID": [
-   "market_agent/ops/exit_gate/operators.py"
-  ],
-  "env:SUDO_USER": [
-   "market_agent/ops/exit_gate/operators.py"
   ],
   "env:TRADER_LEASE_BACKEND": [
    "market_agent/execution/gateway/funding.py"
@@ -2572,6 +2578,9 @@
   "secret:GITHUB_TOKEN": [
    "market_agent/security/incident_pipeline.py"
   ],
+  "secret:HALT_CONTROL_KEY": [
+   "market_agent/execution/halt_control.py"
+  ],
   "secret:HL_SECRET_KEY": [
    "market_agent/execution/key_custody.py"
   ],
@@ -2598,6 +2607,12 @@
   ],
   "secret:OPENAI_API_KEY": [
    "market_agent/agent_runtime.py"
+  ],
+  "secret:REDIS_PASSWORD": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "secret:SAFETY_STATE_KEY": [
+   "market_agent/execution/risk_guard.py"
   ],
   "secret:SECURITY_DRILL_SIGNING_KEY": [
    "market_agent/security/drill_injector.py"

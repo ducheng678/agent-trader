@@ -32,6 +32,13 @@
 #   alertmanager_*                                  receiver URLs and keys (ops/alertmanager/alertmanager.yml)
 #   oauth2_proxy_client_secret, oauth2_proxy_cookie_secret
 #   otel_upstream_token                             trace backend token
+#   safety_state_key, halt_control_key              >= 32 random bytes (shared-halt HMAC; halt-helper HMAC)
+#   redis_users.acl                                 Redis ACL file (deploy/docker/redis/users.acl.example), owner 999
+#   redis_tls.crt, redis_tls.key, redis_ca.crt      Redis TLS (SAN "redis"); the key owner 999
+#   redis_trader_password, redis_backend_password   the ACL users' passwords (owner 10001)
+#   redis_healthcheck_password                      owner 999
+#   signer.secrets.env                              TRADER_LEASE_REDIS_URL with the signer's ACL user (owner 10002)
+#   backend.secrets.env also holds MARKET_AGENT_REDIS_URL=rediss://backend:<password>@redis:6379/0?ssl_ca_certs=/run/secrets/redis_ca
 # Non-secret placeholders: deploy/docker/.env.edge (copy .env.edge.example; git-ignored).
 
 x-prod-env: &prod-env
@@ -53,8 +60,9 @@ x-prod-env: &prod-env
   HL_SIGNER_MAX_VALIDITY_SECONDS: "5"
   HL_SIGNER_EXIT_VALIDITY_SECONDS: "60"
   TRADER_LEASE_BACKEND: redis
-  TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+  TRADER_LEASE_REDIS_URL: rediss://redis:6379/1?ssl_ca_certs=/run/secrets/redis_ca
   TRADER_REQUIRE_LEASE: "true"
+  SAFETY_STATE_KEY_FILE: /run/secrets/safety_state_key
   ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
   ORDER_JOURNAL_KEY_FILE: /run/secrets/order_journal_key
   ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
@@ -115,8 +123,17 @@ services:
       ENABLE_LIVE_TRADING: "${ENABLE_LIVE_TRADING:-false}"
       SECURITY_POLICY_PRESET: "${SECURITY_POLICY_PRESET:-shadow}"
       TRADER_LEASE_BACKEND: redis
-      TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+      # From secrets/signer.secrets.env: rediss://signer:<password>@redis:6379/1?ssl_ca_certs=/run/secrets/redis_ca
+      TRADER_LEASE_REDIS_URL: !reset null
       TRADER_REQUIRE_LEASE: "true"
+    env_file:
+      - path: ./secrets/signer.secrets.env
+        required: false
+    secrets:
+      - hl_api_wallet_key
+      - signer_journal_key
+      - redis_ca
+    networks: [internal]
     depends_on:
       redis:
         condition: service_healthy
@@ -132,6 +149,9 @@ services:
   trader:
     environment:
       <<: *prod-env
+      REDIS_USERNAME: trader
+      REDIS_PASSWORD_FILE: /run/secrets/redis_trader_password
+      HALT_CONTROL_KEY_FILE: /run/secrets/halt_control_key
     env_file: *app-env-files
     # No key in the trader: this list replaces the base file's, which mounts
     # hl_api_wallet_key for development.
@@ -139,6 +159,10 @@ services:
       - order_journal_key
       - events_signing_key
       - security_drill_key
+      - safety_state_key
+      - halt_control_key
+      - redis_trader_password
+      - redis_ca
     volumes:
       - safety:/app/safety
       - signer-socket:/run/agent-trader-signer
@@ -156,12 +180,19 @@ services:
       # Inside its container on the Compose network only; no published port.
       MARKET_AGENT_API_HOST: 0.0.0.0
       MARKET_AGENT_API_PORT: "8080"
+      REDIS_USERNAME: backend
+      REDIS_PASSWORD_FILE: /run/secrets/redis_backend_password
+      # The credentialed rediss:// URL comes from secrets/backend.secrets.env.
+      MARKET_AGENT_REDIS_URL: !reset null
     env_file: *app-env-files
     secrets:
       - order_journal_key
       - events_signing_key
       - security_drill_key
       - api_tokens
+      - safety_state_key
+      - redis_backend_password
+      - redis_ca
     volumes:
       - safety:/app/safety
     ports: !reset []
@@ -196,7 +227,34 @@ services:
     stop_grace_period: 30s
 
   redis:
-    # The lease and the shared halt live here: keep it on the internal network.
+    # The lease and the shared halt live here: internal network only, ACL users
+    # with passwords (no default user), TLS only (no plain-text port).
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --aclfile
+      - /run/secrets/redis_users_acl
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /run/secrets/redis_tls_cert
+      - --tls-key-file
+      - /run/secrets/redis_tls_key
+      - --tls-ca-cert-file
+      - /run/secrets/redis_ca
+      - --tls-auth-clients
+      - "no"
+    secrets:
+      - redis_users_acl
+      - redis_tls_cert
+      - redis_tls_key
+      - redis_ca
+      - redis_healthcheck_password
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_healthcheck_password)\" redis-cli --tls --cacert /run/secrets/redis_ca --user healthcheck ping | grep -q PONG"]
     ports: !reset []
 
   postgres:
@@ -322,3 +380,21 @@ secrets:
     file: ./secrets/oauth2_proxy_cookie_secret
   otel_upstream_token:
     file: ./secrets/otel_upstream_token
+  safety_state_key:
+    file: ./secrets/safety_state.key
+  halt_control_key:
+    file: ./secrets/halt_control.key
+  redis_users_acl:
+    file: ./secrets/redis_users.acl
+  redis_tls_cert:
+    file: ./secrets/redis_tls.crt
+  redis_tls_key:
+    file: ./secrets/redis_tls.key
+  redis_ca:
+    file: ./secrets/redis_ca.crt
+  redis_trader_password:
+    file: ./secrets/redis_trader_password
+  redis_backend_password:
+    file: ./secrets/redis_backend_password
+  redis_healthcheck_password:
+    file: ./secrets/redis_healthcheck_password

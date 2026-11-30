@@ -71,6 +71,8 @@ services:
     command: ["python", "-u", "watch_free_sources_modular.py"]
     environment:
       <<: *app-env
+    # Not on the internal network: the watchers parse untrusted web content.
+    networks: [default]
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
@@ -90,6 +92,7 @@ services:
       HL_SECRET_KEY_FILE: /run/secrets/hl_api_wallet_key
     secrets:
       - hl_api_wallet_key
+    networks: [default, internal]
     depends_on:
       watchers:
         condition: service_started
@@ -123,6 +126,7 @@ services:
       MARKET_AGENT_REDIS_URL: redis://redis:6379/0
       # Development-only credentials for the local postgres container below.
       MARKET_AGENT_POSTGRES_DSN: postgresql://agent_trader:agent_trader_dev@postgres:5432/agent_trader
+    networks: [default, internal]
     depends_on:
       redis:
         condition: service_healthy
@@ -141,7 +145,11 @@ services:
 
   redis:
     image: redis:7.4-alpine
+    # Development: no password, but only on the internal network (redis,
+    # signer, trader, backend). The staging and production overlays require
+    # ACL users with passwords (and TLS in production).
     command: ["redis-server", "--appendonly", "yes"]
+    networks: [internal]
     restart: unless-stopped
     volumes:
       - redis:/data
@@ -171,6 +179,14 @@ secrets:
     # Owner-only file (chmod 600) owned by the container user (uid 10001 by
     # default), because the trader refuses a key file it does not own.
     file: ${HL_SECRET_KEY_HOST_FILE:-./secrets/hl_api_wallet.key}
+
+networks:
+  default:
+  # Redis (the lease, the shared halt and guard state) and the services that
+  # need it. internal: no route out, and caddy, oauth2-proxy and the watchers
+  # are not attached, so they cannot reach Redis.
+  internal:
+    internal: true
 
 volumes:
   runtime:

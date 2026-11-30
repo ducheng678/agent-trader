@@ -14,9 +14,11 @@ protect open positions.
 
 Clearing a halt takes two people (blueprint 6.5, :mod:`market_agent.execution.halt_control`):
 one registered operator requests the resume, a different one approves it
-within 30 minutes (``--ttl-minutes``). Operators are authenticated by
-``--operator-token-file`` or by ``SUDO_USER`` (run through ``sudo -u`` the
-service user). Development and test may use ``resume --single-operator
+within 30 minutes (``--ttl-minutes``). Operators are identified by the
+kernel's login uid (never ``SUDO_USER``); in production every step runs
+through the privileged halt helper (:mod:`market_agent.execution.halt_helper`),
+and ``--operator-token-file`` is development and test only. Development and
+test may use ``resume --single-operator
 --reason ... --operator NAME`` (loud warning); strict mode refuses it. Every
 halt, request, approval and refusal is journaled (kind ``halt_control``).
 
@@ -187,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     resume.add_argument("--reason", default="", help="Why trading may resume (with --request/--single-operator)")
     resume.add_argument("--operator", default="", help="Your registered operator id (ops/operators.json)")
     resume.add_argument("--operator-token-file", default=None,
-                        help="Your operator token (when not authenticated by sudo's SUDO_USER)")
+                        help="Your operator token (development and test only; production uses your login uid)")
     resume.add_argument("--operators", default=None, help="Operator registry (default ops/operators.json)")
     resume.add_argument("--ttl-minutes", type=float, default=30.0, help="Request lifetime (default 30)")
     sub.add_parser("status", help="Show halt status")
