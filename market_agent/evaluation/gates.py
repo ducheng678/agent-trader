@@ -501,7 +501,8 @@ LIVE_RELEASE_SUITES = ("decision-e2e", "event-relevance")
 
 
 def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, environment: str = "production",
-                         key: str | bytes | None = None) -> list[str]:
+                         key: str | bytes | None = None,
+                         model_binding: Mapping[str, Any] | None = None) -> list[str]:
     """Every reason ``report`` cannot unlock a live prompt promotion for ``bundle_digest``; empty means it can.
 
     Like :func:`report_refusals`, nothing the report says about itself is
@@ -512,6 +513,14 @@ def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, envir
     of :data:`LIVE_RELEASE_SUITES` are re-checked here. The gate must have
     passed with no hard or quality reason; its only allowed eligibility
     shortfalls are the governed-only suites the live harness does not run.
+
+    Review 7 M5: the report must also have evaluated the models that will
+    serve the release. ``binding.model_policy_hash`` must equal the active
+    live model binding's hash and ``evaluated_model_ids`` must be exactly the
+    live phases' model ids
+    (:func:`market_agent.evaluation.live_harness.active_live_model_binding`,
+    the default for ``model_binding``: the model policy plus any
+    ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override).
     """
 
     from market_agent.evaluation.factories import LIVE_PRODUCTION_FACTORY, executor_kind_for_factory
@@ -531,7 +540,8 @@ def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, envir
         reasons.append("executed_mode_required")
     if report.get("binding_verified") is not True:
         reasons.append("execution_binding_unverified")
-    if report.get("binding", {}).get("prompt_release_hash") != bundle_digest:
+    binding_view = report.get("binding")
+    if not isinstance(binding_view, Mapping) or binding_view.get("prompt_release_hash") != bundle_digest:
         reasons.append("live_bundle_digest_mismatch")
     factory = report.get("executor_factory")
     if factory != LIVE_PRODUCTION_FACTORY or executor_kind_for_factory(factory) != "production":
@@ -541,6 +551,21 @@ def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, envir
     models = report.get("evaluated_model_ids")
     if not isinstance(models, list) or not models or not all(isinstance(item, str) and item for item in models):
         reasons.append("evaluated_model_ids_missing")
+    try:
+        if model_binding is None:
+            from market_agent.evaluation.live_harness import active_live_model_binding
+
+            model_binding = active_live_model_binding()
+        expected_hash = str(model_binding["model_policy_hash"])
+        expected_ids = {str(item) for item in model_binding["model_ids"]}
+    except Exception:
+        reasons.append("active_model_policy_unavailable")
+    else:
+        binding = report.get("binding")
+        if not isinstance(binding, Mapping) or binding.get("model_policy_hash") != expected_hash:
+            reasons.append("model_policy_hash_mismatch")
+        if isinstance(models, list) and models and set(map(str, models)) != expected_ids:
+            reasons.append("evaluated_model_ids_mismatch")
     if report.get("claim_checker_ref") not in ALLOWED_CLAIM_CHECKERS:
         reasons.append("claim_checker_not_allowlisted")
     runs = report.get("runs_per_case")
@@ -578,8 +603,10 @@ def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, envir
 
 
 def find_passing_live_report(report_dir: str | Path, bundle_digest: str, *, environment: str = "production",
-                             key: str | bytes | None = None) -> Path | None:
-    """Newest report in ``report_dir`` that :func:`live_report_refusals` accepts for the live bundle digest."""
+                             key: str | bytes | None = None,
+                             model_binding: Mapping[str, Any] | None = None) -> Path | None:
+    """Newest report in ``report_dir`` that :func:`live_report_refusals` accepts for the live bundle digest
+    (and the active live model binding, see ``model_binding`` there)."""
 
     root = Path(report_dir)
     if not root.is_dir():
@@ -591,9 +618,48 @@ def find_passing_live_report(report_dir: str | Path, bundle_digest: str, *, envi
         except (OSError, ValueError):
             continue
         if isinstance(report, dict) and not live_report_refusals(report, bundle_digest, environment=environment,
-                                                                 key=key):
+                                                                 key=key, model_binding=model_binding):
             candidates.append((str(report.get("generated_at", "")), path))
     return max(candidates)[1] if candidates else None
+
+
+def live_model_override_refusal(bundle_digest: str, *, environment: str | None = None,
+                                report_dir: str | Path | None = None,
+                                environ: Mapping[str, str] | None = None) -> str:
+    """Why an ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override may not serve ``bundle_digest`` ("" if it may).
+
+    Review 7 M5. Outside explicit development/test (:func:`gate_bypass_allowed`)
+    an override of the model policy's live models is allowed only when a
+    passing, signed live-engine report in ``report_dir`` (default
+    ``MARKET_AGENT_PROMPT_GATE_REPORT_DIR`` or ``evals/reports``) evaluated
+    exactly those models with this bundle. No override: "" (the promotion
+    gate already bound the policy's models).
+    """
+
+    from market_agent.evaluation.live_harness import active_live_model_binding
+    from market_agent.security.environment import environment_name
+
+    source = os.environ if environ is None else environ
+    environment = (environment if environment is not None else environment_name()).strip().lower()
+    if gate_bypass_allowed(environment):
+        return ""
+    try:
+        binding = active_live_model_binding(source)
+    except Exception as error:
+        return f"active live model policy unavailable ({type(error).__name__})"
+    overrides = dict(binding.get("overrides") or {})
+    if not overrides:
+        return ""
+    if report_dir is None:
+        configured = str(source.get("MARKET_AGENT_PROMPT_GATE_REPORT_DIR", "") or "").strip()
+        report_dir = Path(configured) if configured else REPOSITORY_ROOT / "evals" / "reports"
+    if find_passing_live_report(report_dir, bundle_digest, environment=environment,
+                                model_binding=binding) is not None:
+        return ""
+    named = ", ".join(f"{name}={value}" for name, value in sorted(overrides.items()))
+    return (f"live model override {named} refused in environment {environment!r}: no passing signed live-engine "
+            f"evaluation report in {report_dir} binds model policy {str(binding['model_policy_hash'])[:12]} "
+            f"for bundle {str(bundle_digest)[:12]}")
 
 
 class PromptReleaseGate:

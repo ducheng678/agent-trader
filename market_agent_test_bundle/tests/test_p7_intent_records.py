@@ -8,9 +8,9 @@ import pytest
 
 import test_unified_market_agent_state_machine as sm
 from market_agent.convergence.intent import GovernedIntentGuard, legacy_trade_intent
-from market_agent.execution.gateway.base import ExecutorBase
 from market_agent.execution.order_journal import KINDS, OrderJournal
 from market_agent.execution.risk_guard import RiskLimits
+from market_agent.risk_engine.origin_trace import current_order_context
 
 FLAT = {
     "known": True, "account_address": "0xabc", "network": "mainnet", "symbol": "BTC", "side": "flat", "size": 0.0,
@@ -30,7 +30,8 @@ class RecordingExecutor(sm.FakeExecutor):
         return self.order_journal
 
     def execute_management(self, decision, plan_name=None, trigger_confidence_raw=None, **kwargs):
-        self.seen_intent_ids.append(getattr(self, "intent_id", ""))
+        # What the gateway reads (idempotency._order_intent): the bound order context.
+        self.seen_intent_ids.append(current_order_context().intent_id)
         return super().execute_management(decision, plan_name, trigger_confidence_raw, **kwargs)
 
 
@@ -63,9 +64,8 @@ def _intents(journal):
     return [entry for entry in journal.iter_entries() if entry["kind"] == "trade_intent"]
 
 
-def test_trade_intent_is_a_journal_kind_and_the_gateway_has_an_intent_id_attribute():
+def test_trade_intent_is_a_journal_kind():
     assert "trade_intent" in KINDS
-    assert ExecutorBase.intent_id == ""
 
 
 def test_an_order_leading_decision_journals_a_legacy_trade_intent(uma, agent_for):
@@ -89,6 +89,7 @@ def test_an_order_leading_decision_journals_a_legacy_trade_intent(uma, agent_for
     assert payload["evidence_refs"] == ["ev-1"]
     # The gateway order context carries the intent ID for the call, and only for it.
     assert executor.seen_intent_ids == [payload["intent_id"]]
+    assert current_order_context().intent_id == ""
     assert "intent_id" not in executor.__dict__
 
 
@@ -137,19 +138,70 @@ def test_strict_mode_refuses_a_risk_increasing_order_whose_intent_was_not_journa
 
 
 def test_legacy_intent_contract():
-    first = legacy_trade_intent(trace_id="t1", plan_name="p", symbol="BTC", action="long", entry_price=100.0,
-                                stop_price=99.0, confidence=None, created_at=1000.0, ttl_seconds=120.0)
-    again = legacy_trade_intent(trace_id="t1", plan_name="p", symbol="BTC", action="long", entry_price=100.0,
-                                stop_price=99.0, confidence=None, created_at=1000.0, ttl_seconds=120.0)
-    later = legacy_trade_intent(trace_id="t1", plan_name="p", symbol="BTC", action="long", entry_price=100.0,
-                                stop_price=99.0, confidence=None, created_at=1001.0, ttl_seconds=120.0)
-    assert first.intent_id == again.intent_id != later.intent_id
+    def make(**changes):
+        values = dict(trace_id="t1", plan_name="p", symbol="BTC", action="long", side="long", entry_price=100.0,
+                      stop_price=99.0, confidence=None, created_at=1000.0, ttl_seconds=120.0,
+                      trigger_event_ids=("sec:ev-1",))
+        values.update(changes)
+        return legacy_trade_intent(**values)
+
+    first = make()
+    # Review 7 H2: deterministic in trace, events, decision kind, symbol and side; no timestamp, no levels.
+    assert make().intent_id == first.intent_id
+    assert make(created_at=1001.0).intent_id == first.intent_id
+    assert make(entry_price=101.0, stop_price=98.5).intent_id == first.intent_id
+    for change in ({"trace_id": "t2"}, {"trigger_event_ids": ("sec:ev-2",)}, {"plan_name": "q"},
+                   {"action": "add_to_long"}, {"symbol": "ETH"}, {"side": "short"}):
+        assert make(**change).intent_id != first.intent_id, change
+    # Nothing stable to bind: the decision time keeps unrelated decisions apart.
+    unbound = make(trace_id="", trigger_event_ids=())
+    assert unbound.intent_id != make(trace_id="", trigger_event_ids=(), created_at=1001.0).intent_id
     assert first.harness_receipt is None and first.source == "legacy" and first.expires_at == 1120.0
     assert first.refusal(1100.0, symbol="BTC") == ""
     assert first.refusal(1120.0, symbol="BTC") == "legacy_intent_expired"
     assert first.refusal(1100.0, symbol="ETH") == "legacy_intent_symbol_mismatch"
     for field in ("size", "notional_usd", "leverage"):
         assert field not in first.as_dict()
+
+
+def test_the_live_path_binds_the_intent_in_the_real_gateway_and_a_retry_sends_no_second_order(
+        uma, tmp_path, monkeypatch):
+    """Review 7 H2: the decision's intent id reaches the gateway's client order id on the live default path.
+
+    The executor is the real ``HyperliquidExecutor`` (fake exchange). A
+    decision re-made after a crash for the same redelivered event has the
+    same intent id, so the gateway derives the same cloid, finds the first
+    order by it and sends nothing.
+    """
+    from test_p7_cloid_intent import _submitting, make_executor
+
+    from market_agent.execution.gateway.idempotency import intent_cloid
+    from market_agent.ops import structured_logging
+
+    monkeypatch.setenv("SECURITY_GUARDIAN_MODE", "off")
+    executor, exchange, _reader = make_executor(uma, tmp_path)
+    executor.order_journal.append("order", {"symbol": "BTC", "phase": "completed", "outcome": {"accepted": True}},
+                                  exchange_response=[{"status": "filled"}])
+    event = {"source": "sec", "item_id": "ev-1", "title": "t"}
+
+    def decide_once():
+        agent = sm.make_agent(uma, reader=sm.FakeReader(symbol_snapshots=[dict(FLAT, account_equity_usd=10_000.0)]),
+                               executor=executor)
+        agent.approval_gateway = None
+        agent._remember_security_guardian_context("passive_event_trigger", event, [])
+        with structured_logging.bind_trace_id(structured_logging.event_trace_id(event)):
+            return agent.execute_management_decision(_long(uma), "position_management_now")
+
+    first = decide_once()
+    time.sleep(0.002)  # a later decision time: the id must not depend on it
+    retried = decide_once()
+    assert first["trade_intent_id"] == retried["trade_intent_id"]
+    cloid = intent_cloid(first["trade_intent_id"], 0, 0)
+    assert exchange.sent == [cloid], "the retried decision must not place a second order"
+    submitting = [item for item in _submitting(executor) if item.get("cloid_source") == "intent"]
+    assert submitting and {item["client_order_id"] for item in submitting} == {cloid}
+    assert {item["intent_id"] for item in submitting} == {first["trade_intent_id"]}
+    assert current_order_context().intent_id == ""
 
 
 def test_a_legacy_intent_never_satisfies_the_governed_guard(tmp_path):

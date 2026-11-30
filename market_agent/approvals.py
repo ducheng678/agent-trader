@@ -24,7 +24,10 @@ price tolerance and stop side, the risk gate (``workflow_risk_gate``) with
 fresh freshness / snapshot status / trigger eligibility, and the Action
 Guardian. Any failure rejects or cancels the request with the reason. A
 passing approval is recorded as an **approved intent** with a short expiry
-(``WORKFLOW_APPROVAL_INTENT_TTL_SECONDS``, default 60 seconds) that the
+(``WORKFLOW_APPROVAL_INTENT_TTL_SECONDS``, default 60 seconds; a live-engine
+intent gets the longest live model call plus a margin,
+:func:`live_engine_approved_intent_ttl`, because the live loop polls
+approvals only between model calls) that the
 governed executor consumes once (:meth:`ApprovalGateway.consume_approved_intent`)
 and executes through its own gateway (Harness receipt checks, pre-trade risk
 guard, order journal). There is deliberately no callback that hands an
@@ -47,7 +50,9 @@ The live single-prompt engine's default path uses the same store, notifier,
 :data:`LIVE_ENGINE_REASON` and a ``live-engine:`` workflow ID; having no
 specialist reports, they are re-checked on the hard risk constraints with the
 fresh price (:meth:`ApprovalGateway._recheck_live_engine_intent`). Governed
-requests are re-checked exactly as before.
+requests are re-checked exactly as before. A live-engine request also stores
+the requested size, notional and leverage (``requested_sizing``, shown in the
+summary); the live loop may execute at most that (:func:`sizing_refusal`).
 """
 
 from __future__ import annotations
@@ -90,6 +95,13 @@ DEFAULT_TTL_SECONDS = 600.0
 DEFAULT_PRICE_TOLERANCE_FRACTION = 0.005
 DEFAULT_PRICE_MAX_AGE_SECONDS = 60.0
 DEFAULT_APPROVED_INTENT_TTL_SECONDS = 60.0
+# Review 7 L4: the live loop polls approvals only between model calls, which
+# can block it for timeout x attempts (180 s x 3 by default). A live-engine
+# approved intent stays executable that long (plus a margin), capped at 900 s;
+# the loop re-checks the fresh price and the unchanged position before it
+# consumes it, so a longer window never executes a stale intent.
+DEFAULT_LIVE_ENGINE_APPROVED_INTENT_TTL_SECONDS = 600.0
+LIVE_ENGINE_APPROVED_INTENT_MARGIN_SECONDS = 60.0
 DEFAULT_MAX_PLANNED_LOSS_USD = 100.0
 
 
@@ -219,6 +231,22 @@ def _risk_limits_from_environment(environ: Mapping[str, str] | None = None) -> A
         return None
 
 
+def live_engine_approved_intent_ttl(environ: Mapping[str, str] | None = None) -> float:
+    """The longest the live loop can be inside a model call, plus a margin, at least the governed TTL (<= 900 s)."""
+
+    source = os.environ if environ is None else environ
+    shared = _env_float(source, "OPENAI_REQUEST_TIMEOUT_SECONDS", 180.0)
+    active = _env_float(source, "OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", shared)
+    passive = _env_float(source, "OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", min(shared, 60.0))
+    try:
+        attempts = max(1, int(str(source.get("OPENAI_MAX_ATTEMPTS", "3") or "3").strip()))
+    except ValueError:
+        attempts = 3
+    governed = _env_float(source, "WORKFLOW_APPROVAL_INTENT_TTL_SECONDS", DEFAULT_APPROVED_INTENT_TTL_SECONDS)
+    window = max(active, passive) * attempts + LIVE_ENGINE_APPROVED_INTENT_MARGIN_SECONDS
+    return float(min(900.0, max(governed, window)))
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalPolicy:
     ttl_seconds: float = DEFAULT_TTL_SECONDS
@@ -226,6 +254,8 @@ class ApprovalPolicy:
     price_max_age_seconds: float = DEFAULT_PRICE_MAX_AGE_SECONDS
     # How long an approved intent may wait for the governed executor.
     approved_intent_ttl_seconds: float = DEFAULT_APPROVED_INTENT_TTL_SECONDS
+    # How long a live-engine approved intent may wait for the live loop (L4).
+    live_engine_approved_intent_ttl_seconds: float = DEFAULT_LIVE_ENGINE_APPROVED_INTENT_TTL_SECONDS
     # Symbols inside the approved envelope; a trade on any other symbol is an
     # exceptional "new symbol" action. ``FROM_ENVIRONMENT`` (the default)
     # resolves the configured tradeable symbols when checked; an empty set
@@ -248,6 +278,9 @@ class ApprovalPolicy:
             raise ValueError("approval price age must be positive")
         if not (math.isfinite(self.approved_intent_ttl_seconds) and 0 < self.approved_intent_ttl_seconds <= 900):
             raise ValueError("approved intent TTL must be between 0 and 900 seconds")
+        if not (math.isfinite(self.live_engine_approved_intent_ttl_seconds)
+                and 0 < self.live_engine_approved_intent_ttl_seconds <= 900):
+            raise ValueError("live-engine approved intent TTL must be between 0 and 900 seconds")
         if not (math.isfinite(self.max_planned_loss_usd) and self.max_planned_loss_usd >= 0):
             raise ValueError("max planned loss must be a non-negative number")
         if isinstance(self.known_symbols, (set, frozenset, list, tuple)):
@@ -280,6 +313,7 @@ class ApprovalPolicy:
             approved_intent_ttl_seconds=_env_float(
                 source, "WORKFLOW_APPROVAL_INTENT_TTL_SECONDS", DEFAULT_APPROVED_INTENT_TTL_SECONDS,
             ),
+            live_engine_approved_intent_ttl_seconds=live_engine_approved_intent_ttl(source),
             # Resolved per check so a configuration change is seen; an explicit
             # mapping is resolved now (it is not the process environment).
             known_symbols=FROM_ENVIRONMENT if environ is None else _known_symbols_from_environment(source),
@@ -489,12 +523,66 @@ def symbol_traded_before(journal: Any, symbol: str) -> bool | None:
     return False
 
 
+def requested_sizing(*, notional_usd: Any, leverage: Any, size: Any = None,
+                     entry_price: Any = None) -> dict[str, float] | None:
+    """The size, notional and leverage a person approves (review 7 M2); ``None`` when not stated.
+
+    ``size`` (base units) is derived from the notional and the entry price
+    when it is not given. Every value must be finite and positive.
+    """
+
+    notional = _number(notional_usd)
+    lev = _number(leverage)
+    qty = _number(size)
+    entry = _number(entry_price)
+    if qty is None and notional is not None and entry is not None and entry > 0:
+        qty = notional / entry
+    values = {"notional_usd": notional, "leverage": lev, "size": qty}
+    if any(value is None or value <= 0 for value in values.values()):
+        return None
+    return {key: float(value) for key, value in values.items() if value is not None}
+
+
+def sizing_line(sizing: Mapping[str, Any] | None) -> str:
+    if not sizing:
+        return "Size: not stated"
+    return (f"Size: {float(sizing['size']):.8g} units notional={float(sizing['notional_usd']):.2f} USD "
+            f"leverage={float(sizing['leverage']):g}x")
+
+
+def sizing_refusal(approved: Mapping[str, Any] | None, *, notional_usd: Any, leverage: Any,
+                   size: Any = None) -> str:
+    """"" when the executed size, notional and leverage are each at most what was approved, else why not.
+
+    Only a reduction is allowed: any value above the approved one (beyond a
+    rounding tolerance), a missing approved sizing, or a missing or invalid
+    executed value refuses.
+    """
+
+    if not approved:
+        return "approved_sizing_missing"
+    checks = (("notional_usd", notional_usd), ("leverage", leverage), ("size", size))
+    for key, raw in checks:
+        if key == "size" and raw is None:
+            continue
+        value = _number(raw)
+        limit = _number(approved.get(key))
+        if limit is None:
+            return "approved_sizing_missing"
+        if value is None or value <= 0:
+            return f"executed_{key}_invalid"
+        if value > limit * (1.0 + 1e-9) + 1e-12:
+            return f"executed_{key}_above_approved"
+    return ""
+
+
 def summarize_for_approver(
     request: WorkflowRequest,
     decision: DecisionDraft,
     reports: Sequence[AgentReport],
     risk: RiskAssessment | None,
     reasons: Sequence[str],
+    sizing: Mapping[str, Any] | None = None,
 ) -> str:
     """Deterministic, bounded summary of the conflict for the person approving."""
 
@@ -502,8 +590,10 @@ def summarize_for_approver(
         f"Intent: {decision.action.value} {request_symbol(request) or '?'} entry={decision.entry_price} "
         f"stop={decision.stop_price} confidence={decision.decision_confidence:.2f} "
         f"setup={decision.selected_setup or '-'} execute_now={decision.execute_now}",
-        "Why approval is needed: " + (", ".join(reasons) or "risk gate escalation"),
     ]
+    if sizing is not None or is_live_engine_request(request):
+        lines.append(sizing_line(sizing))
+    lines.append("Why approval is needed: " + (", ".join(reasons) or "risk gate escalation"))
     if risk is not None:
         lines.append("Risk gate: " + ", ".join(risk.reason_codes))
     if decision.conflict_codes:
@@ -552,10 +642,23 @@ class ApprovalRecord:
     approved_until: float | None = None
     consumed_at: float | None = None
     consumed_by: str | None = None
+    # Review 7 M2: what the person approved besides the levels (size, notional,
+    # leverage; JSON). The executor may only execute at most this.
+    requested_sizing_json: str | None = None
 
     @property
     def intent(self) -> DecisionDraft:
         return DecisionDraft.model_validate_json(self.intent_json)
+
+    @property
+    def requested_sizing(self) -> dict[str, float] | None:
+        if not self.requested_sizing_json:
+            return None
+        try:
+            value = json.loads(self.requested_sizing_json)
+        except ValueError:
+            return None
+        return dict(value) if isinstance(value, dict) else None
 
     def expired(self, now: float) -> bool:
         return now >= self.expires_at
@@ -580,22 +683,27 @@ class ApprovalRecord:
             "approved_until": _iso(self.approved_until) if self.approved_until is not None else None,
             "consumed_at": _iso(self.consumed_at) if self.consumed_at is not None else None,
             "notification": self.notification,
+            "requested_sizing": self.requested_sizing,
         }
 
 
-def approval_id_for(request: WorkflowRequest, decision: DecisionDraft) -> str:
-    material = json.dumps([request.workflow_id, request.trace_id, decision.model_dump(mode="json")],
-                          sort_keys=True, separators=(",", ":"), default=str)
+def approval_id_for(request: WorkflowRequest, decision: DecisionDraft,
+                    sizing: Mapping[str, Any] | None = None) -> str:
+    body: list[Any] = [request.workflow_id, request.trace_id, decision.model_dump(mode="json")]
+    if sizing:
+        body.append(dict(sizing))  # another size is another request
+    material = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
     return "apr-" + sha256(material.encode("utf-8")).hexdigest()[:28]
 
 
 _COLUMNS = ("approval_id", "workflow_id", "trace_id", "symbol", "action", "intent_json", "reasons_json",
             "evidence_summary", "created_at", "expires_at", "status", "decided_by", "decided_at",
             "decision_note", "playbook_json", "notification", "recheck_json", "approved_until",
-            "consumed_at", "consumed_by")
+            "consumed_at", "consumed_by", "requested_sizing_json")
 # Columns added after the first schema; existing tables gain them on start.
 _ADDED_COLUMNS = (("recheck_json", "TEXT"), ("approved_until", "DOUBLE PRECISION"),
-                  ("consumed_at", "DOUBLE PRECISION"), ("consumed_by", "TEXT"))
+                  ("consumed_at", "DOUBLE PRECISION"), ("consumed_by", "TEXT"),
+                  ("requested_sizing_json", "TEXT"))
 
 
 class _SqlApprovalStore:
@@ -671,10 +779,10 @@ class _SqlApprovalStore:
                  record.action, record.intent_json, json.dumps(list(record.reasons)), record.evidence_summary,
                  record.created_at, record.expires_at, record.status, record.decided_by, record.decided_at,
                  record.decision_note, record.playbook_json, record.notification, record.recheck_json,
-                 record.approved_until, record.consumed_at, record.consumed_by))
+                 record.approved_until, record.consumed_at, record.consumed_by, record.requested_sizing_json))
             saved = self._select(cursor, record.approval_id)
-        if saved is None or (saved.workflow_id, saved.trace_id, saved.intent_json) != (
-            record.workflow_id, record.trace_id, record.intent_json,
+        if saved is None or (saved.workflow_id, saved.trace_id, saved.intent_json, saved.requested_sizing_json) != (
+            record.workflow_id, record.trace_id, record.intent_json, record.requested_sizing_json,
         ):
             raise ValueError("approval request identity conflicts with a saved request")
         return saved
@@ -1075,20 +1183,26 @@ class ApprovalGateway:
         reports: Sequence[AgentReport],
         risk: RiskAssessment | None,
         reasons: Sequence[str],
+        sizing: Mapping[str, Any] | None = None,
     ) -> ApprovalRecord:
+        """Write a pending request. ``sizing`` (:func:`requested_sizing`) is the size, notional and
+        leverage being approved; the summary shows it and the executor may only reduce it."""
         now = self.clock()
+        sizing_json = (json.dumps({key: float(sizing[key]) for key in ("notional_usd", "leverage", "size")},
+                                  sort_keys=True, separators=(",", ":")) if sizing else None)
         record = ApprovalRecord(
-            approval_id=approval_id_for(request, decision),
+            approval_id=approval_id_for(request, decision, sizing),
             workflow_id=request.workflow_id,
             trace_id=request.trace_id,
             symbol=request_symbol(request) or "unknown",
             action=decision.action.value,
             intent_json=decision.model_dump_json(),
             reasons=tuple(dict.fromkeys(str(item)[:120] for item in reasons))[:10],
-            evidence_summary=summarize_for_approver(request, decision, reports, risk, reasons),
+            evidence_summary=summarize_for_approver(request, decision, reports, risk, reasons, sizing),
             created_at=now,
             expires_at=now + self.policy.ttl_seconds,
             recheck_json=_recheck_payload(request, reports),
+            requested_sizing_json=sizing_json,
         )
         saved = self.store.create(record)
         if saved.notification == "pending":
@@ -1191,7 +1305,10 @@ class ApprovalGateway:
             self._expire(record)
             self._journal_safe(record, outcome="refused", reasons=("approval_expired",), **journal)
             raise ApprovalError("approval_expired", "approval arrived after expiry; the intent was cancelled")
-        approved_until = now + self.policy.approved_intent_ttl_seconds
+        live_engine = LIVE_ENGINE_REASON in record.reasons and record.workflow_id.startswith(
+            LIVE_ENGINE_WORKFLOW_PREFIX)
+        approved_until = now + (self.policy.live_engine_approved_intent_ttl_seconds if live_engine
+                                else self.policy.approved_intent_ttl_seconds)
         playbook = WorkflowResult(
             workflow_id=record.workflow_id,
             trace_id=record.trace_id,

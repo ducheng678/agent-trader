@@ -324,8 +324,8 @@ class PlaybookActionsMixin(ExceptionalActionsMixin):
         """Execute one management decision through the Execution Gateway.
 
         Blueprint 3.4: the decision is recorded as a legacy TradeIntent first
-        (journal kind ``trade_intent``); its ``intent_id`` is on the executor
-        for the order call, and a risk-increasing order whose intent expired is
+        (journal kind ``trade_intent``); its ``intent_id`` is bound in the
+        gateway's order context for the order call, and a risk-increasing order whose intent expired is
         not sent. Blueprint 6.5 / AGT-04: an exceptional risk-increasing
         decision waits for a person (``exceptional_actions``);
         ``approved_exception`` marks the execution of an approved, consumed

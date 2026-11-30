@@ -570,13 +570,45 @@ def live_model_policy_hash(active_model: str, passive_model: str, policy_digest:
     return sha256(f"live-model-policy-v1:{material}".encode("utf-8")).hexdigest()
 
 
-def _live_models() -> tuple[str, str, str]:
+LIVE_MODEL_ENV = {"active_model": "OPENAI_ACTIVE_MODEL", "passive_model": "OPENAI_PASSIVE_MODEL"}
+
+
+def active_live_model_binding(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """The live engine's model binding as deployed: what a live report must have evaluated (review 7 M5).
+
+    ``active_model`` / ``passive_model`` are the models the trader serves the
+    live phases with (the model policy's, unless ``OPENAI_ACTIVE_MODEL`` /
+    ``OPENAI_PASSIVE_MODEL`` override them; ``overrides`` names those),
+    ``model_policy_hash`` is :func:`live_model_policy_hash` of them and the
+    policy digest, exactly what :func:`production_live_executor` binds in a
+    report.
+    """
+
     from market_agent.providers.policy import model_policy
 
+    source = os.environ if environ is None else environ
     policy = model_policy()
-    active = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
-    passive = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
-    return active, passive, policy.digest
+    models: dict[str, str] = {}
+    overrides: dict[str, str] = {}
+    for key, env_name in LIVE_MODEL_ENV.items():
+        configured = str(policy.live[key])
+        raw = source.get(env_name)
+        value = configured if raw is None else str(raw)
+        models[key] = value
+        if value != configured:
+            overrides[env_name] = value
+    return {
+        "active_model": models["active_model"], "passive_model": models["passive_model"],
+        "policy_digest": str(policy.digest),
+        "model_policy_hash": live_model_policy_hash(models["active_model"], models["passive_model"], policy.digest),
+        "model_ids": sorted({models["active_model"], models["passive_model"]}),
+        "overrides": overrides,
+    }
+
+
+def _live_models() -> tuple[str, str, str]:
+    binding = active_live_model_binding()
+    return binding["active_model"], binding["passive_model"], binding["policy_digest"]
 
 
 def scripted_live_executor(options: Mapping[str, Any] | None = None) -> LiveEngineCaseExecutor:
@@ -634,10 +666,12 @@ def production_live_executor(options: Mapping[str, Any] | None = None) -> LiveEn
 
 
 __all__ = [
+    "LIVE_MODEL_ENV",
     "LIVE_PHASES",
     "LIVE_SCRIPT_SCHEMA_VERSION",
     "LiveEngineCaseExecutor",
     "LiveScriptBook",
+    "active_live_model_binding",
     "PinnedLiveSelector",
     "ScriptedLiveClient",
     "build_live_engine",

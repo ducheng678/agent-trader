@@ -89,6 +89,21 @@ def gate_live_fallback_model(model: str, prompt_digest: str) -> str:
     return model
 
 
+def gate_live_model_overrides(prompt_digest: str) -> None:
+    """Review 7 M5: refuse an unevaluated ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override.
+
+    Outside explicit development/test, an override of the model policy's
+    live models must match a passing signed live-engine evaluation report for
+    this prompt release (:func:`market_agent.evaluation.gates.live_model_override_refusal`).
+    """
+
+    from market_agent.evaluation.gates import live_model_override_refusal
+
+    refusal = live_model_override_refusal(prompt_digest)
+    if refusal:
+        raise RuntimeError(refusal)
+
+
 class DiscretionaryLLMEngine(
     ModelRoutingMixin,
     PromptContextMixin,
@@ -136,6 +151,7 @@ class DiscretionaryLLMEngine(
             for item in str(os.getenv("OPENAI_FALLBACK_PHASES", "market_news_context") or "").split(",")
             if item.strip()
         )
+        gate_live_model_overrides(self.live_prompt_selector.active.bundle_digest)
         self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
         self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
         self.prompt_cache_enabled = str(os.getenv("OPENAI_PROMPT_CACHE_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
@@ -202,6 +218,7 @@ class DiscretionaryLLMEngine(
             str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
             selector.active.bundle_digest,
         )
+        gate_live_model_overrides(selector.active.bundle_digest)
         active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
         passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
         self.live_prompt_selector = selector

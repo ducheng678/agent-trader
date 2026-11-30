@@ -10,9 +10,13 @@ with ``source="legacy"`` and no Harness receipt
 ``expires_at`` (``LEGACY_INTENT_TTL_SECONDS``, default 120 s), the
 ``data_snapshot_ids`` the decision was made on, the live prompt digest and
 the model policy digest. It is journaled as kind ``trade_intent`` and its
-``intent_id`` is set on the executor (``executor.intent_id``) for the
+``intent_id`` is bound in the gateway's order context
+(:func:`~market_agent.risk_engine.origin_trace.bound_order_context`) for the
 duration of the order call, so the gateway's intent-derived client order ids
-and its ``risk_decision`` entries carry it. A risk-increasing decision whose
+and its ``risk_decision`` entries carry it. The id is deterministic in the
+trace, the triggering event, the decision kind, symbol and side (no
+timestamp): a decision re-made for a redelivered event reuses its client
+order id and the gateway's lookup-before-send sends no second order. A risk-increasing decision whose
 intent expired (the Action Guardian review can take a while) or, in strict
 mode, could not be journaled is not executed. Exits are recorded but never
 blocked.
@@ -30,8 +34,21 @@ decision is not executed:
 
 * with an approval store (``WORKFLOW_APPROVAL_DATABASE_PATH`` or Postgres),
   an approval request with the intent and an evidence summary is written to
-  the same store the governed path uses and the configured notifier is told;
-  the loop polls it every tick. Rejected, cancelled or expired (timeout
+  the same store the governed path uses and the configured notifier is told.
+  The request carries the requested size, notional and leverage
+  (:func:`~market_agent.approvals.requested_sizing`), shown in the approver's
+  summary; execution refuses more than was approved and only ever reduces
+  (the notional is cut so the size at the fresh mid is not above the approved
+  size). The main loop polls the requests every idle tick, under the
+  risk-state lock and *before* it reads the tick's snapshot
+  (:meth:`ExceptionalActionsMixin._poll_live_approvals_before_snapshot`);
+  on a tick where an approved intent executed it leaves the risk step to the
+  next tick, and the risk step itself refuses to act on a session created
+  after its snapshot was read, so an approved entry never cancels its own
+  stops. The risk thread never executes approvals; a live-engine approved
+  intent stays executable for the longest model call
+  (:func:`~market_agent.approvals.live_engine_approved_intent_ttl`).
+  Rejected, cancelled or expired (timeout
   means cancel) requests are dropped. An approved one is re-checked here
   against the loop's own fresh mid price (the approval's price re-check,
   :meth:`ApprovalGateway.market_recheck`) and the unchanged position, then
@@ -49,6 +66,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
@@ -174,9 +192,16 @@ class ExceptionalActionsMixin:
         for item in [context.get("trigger_event"), *list(context.get("recent_events") or [])[-5:]]:
             if isinstance(item, dict) and str(item.get("item_id", "") or "").strip():
                 evidence.append(str(item.get("item_id"))[:120])
+        trigger = context.get("trigger_event")
+        trigger_ids: Tuple[str, ...] = ()
+        if isinstance(trigger, dict) and str(trigger.get("item_id", "") or "").strip():
+            trigger_ids = (f"{str(trigger.get('source', '') or '')}:{str(trigger.get('item_id'))}"[:200],)
+        action = str(getattr(decision, "action", "") or "")
+        direction = action_guardian.entry_direction(action)
         intent = legacy_trade_intent(
             trace_id=structured_logging.get_trace_id(), plan_name=plan_name,
-            symbol=str(getattr(self, "symbol", "") or ""), action=str(getattr(decision, "action", "") or ""),
+            symbol=str(getattr(self, "symbol", "") or ""), action=action,
+            side=direction[0] if direction else "", trigger_event_ids=trigger_ids,
             entry_price=_positive(getattr(decision, "entry_price", None)) or execution_mid_price,
             stop_price=_positive(getattr(decision, "stop_loss_price", None)),
             confidence=None, created_at=now, ttl_seconds=ttl, data_snapshot_ids=snapshot_ids,
@@ -214,28 +239,21 @@ class ExceptionalActionsMixin:
 
     @contextlib.contextmanager
     def _order_intent_context(self, intent: Any) -> Iterator[None]:
-        """``executor.intent_id`` = the intent's id for the order call (the gateway reads it)."""
-        executor = getattr(self, "executor", None)
-        if executor is None or intent is None:
+        """Bind the intent's id in the gateway's order context for the order call (review 7 H2).
+
+        The gateway derives the client order id of every risk-increasing leg
+        from :func:`~market_agent.risk_engine.origin_trace.current_order_context`
+        (``intent_id``), so a re-decided intent sends the same id and its
+        lookup-before-send finds the first order instead of placing a second.
+        """
+        from market_agent.risk_engine.origin_trace import bound_order_context
+
+        intent_id = str(getattr(intent, "intent_id", "") or "").strip() if intent is not None else ""
+        if not intent_id:
             yield
             return
-        missing = object()
-        previous = getattr(executor, "__dict__", {}).get("intent_id", missing)
-        try:
-            executor.intent_id = str(intent.intent_id)
-        except Exception:
+        with bound_order_context(intent_id=intent_id):
             yield
-            return
-        try:
-            yield
-        finally:
-            try:
-                if previous is missing:
-                    del executor.intent_id
-                else:
-                    executor.intent_id = previous
-            except Exception:
-                pass
 
     def _blocked_execution_result(self, decision: ManagementDecision, plan_name: str, position_before: Any,
                                   key: str, detail: Dict[str, Any], message: str) -> dict:
@@ -274,8 +292,9 @@ class ExceptionalActionsMixin:
         execution_mid_price: Optional[float],
         side: str,
         playbook_reason: str,
-    ) -> Tuple[Any, Any]:
-        """The ``WorkflowRequest`` and ``DecisionDraft`` an approval request stores (draft ``None`` without levels)."""
+    ) -> Tuple[Any, Any, Optional[Dict[str, float]]]:
+        """The ``WorkflowRequest``, ``DecisionDraft`` (``None`` without levels) and requested sizing an approval stores."""
+        from market_agent import approvals
         from market_agent.workflow_contracts import Action, DecisionDraft, KnowledgeStatus, WorkflowRequest
 
         context = dict(getattr(self, "_security_guardian_context", None) or {})
@@ -312,7 +331,15 @@ class ExceptionalActionsMixin:
                 )
             except ValueError:
                 draft = None
-        return request, draft
+        # Review 7 M2: the approver sees, and the executor is held to, the size, notional and leverage.
+        sizing = approvals.requested_sizing(
+            notional_usd=safe_float(getattr(decision, "new_notional_usd", None), None),
+            leverage=safe_float(getattr(decision, "leverage", None), None), entry_price=entry)
+        if sizing is not None:
+            symbol_context.update({"requested_notional_usd": sizing["notional_usd"],
+                                   "requested_leverage": sizing["leverage"], "requested_size": sizing["size"]})
+            request = request.model_copy(update={"trade_symbol_context": _json_value(symbol_context)})
+        return request, draft, sizing
 
     def _detect_live_exceptional_actions(self, request: Any, draft: Any, *, side: str, position_before: Any,
                                          policy: Any, playbook_reason: str,
@@ -369,8 +396,9 @@ class ExceptionalActionsMixin:
         side = entry[0]
         gateway = self._live_approval_gateway()
         policy = getattr(gateway, "policy", None) or approvals.ApprovalPolicy()
+        sizing: Optional[Dict[str, float]] = None
         try:
-            request, draft = self._live_approval_request(
+            request, draft, sizing = self._live_approval_request(
                 decision, intent=intent, plan_name=plan_name, position_before=position_before,
                 execution_mid_price=execution_mid_price, side=side, playbook_reason=playbook_reason)
             codes = self._detect_live_exceptional_actions(
@@ -396,13 +424,13 @@ class ExceptionalActionsMixin:
                 audit("exceptional_action_unapproved", {"plan_name": plan_name, "mode": "relaxed", **detail})
             print_line(f"[exceptional_action] relaxed mode, no approval store: executing {plan_name} ({','.join(codes)})")
             return None
-        if request is None or draft is None:
-            detail.update(blocked=True, outcome="refused_without_levels")
+        if request is None or draft is None or sizing is None:
+            detail.update(blocked=True, outcome="refused_without_levels" if draft is None else "refused_without_size")
             if callable(audit):
                 audit("exceptional_action_refused", {"plan_name": plan_name, **detail})
             return self._blocked_execution_result(
                 decision, plan_name, position_before, EXCEPTIONAL_ACTIONS_KEY, detail,
-                f"Exceptional action refused: no entry and stop to approve ({', '.join(codes)}).")
+                f"Exceptional action refused: no entry, stop, size and leverage to approve ({', '.join(codes)}).")
         pending: Dict[str, Dict[str, Any]] = getattr(self, "_live_approval_requests", None) or {}
         self._live_approval_requests = pending
         for approval_id, item in pending.items():
@@ -413,7 +441,8 @@ class ExceptionalActionsMixin:
                     decision, plan_name, position_before, EXCEPTIONAL_ACTIONS_KEY, detail,
                     f"Exceptional action waits for approval {approval_id}.")
         try:
-            record = gateway.request_approval(request, draft, (), None, (approvals.LIVE_ENGINE_REASON, *codes))
+            record = gateway.request_approval(request, draft, (), None, (approvals.LIVE_ENGINE_REASON, *codes),
+                                              sizing=sizing)
         except Exception as exc:
             detail.update(blocked=True, outcome=f"approval_request_failed:{type(exc).__name__}")
             if callable(audit):
@@ -431,6 +460,7 @@ class ExceptionalActionsMixin:
             "trace_id": structured_logging.get_trace_id(), "expires_at": record.expires_at,
         }
         detail.update(blocked=True, outcome="approval_pending", approval_id=record.approval_id,
+                      requested_sizing=dict(sizing),
                       expires_at=_iso(record.expires_at), notification=record.notification)
         if callable(audit):
             audit("exceptional_action_approval_requested", {"plan_name": plan_name, **detail})
@@ -440,6 +470,23 @@ class ExceptionalActionsMixin:
             f"Exceptional action waits for approval {record.approval_id} ({', '.join(codes)}).")
 
     # ------------------------------------------------------------------ approvals (AGT-04)
+
+    def _poll_live_approvals_before_snapshot(self, now: Optional[float] = None) -> bool:
+        """Main loop, under the risk-state lock, *before* it reads the tick's snapshot (review 7 C1).
+
+        Returns True when an approved intent was handed to execution this
+        tick (the loop then leaves the risk step to the next tick, whose
+        snapshot sees the new position). The risk thread never executes
+        approvals (L4 is covered by the live-engine approved-intent window,
+        :func:`market_agent.approvals.live_engine_approved_intent_ttl`).
+        """
+        if not getattr(self, "_live_approval_requests", None):
+            return False
+        if threading.current_thread() is getattr(self, "_risk_loop_thread", None):
+            return False
+        outcomes = self._step_live_approvals(now)
+        return any(str(item.get("outcome", "")) in {"executed", "rejected_by_execution"}
+                   or str(item.get("outcome", "")).startswith("execution_failed") for item in outcomes)
 
     def _step_live_approvals(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
         """Poll this loop's pending approval requests; execute an approved one once. Never raises."""
@@ -482,6 +529,45 @@ class ExceptionalActionsMixin:
                 outcomes.append(outcome)
         return outcomes
 
+    @staticmethod
+    def _approved_decision_within_sizing(record: Any, item: Dict[str, Any],
+                                         mid: float) -> Tuple[Optional[ManagementDecision], str]:
+        """The decision to execute, held to what the person approved (review 7 M2), or ``(None, reason)``.
+
+        The durable record is the authority, not the in-memory decision: the
+        side and stop must match it, the notional and leverage may not be
+        above the approved ones, and the notional is cut so the size at the
+        fresh mid is not above the approved size (only a reduction).
+        """
+        from market_agent import approvals
+
+        decision = item.get("decision")
+        if not isinstance(decision, ManagementDecision):
+            return None, "approved_decision_missing"
+        approved = record.requested_sizing
+        entry = action_guardian.entry_direction(str(decision.action or ""))
+        if entry is None or entry[0] != str(record.action or ""):
+            return None, "approved_action_mismatch"
+        try:
+            intent = record.intent
+        except Exception:
+            return None, "approved_intent_invalid"
+        stop = _positive(decision.stop_loss_price)
+        if stop is None or intent.stop_price is None or abs(stop - float(intent.stop_price)) > 1e-9 * max(1.0, stop):
+            return None, "approved_levels_mismatch"
+        refusal = approvals.sizing_refusal(approved, notional_usd=safe_float(decision.new_notional_usd, None),
+                                           leverage=safe_float(decision.leverage, None))
+        if refusal:
+            return None, refusal
+        assert approved is not None  # noqa: S101 - sizing_refusal refuses a missing sizing
+        notional = min(float(decision.new_notional_usd or 0.0), float(approved["notional_usd"]),
+                       float(approved["size"]) * float(mid))
+        if not math.isfinite(notional) or notional <= 0:
+            return None, "executed_notional_usd_invalid"
+        if notional < float(decision.new_notional_usd or 0.0):
+            decision = ManagementDecision(**{**decision.to_dict(), "new_notional_usd": notional})
+        return decision, ""
+
     def _execute_approved_live_intent(self, gateway: Any, record: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         from market_agent import approvals
 
@@ -507,11 +593,13 @@ class ExceptionalActionsMixin:
             price=float(mid), as_of=float(approval_clock()), source="live_loop:execution_mid"))
         if failure is not None:
             return closed(failure)
+        decision, sizing_failure = self._approved_decision_within_sizing(record, item, float(mid))
+        if decision is None:
+            return closed(sizing_failure)
         try:
             gateway.consume_approved_intent(approval_id, consumer=f"live-engine:{getattr(self, 'symbol', '')}")
         except approvals.ApprovalError as exc:
             return closed(exc.code)
-        decision: ManagementDecision = item["decision"]
         plan_name = str(item.get("plan_name") or "position_management_now")
         plan = item.get("management_plan")
         saved_reason: Any = getattr(self, "current_playbook_reason", None)

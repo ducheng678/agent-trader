@@ -1,7 +1,6 @@
 """Per-tick steps of the risk session and the position-management session."""
 
-import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from market_agent.agent_risk_session import bound_origin_trace
 from market_agent.conditions import evaluate_condition
@@ -15,6 +14,24 @@ from market_agent.runtime_views import (
     build_scenario_execution_view,
 )
 from market_agent.utils import format_display_price, safe_float
+
+
+_NO_TOKEN = object()
+
+
+def _snapshot_token(session: Any) -> Tuple[Any, float, str]:
+    if session is None:
+        return (None, 0.0, "")
+    return (session, float(getattr(session, "expected_size", 0.0) or 0.0), str(getattr(session, "side", "") or ""))
+
+
+def _session_newer_than_snapshot(token: Any, session: Any) -> bool:
+    """True when ``session`` is not the session (with the size and side) that existed when the snapshot was read."""
+    if session is None:
+        return False  # nothing to drop
+    if not isinstance(token, tuple) or len(token) != 3:
+        return False
+    return bool(token[0] is not session or _snapshot_token(session)[1:] != tuple(token[1:]))
 
 
 class SessionStepsMixin:
@@ -37,17 +54,51 @@ class SessionStepsMixin:
         note_step = getattr(self, "_note_risk_step", None)
         if callable(note_step):
             note_step(now)
-        # AGT-04: approved exceptional actions run on the main loop only, never on the risk thread.
-        if getattr(self, "_live_approval_requests", None) and (
-                threading.current_thread() is not getattr(self, "_risk_loop_thread", None)):
-            self._step_live_approvals(now)  # type: ignore[attr-defined]
+        # AGT-04 / review 7 C1: approved exceptional actions are polled by the main
+        # loop *before* it reads the snapshot (``_poll_live_approvals_before_snapshot``),
+        # never here: an approval executed here would create a risk session the
+        # snapshot passed in (read before the order) cannot see.
+        token = self.__dict__.pop("_risk_snapshot_token", _NO_TOKEN)
         session = getattr(self, "risk_session", None)
         self._risk_tick_fill_events = None
+        if token is not _NO_TOKEN and _session_newer_than_snapshot(token, session):
+            # The session (or its expected size) changed after this snapshot was
+            # read: acting on it could drop the new session and cancel its
+            # resting stop. Skip; the next tick reads a fresh snapshot.
+            self._audit_stale_risk_snapshot(token, session, now)
+            return None
         with bound_origin_trace(session):
             status = self._step_risk_session(snapshot, now, fill_events=fill_events)
             if session is not None and getattr(self, "risk_session", None) is not session:
                 self._notify_risk_session_ended(session, snapshot, now, status, self._outcome_fill_events(fill_events))
             return status
+
+    def _capture_risk_snapshot_token(self) -> None:
+        """Remember which risk session exists right before a snapshot is read (review 7 C1).
+
+        Call it, under the risk-state lock, immediately before reading the
+        snapshot handed to :meth:`step_risk_session`; the step refuses to act
+        on a session that was created or resized after that point.
+        """
+        session = getattr(self, "risk_session", None)
+        self._risk_snapshot_token = _snapshot_token(session)
+
+    def _audit_stale_risk_snapshot(self, token: Tuple[Any, float, str], session: Any, now: float) -> None:
+        payload = {
+            "plan_name": str(getattr(session, "plan_name", "") or ""),
+            "snapshot_had_session": token[0] is not None,
+            "snapshot_expected_size": token[1],
+            "session_expected_size": float(getattr(session, "expected_size", 0.0) or 0.0),
+            "at": now,
+        }
+        print(f"[risk_step_skipped] stale snapshot for {payload['plan_name'] or 'risk session'}: "
+              "the session changed after the snapshot was read")
+        audit = getattr(self, "_audit_event", None)
+        if callable(audit):
+            try:
+                audit("risk_step_skipped_stale_snapshot", payload)
+            except Exception:  # noqa: BLE001,S110 - auditing never affects the risk step
+                pass
 
     def _outcome_fill_events(self, fill_events: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
         """AGT-07: the fills this tick processed (passed in plus backfilled), for the outcome's exit price.

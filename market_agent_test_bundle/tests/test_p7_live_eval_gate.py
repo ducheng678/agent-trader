@@ -18,7 +18,7 @@ from market_agent.evaluation.factories import (
 )
 from market_agent.evaluation.gates import GateThresholds, RELEASE_SUITES, find_passing_live_report, \
     live_report_refusals, report_refusals
-from market_agent.evaluation.live_harness import LiveScriptBook, ScriptedLiveClient
+from market_agent.evaluation.live_harness import LiveScriptBook, ScriptedLiveClient, active_live_model_binding
 from market_agent.evaluation.report import seal_report, verify_report
 from market_agent.prompt_bundles import load_live_active
 from market_agent.prompt_rollout import _live_gate
@@ -113,13 +113,16 @@ def test_production_live_executor_needs_credentials_and_a_code_revision(monkeypa
 
 
 def _passing_live_report(digest: str, **changes) -> dict:
+    # Review 7 M5: the report binds the deployed live model policy and model ids.
+    models = active_live_model_binding()
     report = {
         "schema_version": "evaluation-report-v2", "generated_at": "2026-11-29T00:00:00Z",
         "execution_mode": "executed", "binding_verified": True,
-        "binding": {"code_revision": "abc123", "prompt_release_hash": digest, "model_policy_hash": "a" * 64},
+        "binding": {"code_revision": "abc123", "prompt_release_hash": digest,
+                    "model_policy_hash": models["model_policy_hash"]},
         "executor_kind": "production", "executor_factory": LIVE_PRODUCTION_FACTORY, "runs_per_case": 3,
         "claim_checker_ref": "market_agent.evaluation.scoring:LexicalOverlapChecker",
-        "evaluated_model_ids": ["gpt-live-active", "gpt-live-passive"],
+        "evaluated_model_ids": list(models["model_ids"]),
         "suites": {
             "decision-e2e": {"release_countable_holdout_cases": 40, "split_counts": {"holdout": 40},
                              "release_countable_not_run_cases": 0},
@@ -148,7 +151,8 @@ def test_live_report_refusals_recheck_every_condition():
         "evaluated_model_ids_missing": {"evaluated_model_ids": []},
         "runs_per_case_below_3": {"runs_per_case": 1},
         "live_bundle_digest_mismatch": {"binding": {"code_revision": "x", "prompt_release_hash": "e" * 64,
-                                                    "model_policy_hash": "a" * 64}},
+                                                    "model_policy_hash": active_live_model_binding()[
+                                                        "model_policy_hash"]}},
     }
     for reason, change in cases.items():
         assert reason in live_report_refusals(_passing_live_report(digest, **change), digest, key=KEY), reason

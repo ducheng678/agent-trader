@@ -8,6 +8,7 @@ import test_unified_market_agent_state_machine as sm
 from market_agent import approvals
 from market_agent.execution.order_journal import OrderJournal
 from market_agent.execution.risk_guard import RiskLimits
+from market_agent.risk_engine.origin_trace import current_order_context
 from market_agent.security import source_trust
 
 FLAT = {
@@ -46,7 +47,8 @@ class JournalExecutor(sm.FakeExecutor):
         return self.order_journal
 
     def execute_management(self, decision, plan_name=None, trigger_confidence_raw=None, **kwargs):
-        self.intent_ids.append(getattr(self, "intent_id", ""))
+        # The gateway reads the bound order context (review 7 H2), not an executor attribute.
+        self.intent_ids.append(current_order_context().intent_id)
         return super().execute_management(decision, plan_name, trigger_confidence_raw, **kwargs)
 
 
@@ -215,12 +217,15 @@ def test_approved_reversal_is_consumed_once_and_executed_through_the_gateway(uma
     assert executed and executed[-1]["intent"]["source"] == "legacy"
 
 
-def test_main_loop_risk_step_polls_approvals(uma, make, monkeypatch):
+def test_main_loop_polls_approvals_before_its_snapshot_not_in_the_risk_step(uma, make, monkeypatch):
     monkeypatch.setenv("SECURITY_GUARDIAN_MODE", "off")
     agent, executor, _reader, gateway, *_rest = make(LONG)
     blocked = agent.execute_management_decision(_reverse(uma), "reverse_now")
     _approve(gateway, blocked["exceptional_action"]["approval_id"])
+    # Review 7 C1: the risk step never executes approvals (its snapshot predates them).
     agent.step_risk_session(dict(LONG), 1.0)
+    assert executor.management_executions == []
+    assert agent._poll_live_approvals_before_snapshot(1.0) is True
     assert executor.management_executions == [("reverse_now", "reverse_to_short")]
 
 

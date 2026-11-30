@@ -18,8 +18,12 @@ Legacy decisions (blueprint 3.4 for the live single-prompt engine) use the
 same record with ``source="legacy"`` and no Harness receipt
 (:func:`legacy_trade_intent`): every live decision that leads to an order is
 recorded as a ``trade_intent`` journal entry with its ``intent_id``,
-``expires_at`` and ``data_snapshot_ids``, and its ``intent_id`` is handed to
-the gateway's order context. A legacy intent never satisfies
+``expires_at`` and ``data_snapshot_ids``, and its ``intent_id`` is bound in
+the gateway's order context
+(:func:`market_agent.risk_engine.origin_trace.bound_order_context`). The
+legacy ``intent_id`` is deterministic in the trace, the triggering events,
+the decision kind, symbol and side, so a re-decided redelivered event reuses
+its client order id. A legacy intent never satisfies
 :class:`GovernedIntentGuard`, and an expired one is never executed.
 """
 
@@ -40,6 +44,7 @@ INTENT_TTL_ENV = "GOVERNED_INTENT_TTL_SECONDS"
 INTENT_FORMAT = "governed-trade-intent-v1"
 LEGACY_INTENT_FORMAT = "legacy-trade-intent-v1"
 LEGACY_INTENT_TTL_ENV = "LEGACY_INTENT_TTL_SECONDS"
+LEGACY_INTENT_ID_FORMAT = "legacy-intent-id-v2"
 INTENT_SOURCES = ("governed", "legacy")
 
 
@@ -185,12 +190,22 @@ def legacy_trade_intent(
     prompt_release_digest: str = "",
     model_policy_hash: str = "",
     security_verdict_ids: tuple[str, ...] = (),
+    side: str = "",
+    trigger_event_ids: tuple[str, ...] = (),
 ) -> GovernedTradeIntent:
     """The blueprint 3.4 ``TradeIntent`` of one live-engine decision (``source="legacy"``, no receipt).
 
-    ``intent_id`` hashes the trace, the decision (``plan_name``, action,
-    levels, confidence) and its decision time, so a retry of the same order
-    keeps its id while a later decision gets a new one.
+    ``intent_id`` is deterministic (review 7 H2): it hashes the trace id, the
+    triggering event id(s), the decision kind (``plan_name`` and action), the
+    symbol and the side, and **no** timestamp or model-chosen level. A
+    decision re-made after a crash for a reclaimed (redelivered) event, whose
+    trace id is derived from the event, gets the same ``intent_id``, so the
+    gateway derives the same client order id and its lookup-before-send finds
+    the first order instead of placing a second.
+
+    With neither a trace id nor a trigger event there is nothing stable to
+    bind; the decision time is hashed in then, so unrelated decisions never
+    share an id (and never suppress each other's orders).
     """
     from market_agent.convergence import decisions
 
@@ -202,11 +217,19 @@ def legacy_trade_intent(
         return number if math.isfinite(number) and number > 0 else 0.0
 
     trace = str(trace_id or "")
+    # The workflow id names this decision run (approval requests are keyed on it).
     workflow_id = f"live-engine:{plan_name}:{int(round(float(created_at) * 1000))}"[:200]
-    record = {"action": str(action or ""), "entry_price": level(entry_price), "stop_price": level(stop_price),
-              "confidence": confidence, "symbol": str(symbol or ""), "plan_name": str(plan_name or "")}
+    events = tuple(sorted({str(item).strip() for item in trigger_event_ids if str(item or "").strip()}))
+    record: dict[str, Any] = {
+        "format": LEGACY_INTENT_ID_FORMAT, "kind": {"plan_name": str(plan_name or ""), "action": str(action or "")},
+        "symbol": str(symbol or "").strip().upper(), "side": str(side or "").strip().lower(),
+        "trigger_event_ids": list(events),
+    }
+    if not trace and not events:
+        record["decided_at_ms"] = int(round(float(created_at) * 1000))
     return GovernedTradeIntent(
-        intent_id=decisions.intent_id(trace, workflow_id, record), trace_id=trace, workflow_id=workflow_id,
+        intent_id=decisions.intent_id(trace, f"live-engine:{plan_name}"[:200], record), trace_id=trace,
+        workflow_id=workflow_id,
         symbol=str(symbol or ""), action=str(action or ""), entry_price=level(entry_price),
         stop_price=level(stop_price), confidence=confidence, created_at=float(created_at),
         expires_at=float(created_at) + float(ttl_seconds), harness_receipt=None,

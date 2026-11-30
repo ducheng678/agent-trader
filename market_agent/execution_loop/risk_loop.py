@@ -100,6 +100,10 @@ class RiskLoopMixin:
             return 0.0
 
     def _risk_loop_snapshot(self) -> Dict[str, Any]:
+        # Review 7 C1: the step refuses a session created after this read.
+        capture = getattr(self, "_capture_risk_snapshot_token", None)
+        if callable(capture):
+            capture()
         loop_positions = self.reader.get_all_positions()  # type: ignore[attr-defined]
         runtime_symbol = self._runtime_symbol(loop_positions)  # type: ignore[attr-defined]
         if runtime_symbol:

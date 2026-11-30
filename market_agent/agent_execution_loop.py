@@ -738,12 +738,18 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
                 price = None
                 # SAFE-04: the risk thread shares this state; hold its lock for the
                 # snapshot and the risk, pending-entry and position-management steps.
+                approvals_executed = False
                 with risk_state_lock(self):
                     if pending_reason is None and not passive_query_in_flight:
+                        # AGT-04 / review 7 C1: approved exceptional actions run here,
+                        # before the snapshot is read, never inside the risk step.
+                        approvals_executed = self._poll_live_approvals_before_snapshot(now)
                         self._maintain_user_fills_subscription(now)
-                        pending_user_fill_events = self._drain_pending_user_fill_events()
+                        if not approvals_executed:  # else the fills wait for next tick's risk step
+                            pending_user_fill_events = self._drain_pending_user_fill_events()
                         self.step_pending_entry_order_session(now)
 
+                        self._capture_risk_snapshot_token()
                         loop_positions = self.reader.get_all_positions()
                         runtime_symbol = self._runtime_symbol(loop_positions)
                         symbol_snapshot = self.reader.get_position_snapshot(runtime_symbol, all_positions=loop_positions) if runtime_symbol else self._empty_runtime_snapshot(loop_positions)
@@ -758,7 +764,12 @@ class ExecutionLoopMixin(ExecutionLoopPartsMixin):
                         pending_recent_events = None
                         pending_prefetched_passive_event_judge = None
 
-                    if pending_reason is None and not passive_query_in_flight:
+                    if pending_reason is None and not passive_query_in_flight and approvals_executed:
+                        # The approved order just changed the position and created its risk
+                        # session; the exchange may not show the fill yet. Step it next tick
+                        # (its resting stop already protects it).
+                        self.__dict__.pop("_risk_snapshot_token", None)
+                    elif pending_reason is None and not passive_query_in_flight:
                         risk_status = self.step_risk_session(symbol_snapshot, now, fill_events=pending_user_fill_events)
                         if risk_status is None:
                             # A status the risk thread found while this loop was in a model call.
