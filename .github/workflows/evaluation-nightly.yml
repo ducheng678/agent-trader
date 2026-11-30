@@ -33,10 +33,10 @@ jobs:
       MARKET_AGENT_EVAL_CODE_REVISION: ${{ github.sha }}
       RUNS: ${{ github.event.inputs.runs || '3' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
@@ -48,7 +48,7 @@ jobs:
       # table saved for this branch, append this run, save it under a new key
       # (cache entries are immutable, so the key carries the run id).
       - name: Restore the trend table
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/evaluation_trend.sqlite3
           key: evaluation-trend-${{ github.ref_name }}-${{ github.run_id }}
@@ -117,13 +117,13 @@ jobs:
           python -m market_agent.evaluation_cli trend --last 10 >> "$GITHUB_STEP_SUMMARY" || true
       - name: Save the trend table
         if: always()
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/evaluation_trend.sqlite3
           key: evaluation-trend-${{ github.ref_name }}-${{ github.run_id }}
       - name: Upload report bundles
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: evaluation-reports-${{ github.run_id }}
           path: |
