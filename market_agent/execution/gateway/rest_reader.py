@@ -732,8 +732,12 @@ class HyperliquidRestReader:
                     side = "long"
                 elif szi < 0:
                     side = "short"
-                notional = abs(szi) * (mid if mid is not None else entry_px)
-                total_notional += notional
+                price = mid if mid is not None and mid > 0 else (entry_px if entry_px > 0 else None)
+                # An open position that cannot be priced is unknown, never 0:
+                # the pre-trade guard's total-notional caps then fail closed.
+                notional: Optional[float] = abs(szi) * price if price is not None else (0.0 if szi == 0 else None)
+                if notional is not None:
+                    total_notional += notional
                 spec = universe_specs.get(coin, {})
                 margin_used = safe_float(position.get("marginUsed", 0.0), 0.0) or 0.0
                 total_margin_used_usd += margin_used

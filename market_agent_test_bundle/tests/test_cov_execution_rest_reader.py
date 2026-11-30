@@ -665,6 +665,23 @@ def test_all_positions_tolerates_a_failing_abstraction_read(env):
     assert empty["remaining_capital_source"] == "used_plus_available" and empty["positions"] == []
 
 
+def test_an_open_position_that_cannot_be_priced_is_unknown_not_zero(env):
+    # No mid and no entry price: its notional is unknown (None), so the
+    # pre-trade guard's total-notional caps fail closed instead of counting $0.
+    unpriced = {"coin": "ETH", "szi": "-2", "entryPx": "0", "marginUsed": "200"}
+    reader = _reader(_position_routes(_clearinghouse([unpriced, BTC_LONG])))
+    data = reader.get_all_positions()
+    eth = next(p for p in data["positions"] if p["symbol"] == "ETH")
+    assert eth["notional_usd"] is None and eth["side"] == "short"
+
+    from market_agent.execution.gateway.guards import PreTradeGuardMixin
+
+    guard = PreTradeGuardMixin.__new__(PreTradeGuardMixin)
+    guard.reader, guard.symbol = reader, "BTC"
+    total, why = guard._total_notional_after(100.0)
+    assert total is None and why == "position notional malformed"
+
+
 @pytest.mark.parametrize("szi", ["garbage", None, "nan"])
 def test_all_positions_refuse_a_position_with_a_malformed_size(env, szi):
     position = {**BTC_LONG, "szi": szi}
