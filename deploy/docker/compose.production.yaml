@@ -60,6 +60,11 @@ x-prod-env: &prod-env
   ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
   ORDER_JOURNAL_SHIP_DIR: /app/journal-ship
   EVENTS_SIGNING_KEY_FILE: /run/secrets/events_signing_key
+  EVENT_BUS_BACKEND: redis
+  MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND: postgres
+  # Names the signer's journal (signer-state volume); only the
+  # signer-journal-ship service, running as the signer user, reads it.
+  SIGNER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
   SECURITY_DRILL_KEY_FILE: /run/secrets/security_drill_key
   SECURITY_DRILL_REGISTRY_PATH: /app/runtime/security/drills.json
   SECURITY_DRILL_GATEWAY_LOG: /app/runtime/security/drill_gateway.jsonl
@@ -119,6 +124,18 @@ services:
       TRADER_REQUIRE_LEASE: "true"
     depends_on:
       redis:
+        condition: service_healthy
+
+  # SEC-06: the signer journal, shipped (and verified) every 5 minutes as the
+  # signer user to the same journal-ship volume as the order journal.
+  signer-journal-ship:
+    extends:
+      file: ../docker/signer.compose.yaml
+      service: signer-journal-ship
+    environment:
+      MARKET_AGENT_ENVIRONMENT: production
+    depends_on:
+      signer:
         condition: service_healthy
 
   watchers:
@@ -183,6 +200,9 @@ services:
       WEB_TRADE_PORT: "8787"
       WEB_TRADE_ALLOW_PUBLIC_TUNNEL: "false"
       WEB_TRADE_ENABLE_DOCS: "false"
+      # Only Caddy's address is believed for the oauth2-proxy identity and
+      # X-Forwarded-For (journaled operator, lockout key).
+      WEB_TRADE_TRUSTED_PROXIES: caddy
       LOG_FORMAT: json
     secrets: *app-secrets
     volumes:

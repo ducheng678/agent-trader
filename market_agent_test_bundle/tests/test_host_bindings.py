@@ -58,6 +58,8 @@ def _env(key_dir: Path, **extra: str) -> dict[str, str]:
         "MARKET_AGENT_HARNESS_SIGNING_KEY_FILE": str(key_dir / "host-rsa-test-1.key"),
         "MARKET_AGENT_HARNESS_SIGNING_KEY_ID": "host-rsa-test-1",
         "MARKET_AGENT_HARNESS_TRUSTED_KEYS": str(key_dir / "trusted_keys.json"),
+        # Single-host test rig: the explicit SQLite override (REL-04).
+        "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT": "true",
         **extra,
     }
 

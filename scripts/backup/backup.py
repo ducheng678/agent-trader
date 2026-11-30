@@ -17,10 +17,23 @@ order journal       ``ORDER_JOURNAL_PATH`` with its high-water anchor and ship
                     its anchor are consistent with each other
 signer journal      ``SIGNER_JOURNAL_PATH`` with its anchor and ship cursor
 outcomes            ``OUTCOME_RECORDER_PATH`` (JSONL)
+safety directory    every file in the directories of ``TRADING_HALT_PATH``
+                    and ``RISK_GUARD_STATE_PATH`` (the risk guard state with
+                    the peak and day-start equity, the halt file while
+                    halted), copied under a shared ``flock``
+risk session        ``RISK_SESSION_STATE_PATH`` (open sessions and their
+                    stops)
 PostgreSQL          ``pg_dump --format=custom`` of ``MARKET_AGENT_POSTGRES_DSN``
                     (or ``--pg-dsn``); the password is passed in the
-                    environment, never on the command line
+                    environment, never on the command line. The row count of
+                    every table is taken in the same snapshot as the dump
+                    (``pg_export_snapshot`` + ``pg_dump --snapshot``), so the
+                    restore drill can compare them
 ==================  ==========================================================
+
+``--only STORE[,STORE]`` limits the run to the named stores (the signer user
+backs up only ``signer_journal``: agent-trader-signer-journal-ship.service);
+``--every-hours N`` skips the run while the newest archive is younger.
 
 Output, under ``--backup-root`` (``MARKET_AGENT_BACKUP_ROOT``, default
 ``backups``)::
@@ -39,10 +52,13 @@ Encryption (``--encrypt`` or ``MARKET_AGENT_BACKUP_ENCRYPTION``):
   key or ``-R`` recipients file path); restore needs the identity file;
 * ``gpg`` with a recipient key id (``gpg --encrypt``); restore uses the
   operator's keyring;
-* ``none`` (default). The archive then holds the journals and databases in
-  clear text: keep the backup root owner-only (it is created ``0700``) and
-  encrypt before it leaves the host. A requested tool that is not installed
-  fails the backup; it never falls back to clear text.
+* ``none`` (default in development). The archive then holds the journals and
+  databases in clear text: keep the backup root owner-only (it is created
+  ``0700``) and encrypt before it leaves the host. **Strict mode**
+  (``market_agent.security.environment.is_strict``: production, staging, any
+  live trading) refuses ``none``: the backup fails before anything is
+  written. A requested tool that is not installed fails the backup; it never
+  falls back to clear text.
 
 Examples::
 
@@ -109,7 +125,19 @@ JOURNALS = (
     ("signer_journal", "SIGNER_JOURNAL_PATH", "",
      "SIGNER_JOURNAL_ANCHOR_PATH", "SIGNER_JOURNAL_SHIP_CURSOR_PATH"),
 )
-PLAIN_FILES = (("outcomes", "OUTCOME_RECORDER_PATH", ""),)
+PLAIN_FILES = (
+    ("outcomes", "OUTCOME_RECORDER_PATH", ""),
+    # Open risk sessions (stops, exits) the trader resumes after a restart.
+    ("risk_session_state", "RISK_SESSION_STATE_PATH", "runtime/risk_session_state.json"),
+)
+# The safety directory: the risk guard state (peak and day-start equity, the
+# drawdown and daily-loss baselines) and the halt file. Every regular file in
+# the directories of these paths is captured; the halt file exists only while
+# trading is halted.
+SAFETY_PATHS = (
+    ("risk_guard_state", "RISK_GUARD_STATE_PATH", "runtime/risk_guard_state.json"),
+    ("trading_halt", "TRADING_HALT_PATH", "runtime/trading_halt.json"),
+)
 
 
 class BackupError(RuntimeError):
@@ -129,22 +157,39 @@ def _env_path(env: Mapping[str, str], name: str, default: str) -> Optional[Path]
     return Path(text) if text else None
 
 
-def discover_sources(env: Mapping[str, str], runtime_dir: Path) -> tuple[List[Source], List[Dict[str, str]]]:
-    """Every durable store that exists, and the configured ones that do not (``skipped``)."""
+def _store_selected(only: Optional[Sequence[str]], store: str) -> bool:
+    if not only:
+        return True
+    base = store.split(".", 1)[0].split(":", 1)[0]
+    return store in only or base in only
+
+
+def discover_sources(env: Mapping[str, str], runtime_dir: Optional[Path],
+                     only: Optional[Sequence[str]] = None) -> tuple[List[Source], List[Dict[str, str]]]:
+    """Every durable store that exists, and the configured ones that do not (``skipped``).
+
+    ``only`` limits discovery to those store names (``safety`` for the whole
+    safety directory, ``runtime`` for the SQLite scan of ``runtime_dir``).
+    """
     sources: List[Source] = []
     skipped: List[Dict[str, str]] = []
     seen: set = set()
 
     def add(source: Source) -> None:
+        if not _store_selected(only, source.store):
+            return
         key = source.path.resolve()
         if key in seen:
             return
         seen.add(key)
         sources.append(source)
 
+    def wanted(store: str) -> bool:
+        return _store_selected(only, store)
+
     for store, variable, default in SQLITE_STORES:
         path = _env_path(env, variable, default)
-        if path is None:
+        if path is None or not wanted(store):
             continue
         if path.is_file():
             add(Source(store, "sqlite", path))
@@ -152,7 +197,7 @@ def discover_sources(env: Mapping[str, str], runtime_dir: Path) -> tuple[List[So
             skipped.append({"store": store, "source": str(path), "reason": "configured but missing"})
     for store, variable, default, anchor_var, cursor_var in JOURNALS:
         path = _env_path(env, variable, default)
-        if path is None:
+        if path is None or not wanted(store):
             continue
         if not path.is_file():
             skipped.append({"store": store, "source": str(path), "reason": "missing"})
@@ -165,11 +210,37 @@ def discover_sources(env: Mapping[str, str], runtime_dir: Path) -> tuple[List[So
                 add(Source(f"{store}.{kind.split('_')[1]}", kind, mark, journal=store))
     for store, variable, default in PLAIN_FILES:
         path = _env_path(env, variable, default)
-        if path is not None and path.is_file():
+        if path is None or not wanted(store):
+            continue
+        if path.is_file():
             add(Source(store, "file", path))
-        elif path is not None:
+        else:
             skipped.append({"store": store, "source": str(path), "reason": "missing"})
-    if runtime_dir.is_dir():
+    if wanted("safety"):
+        directories: List[Path] = []
+        for store, variable, default in SAFETY_PATHS:
+            path = _env_path(env, variable, default)
+            if path is None:
+                continue
+            if path.is_file():
+                add(Source(f"safety:{store}", "file", path))
+            elif store == "trading_halt":
+                skipped.append({"store": f"safety:{store}", "source": str(path),
+                                "reason": "absent (trading is not halted)"})
+            else:
+                skipped.append({"store": f"safety:{store}", "source": str(path), "reason": "missing"})
+            # Only a configured path names the safety directory (the default
+            # lives in runtime/, whose stores are discovered on their own).
+            configured = bool(str(env.get(variable, "") or "").strip())
+            if configured and path.parent.is_dir() and path.parent not in directories:
+                directories.append(path.parent)
+        for directory in directories:
+            if runtime_dir is not None and directory.resolve() == runtime_dir.resolve():
+                continue  # the runtime directory itself is not the safety directory
+            for candidate in sorted(directory.iterdir()):
+                if candidate.is_file() and not candidate.is_symlink() and not candidate.name.startswith("."):
+                    add(Source(f"safety:{candidate.name}", "file", candidate))
+    if runtime_dir is not None and wanted("runtime") and runtime_dir.is_dir():
         for candidate in sorted(runtime_dir.rglob("*")):
             if candidate.is_file() and candidate.suffix in SQLITE_SUFFIXES and not candidate.is_symlink():
                 relative = candidate.relative_to(runtime_dir).as_posix()
@@ -179,6 +250,8 @@ def discover_sources(env: Mapping[str, str], runtime_dir: Path) -> tuple[List[So
 
 def _member_name(source: Source, used: set) -> str:
     folder = {"sqlite": "sqlite", "file": "files"}.get(source.kind, "journals")
+    if source.kind == "file" and source.store.startswith("safety:"):
+        folder = "safety"
     base = f"{folder}/{source.store.replace(':', '_').replace('/', '_')}"
     suffix = "".join(source.path.suffixes[-1:]) if source.kind in {"sqlite", "journal", "file"} else ".json"
     name, index = base + suffix, 2
@@ -260,17 +333,61 @@ def postgres_environment(dsn: str, base: Optional[Mapping[str, str]] = None) -> 
     return env
 
 
+_USER_TABLES_SQL = (
+    "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+    "AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' ORDER BY 1, 2"
+)
+
+
+def postgres_row_counts(connection: Any) -> Dict[str, int]:
+    """``{"schema.table": rows}`` for every user table, on ``connection``'s current snapshot."""
+    from psycopg import sql
+
+    counts: Dict[str, int] = {}
+    for schema, table in connection.execute(_USER_TABLES_SQL).fetchall():
+        query = sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
+        row = connection.execute(query).fetchone()
+        counts[f"{schema}.{table}"] = int(row[0]) if row else 0
+    return counts
+
+
 def dump_postgres(dsn: str, destination: Path, *, pg_dump: str = "pg_dump", pg_restore: str = "pg_restore") -> Dict[str, Any]:
+    """``pg_dump`` of ``dsn`` plus the row count of every table, both on one exported snapshot."""
     if shutil.which(pg_dump) is None:
         raise BackupError("MARKET_AGENT_POSTGRES_DSN is set but pg_dump is not installed")
     env = postgres_environment(dsn)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(  # noqa: S603 - fixed argv, credentials only in env
-        [pg_dump, "--format=custom", "--no-owner", "--no-privileges", f"--file={destination}"],
-        env=env, capture_output=True, text=True, timeout=3600, check=False)
+    try:
+        import psycopg
+    except ImportError as error:  # pragma: no cover - psycopg is a locked dependency
+        raise BackupError("the PostgreSQL backup needs psycopg") from error
+    try:
+        # autocommit: the explicit BEGIN below opens the one repeatable-read transaction.
+        connection = psycopg.connect(dsn, autocommit=True)
+    except Exception as error:
+        raise BackupError(f"cannot connect to PostgreSQL for the backup ({type(error).__name__})") from None
+    try:
+        # A repeatable-read snapshot held open while pg_dump uses it: the row
+        # counts describe exactly the data in the dump.
+        connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        exported = connection.execute("SELECT pg_export_snapshot()").fetchone()
+        if not exported:
+            raise BackupError("PostgreSQL did not export a snapshot for the backup")
+        snapshot = str(exported[0])
+        row_counts = postgres_row_counts(connection)
+        completed = subprocess.run(  # noqa: S603 - fixed argv, credentials only in env
+            [pg_dump, "--format=custom", "--no-owner", "--no-privileges", f"--snapshot={snapshot}",
+             f"--file={destination}"],
+            env=env, capture_output=True, text=True, timeout=3600, check=False)
+    finally:
+        try:
+            connection.execute("ROLLBACK")
+        finally:
+            connection.close()
     if completed.returncode != 0:
         raise BackupError(f"pg_dump failed (exit {completed.returncode}): {completed.stderr.strip()[-500:]}")
-    listing: Dict[str, Any] = {}
+    listing: Dict[str, Any] = {"row_counts": row_counts}
     if shutil.which(pg_restore) is not None:
         checked = subprocess.run([pg_restore, "--list", str(destination)],  # noqa: S603
                                  capture_output=True, text=True, timeout=600, check=False)
@@ -333,22 +450,57 @@ def apply_retention(backup_root: Path, keep: int) -> List[str]:
     return pruned
 
 
-def run_backup(*, backup_root: Path, runtime_dir: Path = Path("runtime"), env: Optional[Mapping[str, str]] = None,
-               pg_dsn: str = "", encrypt: str = "none", recipient: str = "", keep: int = 14,
-               now: Optional[datetime] = None) -> Dict[str, Any]:
+def cleartext_refusal(encrypt: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """Why a clear-text backup is refused here ("" when it is allowed: development only)."""
+    from market_agent.security.environment import environment_name, is_strict
+
+    source = os.environ if env is None else env
+    if encrypt == "none" and is_strict(source):
+        return (f"strict mode (MARKET_AGENT_ENVIRONMENT={environment_name(source) or 'unset'}) refuses a clear-text "
+                "backup: set MARKET_AGENT_BACKUP_ENCRYPTION=age|gpg and MARKET_AGENT_BACKUP_RECIPIENT")
+    return ""
+
+
+def newest_archive_age_hours(backup_root: Path, now: datetime) -> Optional[float]:
+    archives = list_archives(backup_root)
+    if not archives:
+        return None
+    stamp = archives[-1].name[len(ARCHIVE_PREFIX):].split(".", 1)[0]
+    try:
+        created = datetime.strptime(stamp, RUN_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return (now - created).total_seconds() / 3600.0
+
+
+def run_backup(*, backup_root: Path, runtime_dir: Optional[Path] = Path("runtime"),
+               env: Optional[Mapping[str, str]] = None, pg_dsn: str = "", encrypt: str = "none",
+               recipient: str = "", keep: int = 14, now: Optional[datetime] = None,
+               only: Optional[Sequence[str]] = None, every_hours: float = 0.0) -> Dict[str, Any]:
     source_env = os.environ if env is None else env
     if encrypt not in ENCRYPTIONS:
         raise BackupError(f"--encrypt must be one of {', '.join(ENCRYPTIONS)}")
+    refusal = cleartext_refusal(encrypt, source_env)
+    if refusal:
+        raise BackupError(refusal)
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     stamp = moment.strftime(RUN_FORMAT)
+    if every_hours > 0:
+        age = newest_archive_age_hours(backup_root, moment)
+        if age is not None and age < every_hours:
+            return {"ok": True, "skipped_run": True, "archive": None,
+                    "reason": f"newest archive is {age:.1f} h old (< --every-hours {every_hours:g})"}
     backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     archive = backup_root / f"{ARCHIVE_PREFIX}{stamp}.tar.gz"
     if archive.exists() or any(path.name.startswith(archive.name) for path in backup_root.iterdir()):
         raise BackupError(f"backup {archive.name} already exists")
-    sources, skipped = discover_sources(source_env, runtime_dir)
+    sources, skipped = discover_sources(source_env, runtime_dir, only)
     from market_agent.execution.key_custody import secret_from_environment
 
-    dsn = pg_dsn or secret_from_environment(source_env, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
+    dsn = ""
+    if _store_selected(only, "postgres"):
+        dsn = pg_dsn or secret_from_environment(source_env, "MARKET_AGENT_POSTGRES_DSN",
+                                                "MARKET_AGENT_POSTGRES_DSN_FILE")
     if not sources and not dsn:
         raise BackupError("no durable store found to back up")
     staging = backup_root / f".tmp-{stamp}-{os.getpid()}"
@@ -395,6 +547,8 @@ def run_backup(*, backup_root: Path, runtime_dir: Path = Path("runtime"), env: O
                             "bytes": target.stat().st_size, **listing})
         manifest = {"format": MANIFEST_FORMAT, "created_at": moment.isoformat(), "host": socket.gethostname(),
                     "encryption": encrypt, "stores": entries, "skipped": skipped}
+        if only:
+            manifest["only"] = sorted(only)
         (payload / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
         partial = staging / archive.name
         with tarfile.open(partial, "w:gz") as tar:
@@ -427,11 +581,17 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--recipient", default=os.getenv("MARKET_AGENT_BACKUP_RECIPIENT", ""),
                         help="age public key or recipients file, or gpg key id")
     parser.add_argument("--keep", type=int, default=int(os.getenv("MARKET_AGENT_BACKUP_KEEP", "14") or 14))
+    parser.add_argument("--only", default="", help="comma-separated store names to back up (default: every store)")
+    parser.add_argument("--every-hours", type=float, default=0.0,
+                        help="skip the run while the newest archive is younger than this")
     args = parser.parse_args(argv)
     started = time.monotonic()
+    only = [item.strip() for item in str(args.only or "").split(",") if item.strip()] or None
     try:
-        result = run_backup(backup_root=Path(args.backup_root), runtime_dir=Path(args.runtime_dir),
-                            pg_dsn=args.pg_dsn, encrypt=args.encrypt, recipient=args.recipient, keep=args.keep)
+        result = run_backup(backup_root=Path(args.backup_root),
+                            runtime_dir=Path(args.runtime_dir) if args.runtime_dir else None,
+                            pg_dsn=args.pg_dsn, encrypt=args.encrypt, recipient=args.recipient, keep=args.keep,
+                            only=only, every_hours=args.every_hours)
     except (BackupError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
         return 1

@@ -940,6 +940,48 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reverse completed'));
   });
 
+  test('position reverse sends the stop-loss typed for the reversed position', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /positions 1/i })).toBeInTheDocument());
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '103500');
+    await userEvent.click(within(row).getByRole('button', { name: /^reverse$/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/orders') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.position_action === 'reverse' && body.side === 'short' && body.stop_price === 103500;
+        })
+      ).toBe(true)
+    );
+  });
+
+  test('position market close never sends a stop', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /positions 1/i })).toBeInTheDocument());
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '103500');
+    await userEvent.click(within(row).getByRole('button', { name: /^market$/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/orders') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.reduce_only === true && body.close_all === true && body.stop_price === 0;
+        })
+      ).toBe(true)
+    );
+  });
+
   test('shows available balance, current position, and a percent slider in the order ticket', async () => {
     sessionStorage.setItem('webTradeAdminToken', 'secret-token');
     render(<App />);
@@ -2030,6 +2072,29 @@ describe('App', () => {
             init?.method === 'POST' &&
             JSON.parse(String(init.body)).leverage === 5
         )
+      ).toBe(true)
+    );
+  });
+
+  test('a leverage change sends the stop-loss for the reopened position', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '95000');
+    await userEvent.click(screen.getByRole('button', { name: /BTC leverage 10x max 40x/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^5x$/i }));
+    await userEvent.click(screen.getByRole('button', { name: /apply leverage/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/positions/BTC/leverage') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.leverage === 5 && body.stop_price === 95000;
+        })
       ).toBe(true)
     );
   });

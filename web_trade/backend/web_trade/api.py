@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 import os
 import re
+import socket
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
@@ -18,6 +20,7 @@ from pydantic import BaseModel
 
 from market_agent.execution import order_journal
 from market_agent.ops import structured_logging
+from market_agent.security.environment import is_strict
 from web_trade.backend.web_trade.service import WebTradeService
 
 _logger = logging.getLogger("web_trade.api")
@@ -69,11 +72,125 @@ TRACE_HEADER = "X-Trace-Id"
 
 
 def configured_operator() -> str:
-    """The operator the admin token authenticates (``WEB_TRADE_OPERATOR``)."""
+    """The operator the admin token authenticates (``WEB_TRADE_OPERATOR``) when no proxy identity is present."""
     value = str(os.getenv("WEB_TRADE_OPERATOR", "") or "").strip() or DEFAULT_OPERATOR
     if not _OPERATOR_PATTERN.fullmatch(value):
         raise HTTPException(status_code=500, detail="WEB_TRADE_OPERATOR must be a short operator id")
     return value
+
+
+# --------------------------------------------------------------------------- the trusted access proxy (SAFE-06)
+#
+# web_trade runs behind Caddy + oauth2-proxy (deploy/edge/). The signed-in
+# identity and the client address reach it as request headers, which anyone
+# can also send. They are believed only when the TCP peer is one of
+# WEB_TRADE_TRUSTED_PROXIES (comma-separated IPs, CIDRs or host names such as
+# the Compose service "caddy"); from any other peer they are ignored.
+#
+#   identity   X-Forwarded-Email, X-Auth-Request-Email or X-Auth-Request-User
+#              (oauth2-proxy; Caddy's forward_auth copies them), journaled as
+#              the manual order's operator instead of WEB_TRADE_OPERATOR
+#   client IP  the right-most X-Forwarded-For entry that is not itself a
+#              trusted proxy
+#
+# In strict mode with WEB_TRADE_TRUSTED_PROXIES set, every authenticated
+# request must come through the proxy with an identity (401 otherwise): no
+# manual order is journaled under the static operator.
+
+TRUSTED_PROXIES_ENV = "WEB_TRADE_TRUSTED_PROXIES"
+IDENTITY_HEADERS = ("x-forwarded-email", "x-auth-request-email", "x-auth-request-user")
+_IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,253}$")
+_RESOLVE_TTL_SECONDS = 60.0
+_resolved: dict[str, tuple[float, list[Any]]] = {}
+_resolved_lock = RLock()
+
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _resolve(name: str) -> list[Network]:
+    now = time.monotonic()
+    with _resolved_lock:
+        cached = _resolved.get(name)
+        if cached and now - cached[0] < _RESOLVE_TTL_SECONDS:
+            return list(cached[1])
+    networks: list[Network] = []
+    try:
+        for info in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP):
+            networks.append(ipaddress.ip_network(str(info[4][0]).split("%", 1)[0]))
+    except (OSError, ValueError):
+        networks = []
+    with _resolved_lock:
+        _resolved[name] = (now, networks)
+    return networks
+
+
+def trusted_proxy_networks(env: Optional[Dict[str, str]] = None) -> list[Network]:
+    """The configured trusted proxies (``WEB_TRADE_TRUSTED_PROXIES``) as networks; empty: none."""
+    raw = str((os.environ if env is None else env).get("WEB_TRADE_TRUSTED_PROXIES", "") or "")
+    networks: list[Network] = []
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            networks.extend(_resolve(item))
+    return networks
+
+
+def _parse_ip(value: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    text = str(value or "").strip().strip('"')
+    if text.startswith("[") and "]" in text:  # [v6]:port
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1 and "." in text:  # v4:port
+        text = text.split(":", 1)[0]
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    return mapped or address
+
+
+def _is_trusted(address: Any, networks: list[Network]) -> bool:
+    return address is not None and any(address.version == net.version and address in net for net in networks)
+
+
+def peer_address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def from_trusted_proxy(request: Request) -> bool:
+    return _is_trusted(_parse_ip(peer_address(request)), trusted_proxy_networks())
+
+
+def forwarded_client_ip(request: Request) -> str:
+    """The client address: from ``X-Forwarded-For`` only when the peer is a trusted proxy, else the peer."""
+    peer = peer_address(request)
+    networks = trusted_proxy_networks()
+    if not _is_trusted(_parse_ip(peer), networks):
+        return peer
+    hops = [hop for header in request.headers.getlist("x-forwarded-for") for hop in header.split(",")]
+    for hop in reversed(hops):
+        address = _parse_ip(hop)
+        if address is None:
+            break  # a malformed entry: nothing left of it is trustworthy
+        if not _is_trusted(address, networks):
+            return str(address)
+    return peer
+
+
+def proxy_identity(request: Request) -> str:
+    """The signed-in identity oauth2-proxy forwarded, only from a trusted proxy ("" otherwise)."""
+    if not from_trusted_proxy(request):
+        return ""
+    for name in IDENTITY_HEADERS:
+        value = str(request.headers.get(name, "") or "").strip()
+        if value:
+            if not _IDENTITY_PATTERN.fullmatch(value):
+                raise HTTPException(status_code=401, detail="Unauthorized")
+            return value.lower()
+    return ""
 
 
 class TokenAuth:
@@ -102,14 +219,18 @@ class TokenAuth:
 
     @staticmethod
     def client_key(request: Request) -> str:
-        host = request.client.host if request.client else "unknown"
-        # Behind the local Cloudflare tunnel every request arrives from
-        # loopback; only then is the tunnel's client-IP header trusted.
-        if host in {"127.0.0.1", "::1", "localhost"}:
-            forwarded = str(request.headers.get("cf-connecting-ip", "") or "").strip()
-            if forwarded:
-                return f"cf:{forwarded}"
-        return host
+        """Lockout key: the client address the trusted proxy forwarded, plus the proxy identity.
+
+        Never a header a client can set for itself: ``X-Forwarded-For`` and
+        the identity count only when the TCP peer is a trusted proxy
+        (``WEB_TRADE_TRUSTED_PROXIES``), and ``cf-connecting-ip`` is ignored.
+        Behind one Caddy every request has Caddy's address, so the forwarded
+        client address (and identity) keeps one client's failures from
+        locking everyone out.
+        """
+        identity = proxy_identity(request)
+        client = forwarded_client_ip(request)
+        return f"{client}|{identity}" if identity else client
 
     def verify(self, request: Request, authorization: str) -> str:
         """Check the bearer token; returns the authenticated operator (the principal)."""
@@ -122,6 +243,7 @@ class TokenAuth:
                 detail=f"WEB_ADMIN_TOKEN must be at least {MIN_ADMIN_TOKEN_LENGTH} random characters",
             )
         key = self.client_key(request)
+        identity = proxy_identity(request)
         now = self._clock()
         with self._lock:
             locked_until = self._locked_until.get(key, 0.0)
@@ -133,10 +255,20 @@ class TokenAuth:
                 )
         prefix = "Bearer "
         supplied = authorization[len(prefix):].strip() if authorization.startswith(prefix) else ""
-        if supplied and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+        token_ok = bool(supplied) and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+        if token_ok and identity:
+            with self._lock:
+                self._failures.pop(key, None)
+            return identity
+        if token_ok and not (is_strict() and trusted_proxy_networks()):
             with self._lock:
                 self._failures.pop(key, None)
             return configured_operator()
+        if token_ok:
+            # Strict mode behind the access proxy: a request without the
+            # signed-in identity did not come through it.
+            _logger.warning("web_trade: authenticated request without a proxy identity refused (peer %s)",
+                            peer_address(request))
         with self._lock:
             failures = self._failures[key]
             failures.append(now)

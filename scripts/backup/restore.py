@@ -18,7 +18,10 @@ Steps, each of which fails the restore (exit 1) when it does not hold:
    ``SIGNER_JOURNAL_KEY_FILE``);
 6. a PostgreSQL dump is readable (``pg_restore --list``); with
    ``--pg-restore-dsn`` it is also restored into that database
-   (``pg_restore --clean --if-exists --no-owner``).
+   (``pg_restore --clean --if-exists --no-owner``); with
+   ``--pg-scratch-dsn`` it is restored into a fresh scratch database on that
+   server, every table's row count is compared with the backup, and the
+   scratch database is dropped (the restore drill does this).
 
 Nothing is written outside ``--target`` (except ``--pg-restore-dsn``). The
 report (JSON on stdout) maps each store to its restored file and its original
@@ -151,8 +154,70 @@ def _check_postgres(entry: Dict[str, Any], target: Path, restore_dsn: str) -> Li
     return problems
 
 
+def verify_postgres_in_scratch(dump: Path, entry: Dict[str, Any], admin_dsn: str, *,
+                               name: str = "") -> Dict[str, Any]:
+    """Restore ``dump`` into a fresh scratch database on ``admin_dsn``, compare row counts, drop it.
+
+    ``admin_dsn`` must be allowed to ``CREATE DATABASE``. The scratch
+    database is always dropped, also when the restore fails. Returns
+    ``{"verified": bool, "database": name, "row_counts": {...}, "problems": [...]}``;
+    ``verified`` is true only when the restore succeeded and every table's
+    row count equals the one recorded at backup time.
+    """
+    import secrets as _secrets
+
+    import psycopg
+    from psycopg import conninfo, sql
+
+    from backup import postgres_row_counts
+
+    database = name or f"agent_trader_restore_drill_{_secrets.token_hex(6)}"
+    result: Dict[str, Any] = {"verified": False, "database": database, "problems": []}
+    expected = entry.get("row_counts")
+    if shutil.which("pg_restore") is None:
+        result["problems"].append("pg_restore is not installed")
+        return result
+    try:
+        admin = psycopg.connect(admin_dsn, autocommit=True)
+    except Exception as error:
+        result["problems"].append(f"cannot connect to the scratch PostgreSQL ({type(error).__name__})")
+        return result
+    try:
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+        try:
+            scratch_dsn = conninfo.make_conninfo(admin_dsn, dbname=database)
+            env = postgres_environment(scratch_dsn)
+            restored = subprocess.run(  # noqa: S603 - fixed argv, credentials only in env
+                ["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", f"--dbname={database}",
+                 str(dump)],
+                env=env, capture_output=True, text=True, timeout=3600, check=False)
+            if restored.returncode != 0:
+                result["problems"].append(f"pg_restore into the scratch database failed: "
+                                          f"{restored.stderr.strip()[-300:]}")
+            else:
+                with psycopg.connect(scratch_dsn) as scratch:
+                    counts = postgres_row_counts(scratch)
+                result["row_counts"] = counts
+                if not isinstance(expected, dict):
+                    result["problems"].append("the backup recorded no PostgreSQL row counts")
+                elif counts != {str(k): int(v) for k, v in expected.items()}:
+                    differing = sorted(set(counts) ^ set(expected)
+                                       | {k for k in counts if k in expected and counts[k] != int(expected[k])})
+                    result["problems"].append(f"row counts differ from the backup: {', '.join(differing[:10])}")
+        finally:
+            admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(database)))
+            result["dropped"] = True
+    except Exception as error:
+        result["problems"].append(f"scratch PostgreSQL restore failed ({type(error).__name__}: {error})")
+    finally:
+        admin.close()
+    result["verified"] = not result["problems"]
+    return result
+
+
 def restore_archive(archive: Path, target: Path, *, identity: str = "", journal_key_file: str = "",
-                    signer_journal_key_file: str = "", pg_restore_dsn: str = "", force: bool = False) -> Dict[str, Any]:
+                    signer_journal_key_file: str = "", pg_restore_dsn: str = "", force: bool = False,
+                    pg_scratch_dsn: str = "") -> Dict[str, Any]:
     archive = Path(archive)
     target = Path(target)
     report: Dict[str, Any] = {"archive": str(archive), "target": str(target), "ok": False, "stores": [], "problems": []}
@@ -209,6 +274,11 @@ def restore_archive(archive: Path, target: Path, *, identity: str = "", journal_
                 result["problems"].extend(f"journal: {error.get('reason')}" for error in verified["errors"])
         elif entry.get("kind") == "postgres":
             result["problems"].extend(_check_postgres(entry, target, pg_restore_dsn))
+            if pg_scratch_dsn and not result["problems"]:
+                scratch = verify_postgres_in_scratch(path, entry, pg_scratch_dsn)
+                result["scratch_restore"] = scratch
+                result["problems"].extend(scratch["problems"])
+            result["verified"] = bool(result.get("scratch_restore", {}).get("verified"))
         result["ok"] = not result["problems"]
         report["stores"].append(result)
     report["ok"] = bool(report["stores"]) and all(item["ok"] for item in report["stores"])
@@ -226,13 +296,16 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--journal-key-file", default=os.getenv("ORDER_JOURNAL_KEY_FILE", ""))
     parser.add_argument("--signer-journal-key-file", default=os.getenv("SIGNER_JOURNAL_KEY_FILE", ""))
     parser.add_argument("--pg-restore-dsn", default="", help="also restore the PostgreSQL dump into this database")
+    parser.add_argument("--pg-scratch-dsn", default="",
+                        help="restore the PostgreSQL dump into a scratch database there, verify, drop it")
     parser.add_argument("--force", action="store_true", help="allow a non-empty target directory")
     args = parser.parse_args(argv)
     try:
         report = restore_archive(Path(args.archive), Path(args.target), identity=args.identity,
                                  journal_key_file=args.journal_key_file,
                                  signer_journal_key_file=args.signer_journal_key_file,
-                                 pg_restore_dsn=args.pg_restore_dsn, force=args.force)
+                                 pg_restore_dsn=args.pg_restore_dsn, force=args.force,
+                                 pg_scratch_dsn=args.pg_scratch_dsn)
     except Exception as error:  # every failure is a failed restore, reported as JSON
         print(json.dumps({"ok": False, "error": f"{type(error).__name__}: {error}"}), file=sys.stderr)
         return 1

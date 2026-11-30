@@ -1313,6 +1313,14 @@ class PostgresHarnessEventStore:
 
 
 HARNESS_STORE_BACKEND_ENV = "MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND"
+# REL-04: strict processes keep the Harness event store in the shared Postgres
+# store. SQLite is a development store; a strict process opens it only with
+# this explicit override (a single-host test rig, never production).
+HARNESS_STORE_ALLOW_SQLITE_ENV = "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT"
+
+
+class HarnessStoreConfigurationError(ValueError):
+    """The configured Harness event store may not be used by this process."""
 
 
 def harness_event_store_from_environment(
@@ -1327,8 +1335,14 @@ def harness_event_store_from_environment(
     ``MARKET_AGENT_HARNESS_EVENT_STORE_PATH``; ``postgres`` opens the shared
     store on ``MARKET_AGENT_POSTGRES_DSN`` through the process connection pool
     and fails when the DSN is missing or the database refuses.
+
+    A strict process (``market_agent.security.environment.is_strict``) refuses
+    SQLite (REL-04: SQLite only in development) unless
+    ``MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT=true`` is set explicitly.
     """
     import os
+
+    from market_agent.security.environment import is_strict
 
     source = os.environ if env is None else env
     backend = str(source.get("MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND", "") or "sqlite").strip().lower()
@@ -1346,6 +1360,14 @@ def harness_event_store_from_environment(
         return PostgresHarnessEventStore(factory)
     if backend != "sqlite":
         raise ValueError(f"{HARNESS_STORE_BACKEND_ENV} must be sqlite or postgres")
+    override = str(source.get("MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT", "") or "").strip().lower() in {
+        "1", "true", "yes", "on"}
+    if is_strict(source) and not override:
+        raise HarnessStoreConfigurationError(
+            f"{HARNESS_STORE_BACKEND_ENV}=sqlite is refused in strict mode (REL-04: SQLite is a development "
+            f"store); set {HARNESS_STORE_BACKEND_ENV}=postgres, or {HARNESS_STORE_ALLOW_SQLITE_ENV}=true "
+            "for a single-host test rig"
+        )
     path = Path(str(source.get("MARKET_AGENT_HARNESS_EVENT_STORE_PATH", "") or default_path))
     path.parent.mkdir(parents=True, exist_ok=True)
     return SQLiteHarnessEventStore(path)

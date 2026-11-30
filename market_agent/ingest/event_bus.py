@@ -29,11 +29,21 @@ interface, chosen with ``EVENT_BUS_BACKEND``:
       validation or its signature, goes to the **dead-letter stream**
       ``<stream>:dead-letter`` and is acknowledged;
     * the stream and its dead-letter stream are **bounded** with
-      ``XADD MAXLEN ~`` (``EVENT_BUS_REDIS_MAXLEN``,
-      ``EVENT_BUS_DEAD_LETTER_MAXLEN``); an entry trimmed before it was
-      processed is logged and counted, never dropped silently;
+      ``XADD MAXLEN ~`` (``EVENT_BUS_REDIS_MAXLEN``, default 500000 entries,
+      at least 10000; ``EVENT_BUS_DEAD_LETTER_MAXLEN``); an entry trimmed
+      before it was processed is logged and counted, never dropped silently:
+      one trimmed while pending is reported by ``XAUTOCLAIM``, and one
+      trimmed **before it was ever delivered** is found by comparing the
+      group's last-delivered id with the stream's first id
+      (:meth:`RedisStreamEventBus.trimmed_gap`, before every read: the
+      group's ``entries-read`` against the stream's ``entries-added``,
+      Redis 7). Both are counted in ``trader_events_dropped_total`` and
+      alerted on (``ops/alerts/event-bus.rules.yml``);
     * the publisher refuses a ``(source, item_id)`` it already published
-      within ``EVENT_BUS_DEDUP_TTL_SECONDS`` (``SET NX``), across processes.
+      within ``EVENT_BUS_DEDUP_TTL_SECONDS``, across processes. The marker is
+      written only **after** the ``XADD`` succeeded: a crash between the two
+      can publish an event twice (the consumer's ``(source, item_id)`` dedup
+      and done-marker drop the copy), never lose it.
 
     With ``EVENT_BUS_FILE_MIRROR`` (default on) the publisher also appends
     every event to the JSONL file as an archive for replay and backups;
@@ -46,7 +56,7 @@ Environment::
     EVENT_BUS_REDIS_STREAM        stream key (default market_agent:events)
     EVENT_BUS_REDIS_GROUP         consumer group (default trader.<account-network>)
     EVENT_BUS_CONSUMER_ID         consumer name (default <hostname>-<pid>)
-    EVENT_BUS_REDIS_MAXLEN        stream retention, entries (default 100000)
+    EVENT_BUS_REDIS_MAXLEN        stream retention, entries (default 500000, minimum 10000)
     EVENT_BUS_DEAD_LETTER_MAXLEN  dead-letter retention, entries (default 10000)
     EVENT_BUS_MAX_DELIVERIES      deliveries before dead-letter (default 3)
     EVENT_BUS_CLAIM_IDLE_MS       idle time before a pending entry is reclaimed (default 300000);
@@ -75,7 +85,10 @@ BACKEND_ENV = "EVENT_BUS_BACKEND"
 BACKENDS = ("file", "redis")
 DEFAULT_STREAM = "market_agent:events"
 DEAD_LETTER_SUFFIX = ":dead-letter"
-DEFAULT_MAXLEN = 100_000
+# Retention sized so a trader that is down for days still finds its backlog:
+# at the watchers' peak rate (a few thousand events a day) this is months.
+DEFAULT_MAXLEN = 500_000
+MIN_MAXLEN = 10_000
 DEFAULT_DEAD_LETTER_MAXLEN = 10_000
 DEFAULT_MAX_DELIVERIES = 3
 DEFAULT_CLAIM_IDLE_MS = 300_000
@@ -137,6 +150,33 @@ def _decode(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return "" if value is None else str(value)
+
+
+def _mapping(value: Any) -> Dict[str, Any]:
+    """An XINFO reply as a ``str``-keyed dict (redis-py returns a dict; a raw reply is a flat list)."""
+    if isinstance(value, Mapping):
+        return {_decode(key): item for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        return {_decode(items[index]): items[index + 1] for index in range(0, len(items) - 1, 2)}
+    return {}
+
+
+def _stream_id_key(message_id: str) -> Tuple[int, int]:
+    head, _, tail = str(message_id or "0-0").partition("-")
+    try:
+        return int(head or 0), int(tail or 0)
+    except ValueError:
+        return 0, 0
+
+
+def _record_dropped(reason: str, count: int) -> None:
+    try:
+        from market_agent.ops import trader_metrics
+
+        trader_metrics.record_events_dropped(reason, count)
+    except Exception:  # metrics never break the bus
+        logger.debug("metrics hook record_events_dropped failed", exc_info=True)
 
 
 def _as_bytes(value: Any) -> bytes:
@@ -239,6 +279,8 @@ class RedisStreamEventBus:
         self.dedup_ttl_seconds = int(dedup_ttl_seconds)
         self.mirror_path = Path(mirror_path) if mirror_path else None
         self.mirror_fsync = mirror_fsync
+        # Entries retention trimmed before any consumer of a group read them (this process's count).
+        self.trimmed_undelivered = 0
 
     # ------------------------------------------------------------------ keys
 
@@ -248,26 +290,39 @@ class RedisStreamEventBus:
     def _done_key(self, group: str, key: str) -> str:
         return f"{self.stream}:group:{group}:done:{_digest(key)}"
 
+    def _trim_accounted_key(self, group: str) -> str:
+        return f"{self.stream}:group:{group}:trimmed-undelivered"
+
     # ------------------------------------------------------------------ publishing
 
     def _xadd(self, stream: str, fields: Dict[str, Any], maxlen: int) -> str:
         return _decode(self.client.xadd(stream, fields, maxlen=maxlen, approximate=True))
 
     def publish(self, payload: Mapping[str, Any]) -> Optional[str]:
+        """XADD, then the dedup marker: a crash in between duplicates an event, never loses it.
+
+        The marker used to be set first (``SET NX``) and the ``XADD`` sent
+        after it, so a process that died in between left a marker for an
+        event that was never in the stream, and every retry was refused for
+        the marker's lifetime (7 days). Now the marker is checked, the entry
+        added, and only then the marker set. Two publishers racing on the
+        same event can both add it; the consumer group drops the second by
+        its ``(source, item_id)`` key and done-marker.
+        """
         key = event_key(payload)
         marker = self._published_key(key) if key else ""
-        if marker and not self.client.set(marker, "1", ex=self.dedup_ttl_seconds, nx=True):
+        if marker and self.client.get(marker):
             return None  # another watcher process (or an earlier run) already published it
         data = encode_event(payload)
-        try:
-            message_id = self._xadd(self.stream, {EVENT_FIELD: data}, self.maxlen)
-        except Exception:
-            if marker:
-                try:
-                    self.client.delete(marker)
-                except Exception:  # noqa: S110 - best effort: the publish error is what matters
-                    pass
-            raise
+        message_id = self._xadd(self.stream, {EVENT_FIELD: data}, self.maxlen)
+        if marker:
+            try:
+                if not self.client.set(marker, "1", ex=self.dedup_ttl_seconds, nx=True):
+                    logger.info("event bus: %s was published concurrently by another process; the consumer "
+                                "deduplicates it", self.stream)
+            except Exception as error:  # the entry is in the stream: a missing marker only risks a duplicate
+                logger.warning("event bus dedup marker write failed after XADD (%s): a retry may duplicate "
+                               "the event; the consumer deduplicates it", type(error).__name__)
         if self.mirror_path is not None:
             try:
                 append_line(self.mirror_path, data, fsync=self.mirror_fsync)
@@ -305,10 +360,69 @@ class RedisStreamEventBus:
             entries.append((_decode(message_id), data))
         return entries
 
+    # ------------------------------------------------------------------ retention gaps
+
+    def trimmed_gap(self, group: str) -> int:
+        """Entries ``MAXLEN ~`` trimmed before they were ever delivered to ``group`` (newly found).
+
+        A gap exists when the group's last-delivered id is older than the
+        stream's first retained id: every entry between them is gone. How
+        many is ``entries-added - entries-read`` (the group's lag) minus the
+        entries still in the stream (all of them come after the last
+        delivered one). ``entries-read`` is not re-estimated after Redis
+        delivers past a gap, so the entries already reported are kept in a
+        per-group counter in Redis and subtracted: each lost entry is counted
+        once, across consumers and restarts. Returns 0 when there is no new
+        gap, or when the server does not report the counters (Redis < 7).
+        """
+        try:
+            stream_info = self.client.xinfo_stream(self.stream)
+            groups = self.client.xinfo_groups(self.stream)
+        except Exception as error:  # older server, missing stream, or a client without XINFO
+            logger.debug("event bus gap check unavailable: %s", type(error).__name__)
+            return 0
+        info = _mapping(stream_info)
+        group_info = next((_mapping(item) for item in groups or []
+                           if _decode(_mapping(item).get("name")) == group), None)
+        if group_info is None:
+            return 0
+        last_delivered = _decode(group_info.get("last-delivered-id")) or "0-0"
+        first_entry = info.get("first-entry")
+        first_id = _decode(first_entry[0]) if first_entry else ""
+        added, read = info.get("entries-added"), group_info.get("entries-read")
+        if added is None or read is None:
+            return 0
+        length = int(info.get("length", 0) or 0)
+        if first_id and _stream_id_key(last_delivered) >= _stream_id_key(first_id):
+            return 0  # the next entry this group reads is still in the stream
+        missing = int(added) - int(read) - length
+        if missing <= 0:
+            return 0
+        accounted_key = self._trim_accounted_key(group)
+        accounted = int(_decode(self.client.get(accounted_key)) or 0)
+        new = missing - accounted
+        if new <= 0:
+            return 0
+        self.client.set(accounted_key, str(missing))
+        logger.error("event bus %s: %d entries were trimmed (MAXLEN %d) before group %s ever read them "
+                     "(last delivered %s, first retained %s)", self.stream, new, self.maxlen, group,
+                     last_delivered, first_id or "-")
+        return new
+
     def read_new(self, group: str, consumer: str, count: int) -> List[BusMessage]:
-        """Entries never delivered to this group (``XREADGROUP >``); they join the PEL."""
+        """Entries never delivered to this group (``XREADGROUP >``); they join the PEL.
+
+        Before reading, :meth:`trimmed_gap` checks for entries retention
+        removed before this group got them; they are counted
+        (``trimmed_undelivered``, ``trader_events_dropped_total{reason=
+        "trimmed_before_delivery"}``) and logged, never dropped silently.
+        """
         if count <= 0:
             return []
+        lost = self.trimmed_gap(group)
+        if lost > 0:
+            self.trimmed_undelivered += lost
+            _record_dropped("trimmed_before_delivery", lost)
         raw = self.client.xreadgroup(group, consumer, {self.stream: ">"}, count=count)
         messages: List[BusMessage] = []
         for _stream, items in raw or []:
@@ -428,7 +542,7 @@ def redis_bus_from_env(env: Optional[Mapping[str, str]] = None, *, client: Any =
     return RedisStreamEventBus(
         client if client is not None else redis_client_from_env(source),
         stream=_text(source, "EVENT_BUS_REDIS_STREAM", DEFAULT_STREAM),
-        maxlen=_int(source, "EVENT_BUS_REDIS_MAXLEN", DEFAULT_MAXLEN),
+        maxlen=_int(source, "EVENT_BUS_REDIS_MAXLEN", DEFAULT_MAXLEN, minimum=MIN_MAXLEN),
         dead_letter_maxlen=_int(source, "EVENT_BUS_DEAD_LETTER_MAXLEN", DEFAULT_DEAD_LETTER_MAXLEN),
         dedup_ttl_seconds=_int(source, "EVENT_BUS_DEDUP_TTL_SECONDS", DEFAULT_DEDUP_TTL_SECONDS),
         mirror_path=mirror,

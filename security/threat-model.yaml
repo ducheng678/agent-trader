@@ -773,6 +773,9 @@ threats:
       - "secret:MARKET_AGENT_API_TOKEN"
       - "secret:MARKET_AGENT_EVAL_REPORT_KEY"
       - "secret:MARKET_AGENT_POSTGRES_DSN"
+      # The restore drill's scratch Postgres (a role that may CREATE DATABASE).
+      - "secret:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN"
+      - "secret:TEST_POSTGRES_DSN"
       - "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET"
       - "secret:OPENAI_API_KEY"
       - "secret:SECURITY_DRILL_SIGNING_KEY"
@@ -788,6 +791,7 @@ threats:
       # Owner-only secret files (key_custody.secret_from_environment).
       - "env:MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE"
       - "env:MARKET_AGENT_POSTGRES_DSN_FILE"
+      - "env:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN_FILE"
       - "env:WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE"
     controls: [C-KEY-CUSTODY, C-SIGNER-ISOLATION, C-REDACTION]
     tests:

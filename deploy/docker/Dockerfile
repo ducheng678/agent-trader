@@ -50,8 +50,11 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
 COPY . /app
 
 RUN mkdir -p /app/runtime /app/logs /app/data /app/journal-ship \
-    && chown agent:agent /app/runtime /app/logs /app/data /app/journal-ship \
-    && chmod 0750 /app/runtime /app/logs /app/data /app/journal-ship \
+    && chown agent:agent /app/runtime /app/logs /app/data \
+    && chmod 0750 /app/runtime /app/logs /app/data \
+    # The off-host journal sink: the trader ships the order journal and the
+    # signer-journal-ship service (signer user) the signer journal into it.
+    && chown agent:agent-trader-sign /app/journal-ship && chmod 2770 /app/journal-ship \
     # Mount points of the staging/production volumes. An empty named volume
     # takes the owner and mode of the image directory it is mounted on.
     && mkdir -p /app/safety /run/agent-trader-signer /var/lib/agent-trader-signer \

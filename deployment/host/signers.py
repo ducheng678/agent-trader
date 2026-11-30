@@ -37,7 +37,7 @@ from typing import Mapping, Protocol, runtime_checkable
 
 from deployment.host.rsa_keys import KeyMaterialError, parse_private_key_pem
 from market_agent.execution.key_custody import key_file_permission_problems
-from market_agent.security.environment import is_strict
+from market_agent.security.environment import environment_name, is_strict
 from market_agent.workflow_execution_backend import (
     install_development_receipt_key,
     receipt_verification_public_keys,
@@ -52,6 +52,24 @@ SIGNING_KEY_ID_ENV = "MARKET_AGENT_HARNESS_SIGNING_KEY_ID"
 
 class SignerConfigurationError(RuntimeError):
     """The receipt signer cannot be built or is not trusted."""
+
+
+def signing_key_id_problems(key_id: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """Why ``key_id`` may not sign receipts here: strict production never signs with a staging key.
+
+    A key id that names staging (``host-rsa-staging-1``) in a strict
+    ``MARKET_AGENT_ENVIRONMENT=production`` process means the staging key
+    (or its id) was copied into production; production receipts must be
+    signed by a production key (``host-rsa-production-1`` or the key
+    service's key).
+    """
+
+    source = os.environ if env is None else env
+    text = str(key_id or "").strip()
+    if is_strict(source) and environment_name(source) == "production" and "staging" in text.lower():
+        return [f"{SIGNING_KEY_ID_ENV}={text!r} names a staging key; strict production refuses it "
+                "(use a production key id such as host-rsa-production-1)"]
+    return []
 
 
 @runtime_checkable
@@ -162,6 +180,9 @@ def signer_from_environment(env: Mapping[str, str] | None = None) -> ReceiptSign
     if not path:
         raise SignerConfigurationError(f"{SIGNING_KEY_FILE_ENV} is required for the file-key receipt signer")
     key_id = str(source.get("MARKET_AGENT_HARNESS_SIGNING_KEY_ID", "") or "").strip()
+    problems = signing_key_id_problems(key_id, source)
+    if problems:
+        raise SignerConfigurationError("; ".join(problems))
     return FileKeyReceiptSigner(path, key_id, env=source)
 
 
@@ -174,6 +195,9 @@ def check_signer_trusted(signer: ReceiptSigner, env: Mapping[str, str] | None = 
     to sign artifacts, as ``staging_run`` does).
     """
 
+    problems = signing_key_id_problems(signer.key_id, env)
+    if problems:
+        raise SignerConfigurationError("; ".join(problems))
     trusted = receipt_verification_public_keys().get(signer.key_id)
     public = signer.public_key()
     if trusted == public:

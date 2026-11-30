@@ -1,0 +1,42 @@
+# Prometheus alerting rules for the durable event bus (REL-01,
+# market_agent/ingest/event_bus.py, EVENT_BUS_BACKEND=redis).
+#
+# Scrape target: trader /metrics on TRADER_STATUS_PORT (default 9310),
+# job="agent-trader-trader". Metric (market_agent/ops/trader_metrics.py):
+#   trader_events_dropped_total{reason}
+#     reason="trimmed_before_delivery"   entries XADD MAXLEN ~ trimmed before the
+#                                        trader's consumer group ever read them
+#                                        (the group's last-delivered id is older
+#                                        than the stream's first id)
+#     reason="trimmed_before_processing" entries trimmed while pending (read but
+#                                        not finished), reported by XAUTOCLAIM
+#
+# Either means events the watchers published were never acted on: retention
+# (EVENT_BUS_REDIS_MAXLEN) is too small for how long the trader was down or
+# behind. No `for:` clause: one lost event is already the incident.
+#
+# Validate: promtool check rules ops/alerts/event-bus.rules.yml
+# Test:     promtool test rules ops/alerts/event-bus.rules.test.yml
+groups:
+  - name: agent-trader-event-bus
+    interval: 15s
+    rules:
+      - alert: EventBusEntriesTrimmedBeforeDelivery
+        expr: sum by (instance) (increase(trader_events_dropped_total{reason="trimmed_before_delivery"}[15m])) > 0
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Event bus retention trimmed events before trader {{ $labels.instance }} read them"
+          description: "Entries were removed by XADD MAXLEN ~ before the trader's consumer group was delivered them; they were never acted on. Raise EVENT_BUS_REDIS_MAXLEN and replay the gap from the JSONL mirror (EVENTS_JSONL_PATH) if it matters."
+          runbook_url: "ops/runbooks/dead-letter.md"
+
+      - alert: EventBusEntriesTrimmedWhilePending
+        expr: sum by (instance) (increase(trader_events_dropped_total{reason="trimmed_before_processing"}[15m])) > 0
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "Event bus retention trimmed events trader {{ $labels.instance }} had not finished"
+          description: "Entries were trimmed while still pending (read, not acknowledged): the trader fell behind the stream's retention. Raise EVENT_BUS_REDIS_MAXLEN."
+          runbook_url: "ops/runbooks/dead-letter.md"

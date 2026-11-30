@@ -1,0 +1,16 @@
+# Runs agent-trader-signer-journal-ship.service (ship + verify + backup of the
+# signer journal, as the signer user) every 5 minutes, like the order journal.
+#   sudo install -m 0644 deploy/systemd/agent-trader-signer-journal-ship.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-signer-journal-ship.timer
+
+[Unit]
+Description=agent-trader signer journal ship, verify and backup, every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,59 @@
+# Unit tests for event-bus.rules.yml (REL-01):
+#   promtool test rules ops/alerts/event-bus.rules.test.yml
+rule_files:
+  - event-bus.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The trader is down; when it comes back at minute 5 its group finds 40
+  # entries trimmed before delivery. The alert fires at once (no `for:`),
+  # and clears 15 minutes later. A healthy trader never alerts.
+  - interval: 1m
+    input_series:
+      - series: 'trader_events_dropped_total{instance="trader:9310",job="agent-trader-trader",reason="trimmed_before_delivery"}'
+        values: "0 0 0 0 0 40x30"
+      - series: 'trader_events_dropped_total{instance="standby:9310",job="agent-trader-trader",reason="trimmed_before_delivery"}'
+        values: "0x35"
+      - series: 'trader_events_dropped_total{instance="trader:9310",job="agent-trader-trader",reason="expired_on_resume"}'
+        values: "0 5 10 15 20x30"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EventBusEntriesTrimmedBeforeDelivery
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: EventBusEntriesTrimmedBeforeDelivery
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Event bus retention trimmed events before trader trader:9310 read them"
+              description: "Entries were removed by XADD MAXLEN ~ before the trader's consumer group was delivered them; they were never acted on. Raise EVENT_BUS_REDIS_MAXLEN and replay the gap from the JSONL mirror (EVENTS_JSONL_PATH) if it matters."
+              runbook_url: "ops/runbooks/dead-letter.md"
+      - eval_time: 25m
+        alertname: EventBusEntriesTrimmedBeforeDelivery
+        exp_alerts: []
+      # Other drop reasons are not this alert.
+      - eval_time: 6m
+        alertname: EventBusEntriesTrimmedWhilePending
+        exp_alerts: []
+
+  # An entry pending on a slow consumer is trimmed at minute 3.
+  - interval: 1m
+    input_series:
+      - series: 'trader_events_dropped_total{instance="trader:9310",job="agent-trader-trader",reason="trimmed_before_processing"}'
+        values: "0 0 0 1x20"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EventBusEntriesTrimmedWhilePending
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: EventBusEntriesTrimmedWhilePending
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Event bus retention trimmed events trader trader:9310 had not finished"
+              description: "Entries were trimmed while still pending (read, not acknowledged): the trader fell behind the stream's retention. Raise EVENT_BUS_REDIS_MAXLEN."
+              runbook_url: "ops/runbooks/dead-letter.md"
+      - eval_time: 4m
+        alertname: EventBusEntriesTrimmedBeforeDelivery
+        exp_alerts: []
