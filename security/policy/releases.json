@@ -93,7 +93,9 @@
       "hash": "7c006416cc4a2b12e5a120befe84d83bb19c49419bb69765f2be096cd0da5a19",
       "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
       "reason": "P7 SAFE-01: new pre-trade guard checks (total notional across symbols, entry band against mark, mark-price age, event age, planned loss to the stop); first real caps: order 500 USD, position 1000 USD, total 2000 USD, allowlist BTC/ETH/SOL. Proposed values: the guard refuses every risk increase under this preset until author and second_approver are signed. This hash still contains the review3 change (ada660493abf) whose second approver is pending; this entry lists it in approves, so signing this entry (author and a distinct second_approver) also approves that loosening (docs/release-process.md).",
-      "approves": ["ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3"],
+      "approves": [
+        "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3"
+      ],
       "direction": "tighter",
       "approved_at": "2026-11-29",
       "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: live needs two approvers); replace with your name to sign"
@@ -111,10 +113,13 @@
       "preset": "live",
       "hash": "8da98189d4837e7a4f530972e741a3194c98ea4a31e346e097a48ec8a2af9778",
       "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
-      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed.",
+      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed. Signing this entry (author plus a distinct second_approver) also approves the earlier review3 loosening listed in approves.",
       "direction": "looser",
       "approved_at": "2026-11-30",
-      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign"
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign",
+      "approves": [
+        "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3"
+      ]
     }
   ]
 }
