@@ -96,6 +96,24 @@
       "direction": "tighter",
       "approved_at": "2026-11-29",
       "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: live needs two approvers); replace with your name to sign"
+    },
+    {
+      "preset": "testnet",
+      "hash": "13fbf357380e00abfad0d07804d03dbf6f4f850c4ab9385fcddd25095118c0cd",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed.",
+      "direction": "looser",
+      "approved_at": "2026-11-30",
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign"
+    },
+    {
+      "preset": "live",
+      "hash": "8da98189d4837e7a4f530972e741a3194c98ea4a31e346e097a48ec8a2af9778",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed.",
+      "direction": "looser",
+      "approved_at": "2026-11-30",
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign"
     }
   ]
 }

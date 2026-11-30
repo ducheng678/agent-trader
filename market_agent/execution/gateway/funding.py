@@ -7,8 +7,10 @@ write boundary and is built from the same gateway layers as
 ``HyperliquidExecutor``, so every hedge order gets:
 
 * the pre-trade guard with limits resolved from the active security policy
-  (:meth:`RiskLimits.from_env`), plus the drill, untraced-order and lease
-  (SAFE-07) refusals of :class:`PreTradeGuardMixin`;
+  (:meth:`RiskLimits.from_env`, with the policy's ``funding_hedge`` allowlist
+  and caps in place of the trader's, :func:`hedge_risk_limits`) and the
+  hedge account's total notional across its positions, plus the drill,
+  untraced-order and lease (SAFE-07) refusals of :class:`PreTradeGuardMixin`;
 * the halt: the trader's local halt file, the shared halt in the lease's
   Redis for the trader and hedge accounts (read on every risk increase,
   fail closed when it cannot be read) and the hedge account's own halt;
@@ -256,6 +258,54 @@ class SharedHaltReader:
         return None
 
 
+# --------------------------------------------------------------------------- hedge limits
+
+#: Fields of the policy's ``funding_hedge`` section that replace the trader's
+#: ``risk`` values for hedge opens (everything else, the loss and drawdown
+#: limits, the order rate and the SAFE-01 price and age checks, stays shared).
+HEDGE_LIMIT_FIELDS: Tuple[str, ...] = (
+    "symbol_allowlist",
+    "max_leverage",
+    "max_order_notional_usd",
+    "max_position_notional_usd",
+    "max_total_notional_usd",
+    "max_total_notional_to_equity",
+)
+
+
+def hedge_risk_limits(limits: RiskLimits, env: Optional[Mapping[str, str]] = None) -> RiskLimits:
+    """``limits`` with the active policy's ``funding_hedge`` section applied (unchanged without one).
+
+    The hedge account holds the funding bot's HIP-3 hedges, not the
+    trader's positions, so it has its own reviewed allowlist and caps
+    (security/policy/testnet.yaml and live.yaml). A preset without the
+    section (dev, shadow) leaves the hedge on the trader's ``risk`` limits.
+    The section is read from the same released, hash-checked policy as the
+    rest; a policy that does not load raises, and the open is refused.
+    """
+    from market_agent.security.policy import active_policy
+
+    policy = active_policy(env)
+    section = policy.data.get("funding_hedge")
+    if not isinstance(section, Mapping):
+        return limits
+    if limits.policy_hash and policy.hash != limits.policy_hash:
+        # The limits came from another policy load (a test double or a race with a policy edit).
+        return limits
+    allowlist = section.get("symbol_allowlist")
+    return replace(
+        limits,
+        symbol_allowlist=frozenset(str(item).strip().upper() for item in (allowlist or ()) if str(item).strip()),
+        max_leverage=int(section.get("max_leverage", limits.max_leverage)),
+        max_order_notional_usd=float(section.get("max_order_notional_usd", limits.max_order_notional_usd)),
+        max_position_notional_usd=float(section.get("max_position_notional_usd", limits.max_position_notional_usd)),
+        max_total_notional_usd=float(section.get("max_total_notional_usd", limits.max_total_notional_usd)),
+        max_total_notional_to_equity=float(
+            section.get("max_total_notional_to_equity", limits.max_total_notional_to_equity)
+        ),
+    )
+
+
 # --------------------------------------------------------------------------- the gateway
 
 
@@ -337,7 +387,7 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
         """The hedge account's guard: policy limits, its own state file, the covering halt."""
         guard = self.risk_guard
         if guard is None:
-            limits = RiskLimits.from_env(self.env)
+            limits = hedge_risk_limits(RiskLimits.from_env(self.env), self.env)
             limits = replace(limits, state_path=account_scoped_path(limits.state_path, self.account_address))
             guard = PreTradeGuard(limits, halt_switch=self.account_halt)
             self.risk_guard = guard
@@ -499,6 +549,18 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
 
     def _account_state(self, symbol: str) -> Tuple[Optional[Decimal], Decimal]:
         """``(equity across the hedge account's dexes, signed position size in symbol)``."""
+        equity, position, _, _ = self._account_positions(symbol)
+        return equity, position
+
+    def _account_positions(self, symbol: str) -> Tuple[Optional[Decimal], Decimal, Optional[Decimal], str]:
+        """``(equity, signed size in symbol, notional of every other position, why that is unknown)``.
+
+        Read from the hedge account's clearinghouse on every dex it trades
+        (the main dex, the configured perp dexes and the symbol's dex). The
+        other positions are valued at the exchange's ``positionValue``; when
+        one cannot be valued the notional is ``None`` and the reason is
+        returned, so the guard's total-notional cap fails closed.
+        """
         symbol_dex, _ = split_execution_symbol(symbol)
         dexes: List[str] = [""]
         for name in [*self.settings.perp_dexs, symbol_dex]:
@@ -506,23 +568,42 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
                 dexes.append(name)
         equity = Decimal("0")
         position = Decimal("0")
+        others: Optional[Decimal] = Decimal("0")
+        problem = ""
         for dex in dexes:
             state = self._info("clearinghouseState", dex, user=self.account_address)
             if not isinstance(state, Mapping):
-                return None, position
+                return None, position, None, f"clearinghouseState of dex {dex or 'main'} unreadable"
             summary = state.get("marginSummary")
             value = _decimal(summary.get("accountValue")) if isinstance(summary, Mapping) else None
             if value is None:
-                return None, position
+                return None, position, None, f"account value of dex {dex or 'main'} unknown"
             equity += value
-            if dex != symbol_dex:
-                continue
             entries = state.get("assetPositions", [])
-            for wrapper in entries if isinstance(entries, list) else []:
+            if not isinstance(entries, list):
+                others, problem = None, f"positions of dex {dex or 'main'} unreadable"
+                continue
+            for wrapper in entries:
                 item = wrapper.get("position", {}) if isinstance(wrapper, Mapping) else {}
-                if isinstance(item, Mapping) and _canonical_market_name(item.get("coin"), dex) == symbol:
+                if not isinstance(item, Mapping):
+                    others, problem = None, f"malformed position on dex {dex or 'main'}"
+                    continue
+                coin = _canonical_market_name(item.get("coin"), dex)
+                if coin == symbol:
                     position = _decimal(item.get("szi")) or Decimal("0")
-        return equity, position
+                    continue
+                size = _decimal(item.get("szi"))
+                if size is None or size == 0:
+                    if size is None:
+                        others, problem = None, f"position size of {coin or '<unnamed>'} unknown"
+                    continue
+                worth = _decimal(item.get("positionValue"))
+                if worth is None:
+                    others, problem = None, f"position value of {coin or '<unnamed>'} unknown"
+                    continue
+                if others is not None:
+                    others += abs(worth)
+        return equity, position, others, problem
 
     # ---- the guard -------------------------------------------------------------------
 
@@ -533,16 +614,23 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
         mark_read_at: Optional[float] = None
         equity: Optional[Decimal] = None
         position = Decimal("0")
+        others: Optional[Decimal] = None
+        positions_error = "hedge account positions not read"
         try:
             mark = self._mark_price(symbol)
             mark_read_at = time.time()
-            equity, position = self._account_state(symbol)
+            equity, position, others, positions_error = self._account_positions(symbol)
         except Exception as exc:  # unknown market data: the guard fails closed below
             result["market_data_error"] = f"{type(exc).__name__}: {structured_logging.redact_text(str(exc))[:200]}"
+            positions_error = "hedge account positions unreadable"
         # The IOC limit can trade up to the configured slippage away from the mark.
         price = (mark or Decimal("0")) * (Decimal("1") + Decimal(str(self.settings.max_order_slippage)))
         order_notional = float(abs(signed_size) * price)
         resulting_notional = float(abs(position + signed_size) * price)
+        # SAFE-01 total notional of the hedge account after this open: every
+        # other position at its exchange value plus this symbol's resulting one.
+        total_notional = float(others) + resulting_notional if others is not None and mark is not None else None
+        result["total_notional_usd"] = total_notional
         result.update({"target_side": side, "order_notional_usd": order_notional, "requested_leverage": leverage,
                        "mark_price": float(mark) if mark is not None else None})
         if self._block_drill_order(result, side=side, order_notional_usd=order_notional):
@@ -578,7 +666,9 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
         # The SAFE-01 facts of the open: a hedge leg (open_hedge binds hedge=True),
         # so the strict-mode stop requirement does not apply to it.
         inputs = OrderInputs(side=side, entry_price=float(price), mark_price=float(mark),
-                             mark_read_at=mark_read_at, hedge=current_order_context().hedge)
+                             mark_read_at=mark_read_at, hedge=current_order_context().hedge,
+                             total_notional_usd=total_notional,
+                             positions_error="" if total_notional is not None else positions_error)
         with bound_order_inputs(inputs):
             decision = guard.check_risk_increase(
                 symbol=symbol,
@@ -597,6 +687,7 @@ class FundingHedgeGateway(PreTradeGuardMixin, IdempotencyMixin, JournalMixin):
                 "account": self.account_address,
                 "order_notional_usd": order_notional,
                 "resulting_position_notional_usd": resulting_notional,
+                "total_notional_usd": total_notional,
                 "requested_leverage": int(leverage),
                 "policy_preset": guard.limits.policy_preset,
                 "policy_hash": guard.limits.policy_hash,

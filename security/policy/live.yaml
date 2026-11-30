@@ -19,3 +19,17 @@ sentinel:
   mode: enforce
 guardian:
   mode: enforce
+# The funding bot's hedge account (funding_fee_avoidance, review7 H1). These
+# values replace the risk section's for hedge opens only: the hedge account
+# holds HIP-3 hedges of the primary's positions, not the trader's BTC/ETH/SOL.
+# A hedge is one IOC order of its whole size, so the order cap equals the
+# position cap. Proposed values (the owner's risk decision); the release that
+# lists this hash is UNSIGNED until the owner signs it.
+funding_hedge:
+  symbol_allowlist:
+    - xyz:SKHX
+  max_leverage: 2
+  max_order_notional_usd: 1000
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 1000
+  max_total_notional_to_equity: 1.5

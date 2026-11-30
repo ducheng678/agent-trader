@@ -10,6 +10,8 @@
 - 子账户订单同时绑定 `account_address=hedge_address` 与 `vault_address=hedge_address`。
 - 默认只报告，不下单。实盘必须同时提供 CLI `--execute` 和 `FUNDING_HEDGE_EXECUTE=true`。
 - `--execute` 强制要求 `--watch`，不允许开仓后立即退出的一次性实盘进程。
+- `--execute` 视同实盘交易（与 `ENABLE_LIVE_TRADING=true` 相同）：进程为 strict 模式，`SECURITY_POLICY_PRESET` 未设置（dev）或为 `shadow` 时拒绝启动；须设为 `testnet`（测试网）或 `live`，且该预设的 release 已签名，否则启动即失败（不取租约、不下单）。
+- 对冲开仓使用策略中的 `funding_hedge` 段（testnet/live：allowlist `xyz:SKHX`、杠杆 2、单笔/持仓/总名义 1000 USD、总名义 1.5 倍权益），替换交易进程 `risk` 段的对应字段；总名义按对冲账户全部持仓（`positionValue`）加本次开仓后的持仓计算，无法估值时拒绝。
 - 不创建子账户、不自动转账、不触碰人工挂单，也不自动取消未知 CLOID。
 - 当前 REST 保证金检查只允许 Standard account mode 开新仓；Unified/Portfolio Margin 因 dex-scoped `withdrawable` 无法可靠代表可交易余额而 fail closed。已有 tracked hedge 仍允许安全退出。
 - live executor 目前使用 SDK `order` 构造 aggressive IOC；退出始终 `reduce_only=True`。maker/ALO 尚未开放，避免整点后遗留挂单成交。

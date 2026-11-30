@@ -22,6 +22,30 @@ Convention:
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
+Review 7 fixes for the funding bot and the order idempotency path.
+
+### Fixed
+
+- Funding bot: a hedge open gives the guard the hedge account's total
+  notional, so the total-notional caps check it instead of refusing every
+  open (`positions_unknown`). `--execute` counts as live trading: the
+  process is strict and refuses the dev and shadow presets. (review7 H1)
+- A cancelled order that filled at all is not resent by the intent's
+  duplicate check, and a resend after an unfilled order uses a new client
+  order id; a cloid is never reused. (review7 M4)
+- A lost order the exchange does not show stays ambiguous, and blocks risk
+  increases of its intent, until its signature's `expiresAfter` plus 2 s has
+  passed; the remote signer honours a caller's shorter deadline. (review7 L2)
+
+### Configuration
+
+- New `funding_hedge` section in the testnet and live presets (allowlist
+  `xyz:SKHX`, leverage 2, order/position/total 1000 USD, total 1.5x equity);
+  their releases are looser and UNSIGNED until the owner and a second
+  reviewer sign them. Hashes in `deploy/releases/0.2.1/release.json`.
+
 ## [0.2.0] - 2026-11-29
 
 The rest of blueprint Phase 6 (production safety) and Phase 7 (the audit

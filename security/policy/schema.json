@@ -42,6 +42,27 @@
         "allow_env_overrides": {"type": "boolean", "x-looser": true}
       }
     },
+    "funding_hedge": {
+      "description": "Optional. The funding bot's hedge account (market_agent/execution/gateway/funding.py): these values replace the risk section's for hedge opens; every other risk limit still applies. A preset without it leaves hedges on the risk section. The allowlist may not be empty (an empty list would allow every symbol); HIP-3 symbols keep their lowercase dex prefix.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol_allowlist", "max_leverage", "max_order_notional_usd", "max_position_notional_usd",
+        "max_total_notional_usd", "max_total_notional_to_equity"
+      ],
+      "properties": {
+        "symbol_allowlist": {
+          "type": "array", "uniqueItems": true, "minItems": 1,
+          "items": {"type": "string", "pattern": "^([a-z0-9]{1,16}:)?[A-Z0-9_./-]{1,32}$"},
+          "x-looser": "allowlist"
+        },
+        "max_leverage": {"type": "integer", "minimum": 1, "maximum": 50, "x-looser": "higher"},
+        "max_order_notional_usd": {"type": "number", "minimum": 1, "x-looser": "higher"},
+        "max_position_notional_usd": {"type": "number", "minimum": 1, "x-looser": "higher"},
+        "max_total_notional_usd": {"type": "number", "minimum": 1, "x-looser": "higher"},
+        "max_total_notional_to_equity": {"type": "number", "minimum": 0.01, "maximum": 50, "x-looser": "higher"}
+      }
+    },
     "sentinel": {
       "type": "object",
       "additionalProperties": false,

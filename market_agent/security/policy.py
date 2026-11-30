@@ -499,15 +499,22 @@ def preset_from_env(env: Optional[Mapping[str, str]] = None) -> str:
     preset = raw or DEFAULT_PRESET
     if preset not in PRESETS:
         raise PolicyError(f"{PRESET_ENV}={raw!r} is not one of {', '.join(PRESETS)}")
-    live = live_trading_enabled(source)
-    if preset == "dev" and LIVE_TRADING_REQUIRES_NON_DEV_PRESET and live:
+    from market_agent.security.environment import real_orders_declared
+
+    # Real orders from an entry point other than ENABLE_LIVE_TRADING (the
+    # funding bot's --execute) count as live trading here; the legacy test
+    # switch below never exempts them.
+    declared = real_orders_declared()
+    live = live_trading_enabled(source) or bool(declared)
+    trigger = f"{declared} (real orders)" if declared and not live_trading_enabled(source) else "ENABLE_LIVE_TRADING=true"
+    if preset == "dev" and live and (LIVE_TRADING_REQUIRES_NON_DEV_PRESET or declared):
         raise PolicyError(
-            f"ENABLE_LIVE_TRADING=true requires an executing non-dev policy preset: set {PRESET_ENV} "
+            f"{trigger} requires an executing non-dev policy preset: set {PRESET_ENV} "
             "to testnet or live"
         )
     if preset == "shadow" and live:
         raise PolicyError(
-            "ENABLE_LIVE_TRADING=true is refused with the shadow policy preset (shadow journals intents, "
+            f"{trigger} is refused with the shadow policy preset (shadow journals intents, "
             f"it does not execute them); set {PRESET_ENV}=live or turn live trading off"
         )
     network = str(source.get("HYPERLIQUID_NETWORK", "") or "").strip().lower()
