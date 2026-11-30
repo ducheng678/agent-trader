@@ -137,9 +137,19 @@ python -m market_agent.execution resume --list                                  
 python -m market_agent.execution resume --approve resume-1a2b3c4d5e6f --operator bob        # a second person
 ```
 
-Operators authenticate with `--operator-token-file` or by running the command
-through `sudo -u` the service user (`SUDO_USER`). Strict mode refuses the
-development-only `resume --single-operator`.
+In production (strict mode) operators run these steps only through the
+privileged halt helper, `sudo -u agent-trader /usr/local/sbin/agent-trader-halt
+request|approve|list|status` (`market_agent/execution/halt_helper.py`), which
+one sudoers rule allows. Who is acting comes from the kernel: the audit login
+uid (`/proc/self/loginuid`, unchanged by sudo), mapped through `os_users` in
+`ops/operators.json`; `SUDO_USER` is never read. Requests and approvals are
+HMAC-signed with `HALT_CONTROL_KEY_FILE` (agent-trader 0600, unreadable by
+operators); the approver needs another operator id and another login uid. A
+halt while already halted is appended to the halt record's `causes`, journaled,
+and supersedes pending requests. `--operator-token-file` and
+`resume --single-operator` are development and test only. Setup (pam_loginuid,
+keys, wrapper, sudoers rule): ops/runbooks/trading-halted.md, "Production
+setup: the halt helper".
 
 In Compose, run them inside the trader container so they use the same halt file
 and key: `docker compose -f deploy/docker/compose.yaml exec trader python -m market_agent.execution status`.
@@ -355,6 +365,36 @@ only way in:
 * Run each as its own system user; none of them joins `agent-trader` or
   `agent-trader-sign`.
 
+## Redis (lease, shared halt and guard state)
+
+Whoever can write the lease's Redis can take the lease or overwrite the
+shared safety state, so Redis is locked down (review 7):
+
+* **Auth, one ACL user per service, no default user.** Start from
+  `deploy/docker/redis/users.acl.example` (users `trader`, `backend`,
+  `signer` read-only on the lease keys, `healthcheck`). Each process gets its
+  user in `REDIS_USERNAME` and the password from an owner-only file in
+  `REDIS_PASSWORD_FILE` (the `*_FILE` rules of
+  `market_agent/execution/key_custody.py`); `redis_url_with_credentials`
+  adds them to `TRADER_LEASE_REDIS_URL` for the lease, the shared safety
+  state and the funding gateway. The signer, the event bus and the backend's
+  `MARKET_AGENT_REDIS_URL` do not read `REDIS_PASSWORD_FILE` yet: give them
+  the URL with their user and password from a root-owned secrets env file
+  (`signer.secrets.env`, `backend.secrets.env`).
+* **TLS in production:** `rediss://...?ssl_ca_certs=<CA file>`; Redis
+  listens on its TLS port only (`--port 0`), with a certificate whose SAN is
+  the host name in the URL.
+* **A separate network.** Compose puts `redis` on the `internal` network
+  (`internal: true`, no route out) with the signer, trader and backend;
+  watchers, caddy and oauth2-proxy are not attached. On systemd hosts Redis
+  listens only on the private interface of the trading hosts, firewalled to
+  them.
+* **Signed state.** The shared halt and guard state are HMAC-signed
+  (`SAFETY_STATE_KEY_FILE`, >= 32 random bytes, agent-trader 0600, the same
+  file on every host). Rotating it: halt, replace the file on every host,
+  restart the traders, then the two-person resume (records signed with the
+  old key read as unsigned and keep every host halted).
+
 ## Active host and standby
 
 The system trades one account, so it runs as **one active machine plus a warm
@@ -374,10 +414,13 @@ standby**, not as several active replicas (blueprint section 3.5).
   2. **Shared halt and guard state.** The halt flag and the guard baselines
      (`risk_guard_state.json`: day-start equity, drawdown peak) are kept in the
      lease's Redis (`agent-trader:safety:<network>:<account>:halt` and
-     `:risk_guard_state`) and mirrored to the local files every ttl/3. Halted
+     `:risk_guard_state`), HMAC-signed with `SAFETY_STATE_KEY_FILE` (the same
+     key on both hosts), and mirrored to the local files every ttl/3. Halted
      anywhere means halted everywhere: a halt on either host, or in Redis,
-     halts both; the two-person `resume --request` / `resume --approve` (from any
-     host with the lease settings) clears both.
+     halts both (an unsigned halt record too). Only a signed `resumed` record
+     written by the two-person resume (from any host with the lease settings)
+     clears both; a missing halt key is never a resume, and an unsigned guard
+     state is ignored.
      On conflict the more conservative baseline wins (the higher peak, the
      later day, and for the same day the higher day-start equity). **If the
      shared state is unreadable at takeover the trader starts halted** (exits

@@ -13,15 +13,25 @@ API route that resumes trading must go through :class:`HaltControl`::
 Rules:
 
 * The requester and the approver are registered operators
-  (``ops/operators.json``), authenticated the way the exit-gate recorder
-  authenticates them (:func:`market_agent.ops.exit_gate.operators.authenticate_operator`):
-  an operator token file (``--operator-token-file``) or ``SUDO_USER`` when the
-  command runs through ``sudo -u <service user>``. ``SUDO_USER`` is ignored
-  when the process runs as that same person (it would be self-asserted).
-* The approver is a different person from the requester.
+  (``ops/operators.json``), identified by the kernel, never by an
+  environment variable: the audit login uid (``/proc/self/loginuid``, which
+  ``sudo`` does not change), else the real uid
+  (:mod:`market_agent.ops.invoker_identity`), mapped through ``os_users``.
+  ``SUDO_USER`` is ignored. An operator token file (``--operator-token-file``)
+  is accepted only in development and test.
+* Strict mode runs every step through the privileged halt helper
+  (:mod:`market_agent.execution.halt_helper`, reached by a sudoers rule as
+  the service user): requests and approvals are HMAC-signed with the
+  halt-control key (``HALT_CONTROL_KEY_FILE``), which only the service user
+  can read, so an operator cannot write or alter a request or an approval
+  themselves. The helper refuses to run as an operator's own account.
+* The approver is a different person from the requester, with a different
+  login uid (strict mode).
 * A request expires (default 30 minutes) and binds to the halt it was made
-  for: when the halt record changes (a new halt with a new reason), the
-  request no longer approves anything.
+  for (the digests of its causes): a new halt cause, also one added while
+  already halted, supersedes every pending request
+  (:func:`supersede_pending_requests`), and the resume itself refuses to
+  clear a halt that gained a cause after the approval.
 * Strict mode (:func:`market_agent.security.environment.is_strict`) always
   needs two people. Development and test may use ``--single-operator`` (one
   command, a loud warning, still journaled); there an operator who cannot be
@@ -39,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -56,7 +67,8 @@ try:  # POSIX only; the trader is a Linux production component.
 except ImportError:  # pragma: no cover - Windows development machines
     fcntl = None  # type: ignore[assignment]
 
-from market_agent.execution.risk_guard import HaltSwitch
+from market_agent.execution.risk_guard import HaltSwitch, halt_cause_digests
+from market_agent.ops.invoker_identity import InvokerIdentity, invoking_identity
 from market_agent.security.environment import is_strict
 
 _logger = logging.getLogger("market_agent.execution.halt_control")
@@ -82,20 +94,71 @@ SINGLE_OPERATOR_WARNING = (
 )
 
 
+#: The halt-control HMAC key (requests and approvals): readable only by the
+#: service user the halt helper runs as, never by an operator.
+HALT_CONTROL_KEY_ENV = "HALT_CONTROL_KEY"
+HALT_CONTROL_KEY_FILE_ENV = "HALT_CONTROL_KEY_FILE"
+MIN_HALT_CONTROL_KEY_LENGTH = 32
+_DEV_HALT_CONTROL_KEY = b"agent-trader development halt-control key: relaxed mode only, never production"
+#: Identity sources that come from the kernel (the only ones strict mode accepts).
+KERNEL_AUTH = frozenset({"loginuid", "uid"})
+#: The request fields the halt-control signature covers (they never change after the request).
+SIGNED_REQUEST_FIELDS = ("request_id", "reason", "requested_by", "requested_auth", "requested_uid",
+                         "requested_at", "expires_at_epoch", "halt_fingerprint", "halt_causes", "host")
+SIGNED_APPROVAL_FIELDS = ("request_id", "requested_by", "requested_uid", "approved_by", "approved_auth",
+                          "approved_uid", "approved_at", "halt_causes", "host")
+
+
 class HaltControlError(RuntimeError):
     """A halt-control step was refused; the message says why (the halt is unchanged)."""
 
 
 @dataclass(frozen=True)
 class Operator:
-    """A person acting on the halt: the operator id and how it was established."""
+    """A person acting on the halt: the operator id, how it was established and their invoking uid."""
 
     operator_id: str
-    auth: str  # token | sudo | unauthenticated
+    auth: str  # loginuid | uid | token (development and test) | unauthenticated
+    uid: Optional[int] = None
 
     @property
     def authenticated(self) -> bool:
         return self.auth != "unauthenticated"
+
+    @property
+    def kernel_identified(self) -> bool:
+        """Identified by the kernel's record of the invoking person (what strict mode needs)."""
+        return self.auth in KERNEL_AUTH and isinstance(self.uid, int)
+
+
+def halt_control_key(env: Optional[Mapping[str, str]] = None) -> bytes:
+    """The halt-control HMAC key; strict mode refuses to run without it."""
+
+    from market_agent.execution.key_custody import SecretFileError, secret_from_environment
+
+    source = os.environ if env is None else env
+    try:
+        secret = secret_from_environment(source, "HALT_CONTROL_KEY", "HALT_CONTROL_KEY_FILE")
+    except SecretFileError as exc:
+        raise HaltControlError(f"the halt-control key is not usable ({exc}); run the command through the halt "
+                               "helper (sudo -u <service user> agent-trader-halt ...)") from None
+    if secret:
+        if len(secret) < MIN_HALT_CONTROL_KEY_LENGTH:
+            raise HaltControlError(f"{HALT_CONTROL_KEY_FILE_ENV} must hold at least "
+                                   f"{MIN_HALT_CONTROL_KEY_LENGTH} characters")
+        return secret.encode("utf-8")
+    if is_strict(source):
+        raise HaltControlError(f"strict mode signs resume requests and approvals: {HALT_CONTROL_KEY_FILE_ENV} is "
+                               "not set; run the command through the halt helper (sudo -u <service user> "
+                               "agent-trader-halt ...), see ops/runbooks/trading-halted.md")
+    return _DEV_HALT_CONTROL_KEY
+
+
+def _signature(key: bytes, kind: str, record: Mapping[str, Any], fields: tuple[str, ...]) -> str:
+    material = {name: record.get(name) for name in fields}
+    payload = kind.encode("utf-8") + b"\n" + json.dumps(material, sort_keys=True, separators=(",", ":"),
+                                                         default=str).encode("utf-8")
+    return "hmac-sha256-v1:" + hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
 def _now_iso(epoch: float) -> str:
@@ -103,10 +166,13 @@ def _now_iso(epoch: float) -> str:
 
 
 def halt_fingerprint(status: Mapping[str, Any]) -> str:
-    """A stable digest of the halt record a resume request was made for."""
+    """A stable digest of the halt a resume request was made for: the digests of all its causes.
 
-    keys = ("reason", "actor", "halted_at", "host", "source")
-    material = {key: status.get(key) for key in keys if key in status}
+    A new cause (also one added while already halted) changes it. The same
+    halt mirrored on another host has the same causes, so the same digest.
+    """
+
+    material = {"causes": halt_cause_digests(status), "source": status.get("source")}
     return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -144,6 +210,12 @@ def journal_halt_event(action: str, payload: Mapping[str, Any], *, required: boo
 # ---------------------------------------------------------------------------- operators
 
 
+def _invoking_identity() -> InvokerIdentity:
+    """The kernel's record of the person running this process (tests replace this function)."""
+
+    return invoking_identity()
+
+
 def authenticate(
     claimed: str,
     *,
@@ -151,13 +223,18 @@ def authenticate(
     registry_path: str | os.PathLike[str] | None = None,
     env: Optional[Mapping[str, str]] = None,
     effective_user: Optional[str] = None,
+    identity: Optional[InvokerIdentity] = None,
 ) -> Operator:
     """The operator running this command.
 
-    Strict mode: ``claimed`` must be a registered operator and must be the
-    person authenticated by the token file or by ``SUDO_USER``. Relaxed mode:
-    the same check, but an operator who cannot be authenticated is accepted
-    as ``unauthenticated`` (with a warning) so development needs no registry.
+    ``claimed`` must be a registered operator and must be the person the
+    kernel says is running the command (login uid, else real uid; see
+    :mod:`market_agent.ops.invoker_identity`). ``SUDO_USER`` and the other
+    sudo variables are never read. Strict mode refuses token files and a
+    command running as the operator's own account (it must run through the
+    halt helper's sudoers rule). Relaxed mode also accepts a token file, and
+    an operator who cannot be authenticated is accepted as
+    ``unauthenticated`` (with a warning) so development needs no registry.
     """
 
     source = os.environ if env is None else env
@@ -170,20 +247,28 @@ def authenticate(
         raise HaltControlError(message)
     strict = is_strict(source)
     try:
-        from market_agent.ops.exit_gate.operators import OperatorAuthError, authenticate_operator, load_operators
+        from market_agent.ops.exit_gate.operators import (
+            OperatorAuthError,
+            authenticate_operator_identity,
+            load_operators,
+        )
 
         registry = load_operators(None if registry_path is None else Path(registry_path))
-        auth_env: dict[str, str] = dict(source)
-        sudo_user = str(auth_env.get("SUDO_USER", "") or "").strip()
-        if sudo_user and not token_file:
-            # SUDO_USER only proves identity when sudo switched to another account.
+        who = identity
+        if who is None and not token_file:
+            who = _invoking_identity()
+        result = authenticate_operator_identity(registry, name,
+                                                token_file=None if token_file is None else Path(token_file),
+                                                env=source, identity=who)
+        if strict:
             current = effective_user if effective_user is not None else _effective_user()
-            if current and current == sudo_user:
-                auth_env.pop("SUDO_USER", None)
-        operator_id = authenticate_operator(registry, name, token_file=None if token_file is None else Path(token_file),
-                                            env=auth_env)
-        return Operator(operator_id, "token" if token_file else "sudo")
-    except (OperatorAuthError, ValueError, OSError) as exc:
+            if not current or current == result.os_user:
+                raise OperatorAuthError(
+                    f"the halt command runs as {current or 'an unknown account'!r}, the operator's own account; "
+                    "run it through the halt helper (sudo -u <service user> agent-trader-halt ...) so requests and "
+                    "approvals are signed with a key operators cannot read")
+        return Operator(result.operator_id, result.auth, result.uid)
+    except (OperatorAuthError, ValueError, OSError, RuntimeError) as exc:
         if strict:
             message = f"operator authentication failed: {exc}"
             journal_halt_event("resume_refused", {"refusal": message, "operator": name,
@@ -310,77 +395,114 @@ class HaltControl:
 
     # -- request
 
+    def _key(self, **detail: Any) -> bytes:
+        try:
+            return halt_control_key(self._env)
+        except HaltControlError as exc:
+            raise self._refuse(str(exc), **detail) from None
+
+    def _require_identity(self, operator: Operator, **detail: Any) -> None:
+        if self.strict and not operator.authenticated:
+            raise self._refuse("strict mode needs an authenticated operator", **detail)
+        if self.strict and not operator.kernel_identified:
+            raise self._refuse("strict mode needs an operator authenticated by their login uid (token files are "
+                               "development and test only); run the command through the halt helper", **detail)
+
     def request_resume(self, reason: str, operator: Operator, *,
                        ttl_seconds: float = DEFAULT_RESUME_TTL_SECONDS) -> dict[str, Any]:
-        """Record a pending resume for the current halt; a second operator approves it."""
+        """Record a signed pending resume for the current halt; a second operator approves it."""
 
         reason = str(reason or "").strip()
+        detail = {"requested_by": operator.operator_id}
         if not reason:
-            raise self._refuse("a resume request needs --reason", requested_by=operator.operator_id)
-        if self.strict and not operator.authenticated:
-            raise self._refuse("strict mode needs an authenticated operator", requested_by=operator.operator_id)
+            raise self._refuse("a resume request needs --reason", **detail)
+        self._require_identity(operator, **detail)
         if not 60 <= float(ttl_seconds) <= MAX_RESUME_TTL_SECONDS:
             raise self._refuse(f"the request lifetime must be between 60 and {MAX_RESUME_TTL_SECONDS} seconds",
-                               requested_by=operator.operator_id)
+                               **detail)
+        hmac_key = self._key(**detail)
         status = self._current_halt()
         now = self._clock()
-        request = {
+        request: dict[str, Any] = {
             "request_id": "resume-" + secrets.token_hex(6),
             "state": "pending",
             "reason": reason,
             "requested_by": operator.operator_id,
             "requested_auth": operator.auth,
+            "requested_uid": operator.uid,
             "requested_at": _now_iso(now),
             "expires_at": _now_iso(now + float(ttl_seconds)),
             "expires_at_epoch": now + float(ttl_seconds),
             "halt": {key: status.get(key) for key in ("reason", "actor", "halted_at", "host") if key in status},
             "halt_fingerprint": halt_fingerprint(status),
+            "halt_causes": halt_cause_digests(status),
             "automatic_halt": str(status.get("actor") or "") in AUTOMATIC_HALT_ACTORS,
             "host": socket.gethostname(),
         }
+        request["signature"] = _signature(hmac_key, "resume_request", request, SIGNED_REQUEST_FIELDS)
         with self.store.locked() as document:
             self._expire(document, now)
-            self._journal("resume_requested", dict(request), required=self.strict)
+            self._journal("resume_requested", {k: v for k, v in request.items() if k != "signature"},
+                          required=self.strict)
             document["requests"][request["request_id"]] = request
         return {"ok": True, "pending": request,
-                "next": f"a second operator runs: python -m market_agent.execution resume --approve "
-                        f"{request['request_id']} --operator <their id>"}
+                "next": f"a second operator runs: agent-trader-halt resume --approve {request['request_id']} "
+                        "--operator <their id>"}
 
     # -- approve
 
     def approve_resume(self, request_id: str, approver: Operator) -> dict[str, Any]:
-        """Clear the halt for a pending request made by someone else."""
+        """Clear the halt for a pending request made by someone else (another person, another login uid)."""
 
         request_id = str(request_id or "").strip()
         detail = {"request_id": request_id, "approved_by": approver.operator_id}
-        if self.strict and not approver.authenticated:
-            raise self._refuse("strict mode needs an authenticated operator", **detail)
+        self._require_identity(approver, **detail)
+        hmac_key = self._key(**detail)
         now = self._clock()
         with self.store.locked() as document:
             self._expire(document, now)
             request = document["requests"].get(request_id)
             if not isinstance(request, dict):
                 raise self._refuse(f"no resume request {request_id!r}", **detail)
+            expected = _signature(hmac_key, "resume_request", request, SIGNED_REQUEST_FIELDS)
+            if not hmac.compare_digest(str(request.get("signature") or ""), expected):
+                raise self._refuse(f"resume request {request_id} has no valid halt-control signature (it was not "
+                                   "written by the halt helper, or was altered); make a new request", **detail)
             if request.get("state") != "pending":
                 raise self._refuse(f"resume request {request_id} is {request.get('state')}, not pending", **detail)
             if request.get("requested_by") == approver.operator_id:
                 raise self._refuse("the approver must be a different person from the requester "
                                    f"({approver.operator_id!r} made request {request_id})", **detail)
+            requester_uid = request.get("requested_uid")
+            if self.strict and not (isinstance(requester_uid, int) and isinstance(approver.uid, int)):
+                raise self._refuse("strict mode needs the login uids of both operators", **detail)
+            if isinstance(requester_uid, int) and requester_uid == approver.uid:
+                raise self._refuse(f"the approver has the requester's login uid ({requester_uid}); two different "
+                                   "people, logged in as themselves, must request and approve", **detail)
             status = self._current_halt()
             if halt_fingerprint(status) != request.get("halt_fingerprint"):
                 request["state"] = "superseded"
                 raise self._refuse(f"the halt changed since request {request_id} was made (now: "
-                                   f"{status.get('actor')}: {status.get('reason')}); make a new request",
-                                   **detail)
-            approval = {**detail, "requested_by": request.get("requested_by"), "reason": request.get("reason"),
-                        "approved_auth": approver.auth, "approved_at": _now_iso(now), "halt": request.get("halt"),
-                        "host": socket.gethostname()}
+                                   f"{status.get('actor')}: {status.get('reason')}, "
+                                   f"{len(halt_cause_digests(status))} cause(s)); make a new request", **detail)
+            approval: dict[str, Any] = {
+                **detail, "requested_by": request.get("requested_by"), "requested_uid": requester_uid,
+                "reason": request.get("reason"), "approved_auth": approver.auth, "approved_uid": approver.uid,
+                "approved_at": _now_iso(now), "halt": request.get("halt"),
+                "halt_causes": list(request.get("halt_causes") or ()), "host": socket.gethostname(),
+            }
+            approval["signature"] = _signature(hmac_key, "resume_approval", approval, SIGNED_APPROVAL_FIELDS)
             # Journal first: an unjournaled resume must not happen in strict mode.
             self._journal("resume_approved", approval, required=self.strict)
-            request["state"] = "approved"
-            request["approved_by"] = approver.operator_id
-            request["approved_at"] = approval["approved_at"]
-            result = self.switch.resume()
+            result = self.switch.resume(expected_causes=approval["halt_causes"], approval=approval)
+            if result.get("resume_refused"):
+                request["state"] = "superseded"
+            else:
+                request["state"] = "approved"
+                request["approved_by"] = approver.operator_id
+                request["approved_uid"] = approver.uid
+                request["approved_at"] = approval["approved_at"]
+                request["approval_signature"] = approval["signature"]
         if result.get("halted") or result.get("shared_resume_error"):
             self._journal("resume_incomplete", {**detail, "status": result})
         return {"ok": not result.get("halted"), "approved": approval, "status": result}
@@ -397,12 +519,15 @@ class HaltControl:
         if not reason:
             raise self._refuse("a resume needs --reason", requested_by=operator.operator_id)
         status = self._current_halt()
+        halt = {key: status.get(key) for key in ("reason", "actor", "halted_at", "host") if key in status}
         self._journal("resume_single_operator", {
             "requested_by": operator.operator_id, "requested_auth": operator.auth, "reason": reason,
-            "halt": {key: status.get(key) for key in ("reason", "actor", "halted_at", "host") if key in status},
-            "warning": SINGLE_OPERATOR_WARNING, "host": socket.gethostname(),
+            "halt": halt, "warning": SINGLE_OPERATOR_WARNING, "host": socket.gethostname(),
         })
-        result = self.switch.resume()
+        causes = halt_cause_digests(status)
+        result = self.switch.resume(expected_causes=causes, approval={
+            "single_operator": True, "requested_by": operator.operator_id, "requested_uid": operator.uid,
+            "halt_causes": causes, "reason": reason})
         return {"ok": not result.get("halted"), "single_operator": True, "warning": SINGLE_OPERATOR_WARNING,
                 "status": result}
 
@@ -431,9 +556,40 @@ class HaltControl:
                 requests.pop(request_id, None)
 
 
+def supersede_pending_requests(halt_path: str | os.PathLike[str], cause: Mapping[str, Any]) -> int:
+    """Mark every pending resume request of this halt superseded by a new halt cause (journaled).
+
+    Called by :meth:`HaltSwitch.halt` when a halt arrives while already
+    halted. Best effort (the approval re-checks the halt's causes anyway);
+    returns how many requests were superseded.
+    """
+
+    store = ResumeRequestStore(requests_path_for(halt_path))
+    if not store.path.exists():
+        return 0
+    superseded = 0
+    try:
+        with store.locked() as document:
+            for request_id, request in document["requests"].items():
+                if not isinstance(request, dict) or request.get("state") != "pending":
+                    continue
+                request["state"] = "superseded"
+                request["superseded_by"] = {key: cause.get(key) for key in ("reason", "actor", "halted_at", "host")}
+                superseded += 1
+                journal_halt_event("resume_superseded", {"request_id": request_id,
+                                                         "requested_by": request.get("requested_by"),
+                                                         "new_cause": request["superseded_by"],
+                                                         "halt_path": str(halt_path)})
+    except Exception as exc:  # the approval refuses on the changed causes anyway
+        _logger.error("pending resume requests not superseded: %s: %s", type(exc).__name__, exc)
+    return superseded
+
+
 __all__ = [
     "AUTOMATIC_HALT_ACTORS",
     "DEFAULT_RESUME_TTL_SECONDS",
+    "HALT_CONTROL_KEY_ENV",
+    "HALT_CONTROL_KEY_FILE_ENV",
     "HALT_CONTROL_KIND",
     "SINGLE_OPERATOR_WARNING",
     "HaltControl",
@@ -441,7 +597,9 @@ __all__ = [
     "Operator",
     "ResumeRequestStore",
     "authenticate",
+    "halt_control_key",
     "halt_fingerprint",
     "journal_halt_event",
     "requests_path_for",
+    "supersede_pending_requests",
 ]

@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -475,14 +477,59 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
         raise
 
 
+# Every cause of a halt is kept (review 7 M1): a halt while already halted is
+# appended to the record and journaled, and changes the record's fingerprint,
+# so a resume request made before it no longer approves anything.
+HALT_CAUSE_FIELDS = ("reason", "actor", "halted_at", "host")
+
+
+def halt_causes(record: Optional[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """The causes of a halt record (a record written before causes were kept has one: its own fields)."""
+    if not isinstance(record, Mapping):
+        return []
+    raw = record.get("causes")
+    if isinstance(raw, list):
+        causes = [{key: str(item.get(key) or "") for key in HALT_CAUSE_FIELDS}
+                  for item in raw if isinstance(item, Mapping)]
+        if causes:
+            return causes
+    if any(record.get(key) for key in HALT_CAUSE_FIELDS):
+        return [{key: str(record.get(key) or "") for key in HALT_CAUSE_FIELDS}]
+    return []
+
+
+def halt_cause_digest(cause: Mapping[str, Any]) -> str:
+    material = {key: str(cause.get(key) or "") for key in HALT_CAUSE_FIELDS}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def halt_cause_digests(record: Optional[Mapping[str, Any]]) -> list[str]:
+    """The sorted digests of the causes of ``record``: what a resume clears."""
+    return sorted({halt_cause_digest(cause) for cause in halt_causes(record)})
+
+
+def _merge_causes(first: Sequence[Mapping[str, Any]], second: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for cause in list(first) + list(second):
+        digest = halt_cause_digest(cause)
+        if digest not in seen:
+            seen.add(digest)
+            merged.append({key: str(cause.get(key) or "") for key in HALT_CAUSE_FIELDS})
+    return merged
+
+
 class HaltSwitch:
     """File-backed trading halt shared by every process on the host.
 
     The file is re-read on every check, so ``halt`` from another process takes
-    effect on the next order. Only a person clears it (``resume``). With a lease
-    backend, ``halt`` and ``resume`` also write the shared halt and the file is
-    kept in step with it (:class:`SharedSafetyState`), so a halt on any host
-    halts every host.
+    effect on the next order. Only a person clears it (``resume``, through the
+    two-person flow of :mod:`market_agent.execution.halt_control`). Every
+    halt is journaled; a halt while already halted adds its cause to the
+    record (``causes``) and supersedes pending resume requests. With a lease
+    backend, ``halt`` and ``resume`` also write the signed shared halt and the
+    file is kept in step with it (:class:`SharedSafetyState`), so a halt on
+    any host halts every host.
     """
 
     def __init__(self, path: str | os.PathLike[str] = DEFAULT_HALT_PATH):
@@ -509,32 +556,67 @@ class HaltSwitch:
         return bool(self.status().get("halted"))
 
     def halt(self, reason: str, *, actor: str = "operator") -> dict[str, Any]:
-        payload = {
+        cause = {
             "reason": str(reason or "unspecified"),
             "actor": str(actor or "operator"),
             "halted_at": datetime.now(timezone.utc).isoformat(),
             "host": socket.gethostname(),
         }
-        created = False
         with _SAFETY_IO_LOCK:
-            if not self.path.exists():
+            exists, record = _read_local_halt(self.path)
+            already_halted = exists
+            if record is not None:
+                causes = _merge_causes(halt_causes(record), [cause])
+                payload: dict[str, Any] = {**record, "causes": causes}
+            else:
+                # New, or an unparseable file (halted either way): a readable record with this cause.
+                payload = {**cause, "causes": [cause]}
+                if exists:
+                    payload["replaced_unreadable_halt_file"] = True
+            try:
                 _atomic_write_json(self.path, payload)
-                created = True
+            except OSError as exc:
+                if not exists:
+                    raise
+                _logger.error("halt cause not added to %s: %s", self.path, type(exc).__name__)
             # Halted anywhere means halted everywhere: write through to the
             # shared store (the sync pushes it later when this fails).
             store = _shared_store_for(self.path, build=True)
             if store is not None:
                 store.push_local_halt(self.path)
-        if created:
-            # SAFE-02 / blueprint 6.5: every halt is journaled (kind halt_control).
-            # Best effort: a journal failure never stops the halt.
-            from market_agent.execution.halt_control import journal_halt_event
+        # SAFE-02 / blueprint 6.5: every halt cause is journaled (kind halt_control),
+        # also when the switch was already halted. Best effort: a journal
+        # failure never stops the halt.
+        from market_agent.execution.halt_control import journal_halt_event, supersede_pending_requests
 
-            journal_halt_event("halt", {**payload, "halt_path": str(self.path)})
+        journal_halt_event("halt", {**cause, "halt_path": str(self.path), "already_halted": already_halted,
+                                    "cause_count": len(payload.get("causes") or ())})
+        if already_halted:
+            supersede_pending_requests(self.path, cause)
         return self.status()
 
-    def resume(self) -> dict[str, Any]:
+    def resume(self, *, expected_causes: Optional[Sequence[str]] = None,
+               approval: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+        """Clear the halt here and in the shared store (a signed ``resumed`` record).
+
+        ``expected_causes`` (the cause digests the approval was made for)
+        refuses to clear a halt that gained a cause since; ``approval`` is
+        recorded in the shared record (other hosts in strict mode accept a
+        resume only with a two-person approval).
+        """
         with _SAFETY_IO_LOCK:
+            exists, record = _read_local_halt(self.path)
+            cleared = set(halt_cause_digests(record)) if record is not None else set()
+            if expected_causes is not None and exists:
+                expected = {str(item) for item in expected_causes}
+                if record is None or not cleared <= expected:
+                    status = self.status()
+                    status["resume_refused"] = ("the halt changed (a new cause) after the resume was approved; "
+                                                "make a new request")
+                    return status
+                cleared |= expected
+            elif expected_causes is not None:
+                cleared |= {str(item) for item in expected_causes}
             try:
                 self.path.unlink()
             except FileNotFoundError:
@@ -543,7 +625,10 @@ class HaltSwitch:
             store = _shared_store_for(self.path, build=True)
             if store is not None:
                 try:
-                    store.clear_halt()
+                    remaining = store.clear_halt(sorted(cleared), approval=approval)
+                    if remaining:
+                        shared_error = (f"shared halt has {len(remaining)} cause(s) this resume did not cover "
+                                        "(a halt on another host); the next sync halts this host again")
                 except Exception as exc:  # reported; the sync re-halts from the shared halt
                     shared_error = f"shared halt not cleared ({type(exc).__name__})"
             elif _shared_configured() and _same_path(self.path, Path(halt_path_from_env())):
@@ -633,25 +718,83 @@ def _same_path(first: Path, second: Path) -> bool:
         return str(first) == str(second)
 
 
+#: HMAC key that signs the shared halt and guard state (review 7). Every host
+#: of one account shares it; only the trader's service user reads it.
+SAFETY_STATE_KEY_ENV = "SAFETY_STATE_KEY"
+SAFETY_STATE_KEY_FILE_ENV = "SAFETY_STATE_KEY_FILE"
+MIN_SAFETY_KEY_LENGTH = 32
+_DEV_SAFETY_KEY = b"agent-trader development shared-safety key: relaxed mode only, never production"
+_SIGNATURE_FIELD = "sig"
+_SIGNATURE_VERSION = "hmac-sha256-v1"
+
+
+class SafetyKeyError(RuntimeError):
+    """The shared-safety HMAC key is missing (strict mode) or unusable."""
+
+
+def safety_state_key(env: Optional[Mapping[str, str]] = None) -> bytes:
+    """The shared-safety HMAC key (``SAFETY_STATE_KEY_FILE``, owner-only).
+
+    Strict mode requires it. Development and test without one use a fixed
+    development key (signatures then prove nothing, but the rules are the
+    same).
+    """
+    from market_agent.execution.key_custody import SecretFileError, secret_from_environment
+    from market_agent.security.environment import is_strict
+
+    source = os.environ if env is None else env
+    try:
+        secret = secret_from_environment(source, "SAFETY_STATE_KEY", "SAFETY_STATE_KEY_FILE")
+    except SecretFileError as exc:
+        raise SafetyKeyError(str(exc)) from None
+    if secret:
+        if len(secret) < MIN_SAFETY_KEY_LENGTH:
+            raise SafetyKeyError(f"{SAFETY_STATE_KEY_FILE_ENV} must hold at least {MIN_SAFETY_KEY_LENGTH} characters")
+        return secret.encode("utf-8")
+    if is_strict(source):
+        raise SafetyKeyError(f"strict mode signs the shared halt and guard state: set {SAFETY_STATE_KEY_FILE_ENV} "
+                             "(>= 32 random bytes, owner-only, the same on every host of the account)")
+    return _DEV_SAFETY_KEY
+
+
+def _cleared_causes(record: Optional[Mapping[str, Any]]) -> set[str]:
+    """The cause digests a person cleared in a (partial) resume, as recorded in a shared halt record."""
+    if not isinstance(record, Mapping):
+        return set()
+    return {str(item) for item in record.get("cleared_causes") or () if isinstance(item, str)}
+
+
+def _canonical(payload: Mapping[str, Any]) -> bytes:
+    return json.dumps(dict(payload), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
 class SharedSafetyState:
     """The halt flag and the guard state of one account and network, in the lease's Redis.
 
     Keys: ``agent-trader:safety:<network>:<account>:halt`` and ``...:risk_guard_state``
-    (JSON). ``client`` needs get, set(nx) and delete. Rules (:meth:`sync`):
+    (JSON, HMAC-signed with :func:`safety_state_key` over the key name and the
+    record). ``client`` needs get and set. Rules (:meth:`sync`):
 
+    - the halt key holds a ``halted`` record (its ``causes``) or a ``resumed``
+      record (the cause digests it cleared and the approval);
     - a halt in either place halts both: a shared halt is mirrored to the
-      local halt file, a local halt is pushed to the shared key;
-    - a local halt that was already in the shared store (``"shared": true``)
-      and is gone from it was resumed by a person: the local copy is removed;
+      local halt file, a local halt is pushed to the shared key (causes are
+      merged). An unsigned halted record still halts (fail closed);
+    - only a signed ``resumed`` record clears a local halt elsewhere, and only
+      when it cleared every cause of that local halt; in strict mode it must
+      carry a two-person approval (two operators, two login uids). A missing
+      halt key is NOT a resume: the local halt is pushed back. An unsigned or
+      unapproved ``resumed`` record halts;
     - the guard states are merged with :func:`merge_guard_state` (the more
-      conservative baseline wins) and written to both.
+      conservative baseline wins) and written to both. The shared guard
+      state is used only when its signature verifies.
 
     Only a person clears a halt (:meth:`HaltSwitch.resume` clears both).
     """
 
     def __init__(self, client: Any, *, account_address: str, network: str,
                  halt_path: str | os.PathLike[str], state_path: str | os.PathLike[str],
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic, key: Optional[bytes] = None) -> None:
         from market_agent.execution.lease import lease_key
 
         base = lease_key(account_address, network).replace("agent-trader:lease", SHARED_KEY_PREFIX, 1)
@@ -661,6 +804,7 @@ class SharedSafetyState:
         self.halt_path = Path(halt_path)
         self.state_path = Path(state_path)
         self._monotonic = monotonic
+        self._key = key
         self._cached_state: dict[str, Any] = {}
         self.last_sync_ok: Optional[float] = None
         self.last_sync_error = ""
@@ -685,73 +829,217 @@ class SharedSafetyState:
                    halt_path=halt_path_from_env(source),
                    state_path=str(source.get("RISK_GUARD_STATE_PATH", "") or DEFAULT_STATE_PATH))
 
-    # ---- shared records ----------------------------------------------------
-    def read_halt(self) -> Optional[dict[str, Any]]:
-        return _decode(self._client.get(self.halt_key))
+    # ---- signatures ----------------------------------------------------------
+    def _signing_key(self) -> bytes:
+        if self._key is None:
+            self._key = safety_state_key()
+        return self._key
 
-    def clear_halt(self) -> None:
-        self._client.delete(self.halt_key)
+    def _mac(self, redis_key: str, body: Mapping[str, Any]) -> str:
+        material = redis_key.encode("utf-8") + b"\n" + _canonical(body)
+        return f"{_SIGNATURE_VERSION}:" + hmac.new(self._signing_key(), material, hashlib.sha256).hexdigest()
+
+    def signed(self, redis_key: str, body: Mapping[str, Any]) -> str:
+        """``body`` signed for ``redis_key``, as the JSON stored there."""
+        clean = {key: value for key, value in dict(body).items() if key != _SIGNATURE_FIELD}
+        return json.dumps({**clean, _SIGNATURE_FIELD: self._mac(redis_key, clean)}, sort_keys=True, default=str)
+
+    def _verified(self, redis_key: str, record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+        body = {key: value for key, value in dict(record).items() if key != _SIGNATURE_FIELD}
+        signature = record.get(_SIGNATURE_FIELD)
+        if not isinstance(signature, str):
+            return body, False
+        return body, hmac.compare_digest(signature, self._mac(redis_key, body))
+
+    def _set_signed(self, redis_key: str, body: Mapping[str, Any]) -> None:
+        self._client.set(redis_key, self.signed(redis_key, body))
+
+    # ---- shared halt -----------------------------------------------------------
+    @staticmethod
+    def _resume_accepted(body: Mapping[str, Any]) -> bool:
+        """A signed ``resumed`` record clears halts elsewhere; strict mode also needs its two-person approval."""
+        from market_agent.security.environment import is_strict
+
+        if not is_strict():
+            return True
+        approval = body.get("approval")
+        if not isinstance(approval, Mapping):
+            return False
+        requester, approver = str(approval.get("requested_by") or ""), str(approval.get("approved_by") or "")
+        requester_uid, approver_uid = approval.get("requested_uid"), approval.get("approved_uid")
+        return (bool(requester) and bool(approver) and requester != approver
+                and isinstance(requester_uid, int) and isinstance(approver_uid, int)
+                and requester_uid != approver_uid)
+
+    def _read_halt_record(self) -> tuple[Optional[dict[str, Any]], bool, str]:
+        """``(record, signed, state)``; state is missing, halted, resumed or rejected_resume. Raises when unreadable."""
+        raw = _decode(self._client.get(self.halt_key))
+        if raw is None:
+            return None, False, "missing"
+        body, ok = self._verified(self.halt_key, raw)
+        if str(body.get("state") or "halted") == "resumed":
+            if ok and self._resume_accepted(body):
+                return body, True, "resumed"
+            return body, ok, "rejected_resume"
+        return body, ok, "halted"
+
+    @staticmethod
+    def _rejected_resume_halt(body: Mapping[str, Any]) -> dict[str, Any]:
+        cause = {"reason": "the shared halt key holds a resume that is unsigned or lacks a two-person approval; "
+                           "halt kept (check who can write Redis, then run the two-person resume)",
+                 "actor": "failover", "halted_at": str(body.get("resumed_at") or ""), "host": "shared-store"}
+        return {**cause, "causes": [cause], "state": "halted", "unsigned": True}
+
+    def read_halt(self) -> Optional[dict[str, Any]]:
+        """The shared halt, or None when there is none (missing key or an accepted signed resume)."""
+        body, ok, state = self._read_halt_record()
+        if body is None or state == "resumed":
+            return None
+        if state == "rejected_resume":
+            return self._rejected_resume_halt(body)
+        record = dict(body)
+        if not ok:
+            record["unsigned"] = True
+        return record
+
+    def clear_halt(self, cleared_causes: Sequence[str] = (), *,
+                   approval: Optional[Mapping[str, Any]] = None) -> list[dict[str, str]]:
+        """Write the signed ``resumed`` record; returns the shared causes this resume did not cover (then still halted)."""
+        cleared = {str(item) for item in cleared_causes}
+        body, _ok, state = self._read_halt_record()
+        shared_causes = halt_causes(body) if body is not None and state == "halted" else []
+        remaining = [cause for cause in shared_causes if halt_cause_digest(cause) not in cleared]
+        if remaining:
+            first = remaining[0]
+            self._set_signed(self.halt_key, {**dict(body or {}), **first, "state": "halted", "causes": remaining,
+                                             "cleared_causes": sorted(cleared | _cleared_causes(body))})
+            return remaining
+        self._set_signed(self.halt_key, {
+            "state": "resumed",
+            "cleared_causes": sorted(cleared | {halt_cause_digest(cause) for cause in shared_causes}),
+            "resumed_at": datetime.now(timezone.utc).isoformat(),
+            "host": socket.gethostname(),
+            "approval": dict(approval) if approval is not None else None,
+        })
+        return []
 
     def read_state(self) -> dict[str, Any]:
-        return _decode(self._client.get(self.state_key)) or {}
+        """The shared guard state when its signature verifies, else ``{}``."""
+        raw = _decode(self._client.get(self.state_key))
+        if raw is None:
+            return {}
+        body, ok = self._verified(self.state_key, raw)
+        return body if ok else {}
 
     def cached_state(self) -> dict[str, Any]:
         return dict(self._cached_state)
 
     def push_local_halt(self, path: Optional[Path] = None) -> bool:
-        """Write the local halt to the shared key (a halt already there stays). Never raises."""
+        """Write the local halt to the shared key, merged with a shared halt already there. Never raises."""
         target = path or self.halt_path
         with _SAFETY_IO_LOCK:
             exists, record = _read_local_halt(target)
             if not exists:
                 return False
-            payload = dict(record) if record is not None else {
+            # An unreadable file is one stable cause (no timestamp), so repeated pushes do not add causes.
+            local = dict(record) if record is not None else {
                 "reason": f"halt file on {socket.gethostname()} is unreadable", "actor": "failover",
-                "halted_at": datetime.now(timezone.utc).isoformat()}
-            payload.pop("shared", None)
-            payload.pop("mirrored", None)
-            payload.setdefault("host", socket.gethostname())
+                "halted_at": "", "host": socket.gethostname()}
+            local.pop("shared", None)
+            local.pop("mirrored", None)
+            local_causes = halt_causes(local)
+            local.setdefault("host", socket.gethostname())
             try:
-                self._client.set(self.halt_key, json.dumps(payload, sort_keys=True), nx=True)
+                body, ok, state = self._read_halt_record()
+                cleared = _cleared_causes(body) if body is not None and ok and state == "halted" else set()
+                local_causes = [cause for cause in local_causes if halt_cause_digest(cause) not in cleared]
+                if body is not None and state == "halted":
+                    causes = _merge_causes(halt_causes(body), local_causes)
+                    if not ok or halt_cause_digests({"causes": causes}) != halt_cause_digests(body):
+                        self._set_signed(self.halt_key, {**body, "state": "halted", "causes": causes})
+                else:
+                    causes = local_causes
+                    self._set_signed(self.halt_key, {**local, "state": "halted", "causes": causes})
             except Exception as exc:  # the next sync pushes it again
                 _logger.error("shared halt %s not written: %s", self.halt_key, type(exc).__name__)
                 return False
-            if record is not None and not record.get("shared"):
-                try:
-                    _atomic_write_json(target, {**record, "shared": True})
-                except OSError:
-                    pass
+            if record is not None:
+                kept = [cause for cause in halt_causes(record) if halt_cause_digest(cause) not in cleared]
+                updated = {**record, "causes": _merge_causes(kept, causes), "shared": True}
+                if updated != record:
+                    try:
+                        _atomic_write_json(target, updated)
+                    except OSError:
+                        pass
             return True
 
     # ---- sync ----------------------------------------------------------------
+    def _sync_halt(self) -> str:
+        body, ok, state = self._read_halt_record()
+        exists, local = _read_local_halt(self.halt_path)
+        if state in ("halted", "rejected_resume") and body is not None:
+            shared = self._rejected_resume_halt(body) if state == "rejected_resume" else (
+                dict(body) if ok else {**body, "unsigned": True})
+            if not exists:
+                _atomic_write_json(self.halt_path, {**shared, "causes": halt_causes(shared),
+                                                    "shared": True, "mirrored": True})
+                action = "mirrored_shared_halt"
+            elif local is None:
+                return "halted"
+            else:
+                # Causes a person already cleared (a partial resume) are dropped here too.
+                cleared = _cleared_causes(body) if ok and state == "halted" else set()
+                merged = [cause for cause in _merge_causes(halt_causes(local), halt_causes(shared))
+                          if halt_cause_digest(cause) not in cleared] or halt_causes(shared)
+                action = "halted" if local.get("shared") else "already_halted"
+                if not local.get("shared") or halt_cause_digests({"causes": merged}) != halt_cause_digests(local):
+                    local_head = halt_causes(local)[:1]
+                    head = merged[0] if local_head and halt_cause_digest(local_head[0]) in cleared else {}
+                    _atomic_write_json(self.halt_path, {**local, **head, "causes": merged, "shared": True})
+            needs_push = (state == "rejected_resume" or not ok
+                          or halt_cause_digests(self._local_or_empty()) != halt_cause_digests(shared))
+            if needs_push and not self.push_local_halt():
+                raise ConnectionError("the local halt could not be written to the shared store")
+            return action
+        if not exists:
+            return "none"
+        if state == "resumed" and body is not None:
+            cleared = {str(item) for item in body.get("cleared_causes") or ()}
+            digests = set(halt_cause_digests(local)) if local is not None else set()
+            if digests and digests <= cleared:
+                # Every cause of this halt was cleared by a person through the two-person resume.
+                try:
+                    self.halt_path.unlink()
+                except FileNotFoundError:
+                    pass
+                return "resumed_elsewhere"
+        # A new local halt, or the shared key is missing (deleted, flushed, expired):
+        # a missing key is never a resume, the local halt goes back to the store.
+        was_shared = bool(local is not None and local.get("shared"))
+        if not self.push_local_halt():
+            raise ConnectionError("the local halt could not be written to the shared store")
+        return "restored_shared_halt" if (state == "missing" and was_shared) else "pushed_local_halt"
+
+    def _local_or_empty(self) -> dict[str, Any]:
+        _exists, record = _read_local_halt(self.halt_path)
+        return record or {}
+
     def sync(self) -> dict[str, Any]:
         """Reconcile the local halt file and guard state with the shared ones. Raises when Redis is unreadable."""
         with _SAFETY_IO_LOCK:
-            shared_halt = self.read_halt()
-            shared_state = self.read_state()
-            exists, local_halt = _read_local_halt(self.halt_path)
-            action = "none"
-            if shared_halt is not None:
-                if not exists:
-                    _atomic_write_json(self.halt_path, {**shared_halt, "shared": True, "mirrored": True})
-                    action = "mirrored_shared_halt"
-                elif local_halt is not None and not local_halt.get("shared"):
-                    _atomic_write_json(self.halt_path, {**local_halt, "shared": True})
-                    action = "already_halted"
+            self._signing_key()  # strict mode without the key: raise (sync_or_halt halts)
+            action = self._sync_halt()
+            raw_state = _decode(self._client.get(self.state_key))
+            shared_state: dict[str, Any] = {}
+            state_rejected = False
+            if raw_state is not None:
+                body, ok = self._verified(self.state_key, raw_state)
+                if ok:
+                    shared_state = body
                 else:
-                    action = "halted"
-            elif exists:
-                if local_halt is not None and local_halt.get("shared"):
-                    # It was in the shared store and a person cleared it there.
-                    try:
-                        self.halt_path.unlink()
-                    except FileNotFoundError:
-                        pass
-                    action = "resumed_elsewhere"
-                elif self.push_local_halt():
-                    action = "pushed_local_halt"
-                else:
-                    raise ConnectionError("the local halt could not be written to the shared store")
+                    state_rejected = True
+                    _logger.error("shared guard state %s is unsigned or its signature does not verify; ignored",
+                                  self.state_key)
             try:
                 local_state: Any = json.loads(self.state_path.read_text(encoding="utf-8") or "{}")
             except FileNotFoundError:
@@ -761,12 +1049,15 @@ class SharedSafetyState:
             merged = merge_guard_state(local_state if isinstance(local_state, dict) else {}, shared_state)
             if isinstance(local_state, dict) and merged != local_state:
                 _atomic_write_json(self.state_path, merged)
-            if merged != shared_state:
-                self._client.set(self.state_key, json.dumps(merged, sort_keys=True))
+            if merged != shared_state or state_rejected:
+                self._set_signed(self.state_key, merged)
             self._cached_state = merged
             self.last_sync_ok = self._monotonic()
             self.last_sync_error = ""
-            return {"halt": action, "state": merged}
+            result: dict[str, Any] = {"halt": action, "state": merged}
+            if state_rejected:
+                result["state_rejected"] = True
+            return result
 
     def sync_or_halt(self, reason: str) -> dict[str, Any]:
         """:meth:`sync`; when the shared state is unreadable, halt locally (exits keep working)."""

@@ -26,7 +26,14 @@ and how it is rolled back in under five minutes without a redeploy.
 > To sign: a reviewer other than the author reads the loosening
 > (`python scripts/security/policy_diff.py diff --base-ref <ref before it>`),
 > then adds `"second_approver": "<their name>"` to that entry in a pull request
-> that gets code-owner review. The startup error names the exact entry
+> that gets code-owner review. Alternatively a **later** release of the same
+> preset may approve it explicitly: it lists the earlier hash in
+> `"approves": ["<hash>"]` and is signed by a `second_approver` who is neither
+> its own author nor the author of the approved release (author and second
+> approver both signed, no `UNSIGNED:` placeholder). The live release
+> `7c006416…` lists `ada66049…` this way, so signing that entry (author and
+> second approver) also approves the review3 loosening of `live`. An
+> `UNSIGNED:` placeholder is never accepted as a second approver. The startup error names the exact entry
 > (`releases[N]`, preset, hash, author, date). Development and test
 > (`MARKET_AGENT_ENVIRONMENT=development|test` with live trading off) and the
 > `dev` preset (refused with live trading; its limits are env-overridable) are

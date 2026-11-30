@@ -297,9 +297,24 @@ def release_problems(releases: Sequence[Mapping[str, Any]]) -> List[str]:
     A ``second_approver``, when present, must differ from the author. A looser
     release without one is structurally valid (approval pending); the policy
     diff in CI fails on it until the second approver is recorded.
+
+    ``approves``, when present, lists the hashes of earlier releases of the
+    same preset that this release's second approver also approves (see
+    :func:`release_approval_problem`); each must name such an earlier release.
     """
     problems: List[str] = []
     for index, item in enumerate(releases):
+        approves = item.get("approves")
+        if approves is not None:
+            if not isinstance(approves, list) or not approves:
+                problems.append(f"releases[{index}]: approves must be a non-empty list of earlier release hashes")
+            else:
+                earlier = {str(other.get("hash", "")) for other in releases[:index]
+                           if other.get("preset") == item.get("preset")}
+                for approved in approves:
+                    if str(approved) not in earlier:
+                        problems.append(f"releases[{index}]: approves {str(approved)[:12]!r}, which is not an "
+                                        f"earlier release of preset {item.get('preset')!r}")
         for key in ("preset", "hash", "author", "reason", "direction", "approved_at"):
             if not str(item.get(key, "") or "").strip():
                 problems.append(f"releases[{index}]: missing {key}")
@@ -341,13 +356,43 @@ def _person(value: Any) -> str:
     return " ".join(str(value or "").split()).lower()
 
 
+#: A sign-off field that still holds this prefix is a placeholder, not a person
+#: (the same prefix as market_agent.execution.risk_guard.UNSIGNED_PREFIX).
+_UNSIGNED_PREFIX = "unsigned:"
+
+
+def _is_placeholder(person: str) -> bool:
+    return person in _APPROVER_PLACEHOLDERS or person.startswith(_UNSIGNED_PREFIX)
+
+
 def _second_approver_problem(item: Mapping[str, Any]) -> Optional[str]:
     approver = _person(item.get("second_approver"))
-    if approver in _APPROVER_PLACEHOLDERS:
-        return "has no second_approver"
+    if _is_placeholder(approver):
+        return "has no second_approver" if not approver.startswith(_UNSIGNED_PREFIX) else \
+            "has no second_approver (it still holds an UNSIGNED: placeholder)"
     if approver == _person(item.get("author")):
         return "names its author as the second_approver"
     return None
+
+
+def _approved_by_later_release(item: Mapping[str, Any], later: Sequence[Mapping[str, Any]]) -> bool:
+    """A later release that lists ``item``'s hash in ``approves`` and is signed by a distinct second approver.
+
+    The later release's author and second approver must both be signed
+    (no placeholder), and its second approver must be neither its own author
+    nor the author of the release it approves.
+    """
+    digest = str(item.get("hash", ""))
+    for other in later:
+        approves = other.get("approves")
+        if not isinstance(approves, list) or digest not in {str(value) for value in approves}:
+            continue
+        if _second_approver_problem(other) is not None or _is_placeholder(_person(other.get("author"))):
+            continue
+        if _person(other.get("second_approver")) == _person(item.get("author")):
+            continue
+        return True
+    return False
 
 
 def release_approval_problem(
@@ -364,18 +409,26 @@ def release_approval_problem(
     loosening does not cure it: compared with the last approved release, the
     active policy is still looser. (CI, ``policy_diff.py diff``, also checks
     the declared direction against the leaf-by-leaf diff.)
+
+    A loosening is also approved by a later release in the same chain (up to
+    the active hash) that lists its hash in ``approves`` and is signed by a
+    second approver distinct from both authors (:func:`_approved_by_later_release`).
+    An ``UNSIGNED:`` placeholder is never an approver.
     """
     chain = [(index, item) for index, item in enumerate(releases) if item.get("preset") == preset]
     active = [position for position, (_, item) in enumerate(chain) if item.get("hash") == digest]
     if not active:
         return None
-    for position, (index, item) in enumerate(chain[: active[-1] + 1]):
+    considered = chain[: active[-1] + 1]
+    for position, (index, item) in enumerate(considered):
         direction = str(item.get("direction", "") or "").strip()
         looser = direction == "looser" or (position > 0 and direction in {"initial", ""})
         if not looser:
             continue
         problem = _second_approver_problem(item)
         if problem is None:
+            continue
+        if _approved_by_later_release(item, [other for _, other in considered[position + 1:]]):
             continue
         hash_text = str(item.get("hash", ""))
         label = "loosens the policy" if direction == "looser" else f"is labelled {direction or 'without a direction'} " \
@@ -386,8 +439,8 @@ def release_approval_problem(
             f"(preset {preset}, hash {hash_text}, author {item.get('author')!r}, approved_at "
             f"{item.get('approved_at')!r}){via} {label} and {problem}. A second person, not the author, must "
             f"review that loosening and sign it by adding \"second_approver\": \"<their name>\" to that entry "
-            f"(hash {hash_text[:12]}) in a pull request with code-owner review (docs/release-process.md); "
-            "refusing to start"
+            f"(hash {hash_text[:12]}), or sign a later release of this chain that lists it in \"approves\", "
+            "in a pull request with code-owner review (docs/release-process.md); refusing to start"
         )
     return None
 

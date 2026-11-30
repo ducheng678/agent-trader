@@ -12,8 +12,9 @@ boundary-run) runs as the exit-gate recorder: its own service user, the only
 account that can read EXIT_GATE_RECORDER_KEY_FILE, reached through
 ``sudo -u agent-trader-recorder``. ``check`` verifies with the same key, so it
 runs as the recorder too. Operators are the registered people in
-ops/operators.json; the recorder authenticates them (SUDO_USER or
---operator-token-file).
+ops/operators.json; the recorder authenticates them by the kernel's login uid
+(market_agent/ops/invoker_identity.py; never SUDO_USER), or in development
+and test by --operator-token-file.
 
 Exit codes: 0 gate PASS / command done; 1 gate FAIL (any FAIL or NO-EVIDENCE);
 2 the command could not run (bad input, missing file).
@@ -115,7 +116,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _operator_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--operator-token-file", type=_path, default=None,
-                        help="your operator token (when not authenticated by sudo's SUDO_USER)")
+                        help="your operator token (development and test only; production uses your login uid)")
     parser.add_argument("--operators", type=_path, default=None, help="operator registry (default ops/operators.json)")
 
 

@@ -30,6 +30,8 @@ from market_agent.ops.exit_gate.drills import (
     validate_record,
     write_drill_record,
 )
+from market_agent.ops.exit_gate import operators as operators_mod
+from market_agent.ops.invoker_identity import InvokerIdentity
 from market_agent.ops.exit_gate.operators import (
     OperatorAuthError,
     authenticate_operator,
@@ -126,7 +128,10 @@ def test_drill_record_needs_a_registered_authenticated_operator_and_the_recorder
     assert main(["drill-record", "--kind", "alert_fired", "--duration-seconds", "1", "--operator", "alice",
                  "--evidence", str(recorder["evidence"]), "--drills-dir", str(drills), *_as(recorder, "alice")]) == 2
     monkeypatch.setenv("SUDO_USER", "alice-login")
-    assert main(argv + ["--operator", "alice"]) == 0, "sudo's SUDO_USER authenticates the operator"
+    assert main(argv + ["--operator", "alice"]) == 2, "review 7: SUDO_USER is an env var and never authenticates"
+    monkeypatch.setattr(operators_mod, "invoking_identity",
+                        lambda: InvokerIdentity(2000, "alice-login", "loginuid"))
+    assert main(argv + ["--operator", "alice"]) == 0, "the kernel's login uid authenticates the operator"
     monkeypatch.delenv("EXIT_GATE_RECORDER_KEY_FILE")
     assert main(argv + ["--operator", "alice"]) == 2
     assert "EXIT_GATE_RECORDER_KEY_FILE is not set" in capsys.readouterr().err
@@ -144,13 +149,26 @@ def test_recorder_refuses_an_operator_account_or_an_operator_owned_key(recorder)
     with pytest.raises(OperatorAuthError, match="operator account"):
         ensure_separate_recorder(registry, recorder["key_file"], env={}, effective_user="alice-login")
     ensure_separate_recorder(registry, recorder["key_file"], env={}, effective_user="agent-trader-recorder")
-    owner = str(recorder["key_file"].stat().st_uid)
+    owner = recorder["key_file"].stat().st_uid
+    # Review 7: the invoking person is the kernel's login uid, never SUDO_UID / SUDO_USER.
     with pytest.raises(OperatorAuthError, match="belongs to the invoking operator"):
-        ensure_separate_recorder(registry, recorder["key_file"], env={"SUDO_UID": owner},
-                                 effective_user="agent-trader-recorder")
-    assert authenticate_operator(registry, "bob", env={"SUDO_USER": "bob-login"}) == "bob"
+        ensure_separate_recorder(registry, recorder["key_file"], env={},
+                                 effective_user="agent-trader-recorder",
+                                 identity=InvokerIdentity(owner, "bob-login", "loginuid"))
+    ensure_separate_recorder(registry, recorder["key_file"], env={"SUDO_UID": str(owner)},
+                             effective_user="agent-trader-recorder",
+                             identity=InvokerIdentity(owner + 1, "bob-login", "loginuid"))
+    relaxed = {"MARKET_AGENT_ENVIRONMENT": "test"}
+    assert authenticate_operator(registry, "bob", env=relaxed,
+                                 identity=InvokerIdentity(2001, "bob-login", "loginuid")) == "bob"
+    with pytest.raises(OperatorAuthError, match="authenticated as 'alice'"):
+        authenticate_operator(registry, "bob", env={**relaxed, "SUDO_USER": "bob-login"},
+                              identity=InvokerIdentity(2000, "alice-login", "loginuid"))
     with pytest.raises(OperatorAuthError):
-        authenticate_operator(registry, "bob", env={"SUDO_USER": "root"})
+        authenticate_operator(registry, "bob", env=relaxed, identity=InvokerIdentity(0, "root", "uid"))
+    with pytest.raises(OperatorAuthError, match="development and test"):
+        authenticate_operator(registry, "bob", env={"MARKET_AGENT_ENVIRONMENT": "production"},
+                              token_file=recorder["tokens"]["bob"])
 
 
 def test_unsigned_or_hand_written_records_are_no_evidence(tmp_path, recorder):

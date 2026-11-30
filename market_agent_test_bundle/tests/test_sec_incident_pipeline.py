@@ -95,7 +95,11 @@ def test_containment_only_tightens(tmp_path):
     sink = ip.InMemoryIncidentSink()
     pipeline = ip.IncidentPipeline(sink, containment)
     (incident_id,) = pipeline.ingest([sig(kind="journal_chain_break", title="chain")])
-    assert halt_path.read_text() == before and switch.is_halted()  # existing halt kept, not overwritten
+    # Existing halt kept, not overwritten; review 7 M1: the incident is appended as a further cause.
+    after = json.loads(halt_path.read_text())
+    original = json.loads(before)
+    assert switch.is_halted() and after["reason"] == original["reason"] and after["halted_at"] == original["halted_at"]
+    assert [cause["actor"] for cause in after["causes"]] == ["alice", "incident-pipeline"]
     halt_path.unlink()
     pipeline.ingest([sig(kind="journal_chain_break", title="chain 2", dedup_key="other")])
     assert switch.is_halted() and "incident" in switch.status()["reason"]

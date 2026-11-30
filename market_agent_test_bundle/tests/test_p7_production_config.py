@@ -45,6 +45,8 @@ NEEDS_A_PERSON: tuple[tuple[str, str, str], ...] = (
      "write the Postgres DSN the trader and the backend share to MARKET_AGENT_POSTGRES_DSN_FILE"),
     ("risk_limits_from_policy", r"release \w+ is not signed: .*UNSIGNED: placeholder",
      "sign the preset's release in security/policy/releases.json (author, and a distinct second_approver for live)"),
+    ("lease_startup_problems", r"REDIS_PASSWORD_FILE .* does not exist",
+     "write this service's Redis ACL password to REDIS_PASSWORD_FILE (owner-only; review 7: Redis requires auth)"),
     ("signer_startup_problems", r"HL_SIGNER=remote: the signer at .* is unavailable",
      "start agent-trader-signer (key installed, HL_SIGNER_ALLOWED_UIDS set) before the trader"),
 )
@@ -297,7 +299,7 @@ def test_production_example_is_strict_with_every_safeguard_on(tmp_path, apply_en
     found = _run(startup_checks(env))
     assert _unexpected(found) == {}, json.dumps(_unexpected(found), indent=1)
     assert _needs_person(found) == {"validate_live_runtime_config", "harness_files", "harness_signer",
-                                    "approval_notifier", "backend_secrets", "approval_store"}
+                                    "approval_notifier", "backend_secrets", "approval_store", "lease_startup_problems"}
 
 
 def test_production_go_live_needs_only_people(tmp_path, apply_env):

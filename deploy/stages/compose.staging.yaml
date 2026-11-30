@@ -23,6 +23,11 @@
 #   backend.secrets.env    MARKET_AGENT_ADMIN_CAPABILITY_SECRET=..., OPENAI_API_KEY=...
 #   postgres_dsn           the Postgres DSN the trader and the backend share
 #                          (approval store; MARKET_AGENT_POSTGRES_DSN_FILE)
+#   safety_state.key, halt_control.key   >= 32 random bytes (shared-halt HMAC, halt-helper HMAC)
+#   redis_users.acl        Redis ACL file (deploy/docker/redis/users.acl.example)      owner 999
+#   redis_trader_password, redis_backend_password   the ACL users' passwords
+#   redis_healthcheck_password                      owner 999
+#   signer.secrets.env     TRADER_LEASE_REDIS_URL=redis://signer:<password>@redis:6379/1 owner 10002
 #
 # Roll back without a redeploy:
 #   docker compose exec backend python scripts/release/promote.py rollback <version> \
@@ -49,6 +54,7 @@ x-staging-env: &staging-env
   TRADER_LEASE_BACKEND: redis
   TRADER_LEASE_REDIS_URL: redis://redis:6379/1
   TRADER_REQUIRE_LEASE: "true"
+  SAFETY_STATE_KEY_FILE: /run/secrets/safety_state_key
   ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
   ORDER_JOURNAL_KEY_FILE: /run/secrets/order_journal_key
   ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
@@ -94,8 +100,13 @@ services:
       ENABLE_LIVE_TRADING: "true"
       SECURITY_POLICY_PRESET: testnet
       TRADER_LEASE_BACKEND: redis
-      TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+      # From secrets/signer.secrets.env (the signer's own ACL user).
+      TRADER_LEASE_REDIS_URL: !reset null
       TRADER_REQUIRE_LEASE: "true"
+    env_file:
+      - path: ./secrets/signer.secrets.env
+        required: false
+    networks: [internal]
     depends_on:
       redis:
         condition: service_healthy
@@ -112,11 +123,17 @@ services:
       <<: *staging-env
     # No key in the trader: this list replaces the base file's, which mounts
     # hl_api_wallet_key for development.
+      REDIS_USERNAME: trader
+      REDIS_PASSWORD_FILE: /run/secrets/redis_trader_password
+      HALT_CONTROL_KEY_FILE: /run/secrets/halt_control_key
     secrets: !override
       - order_journal_key
       - events_signing_key
       - security_drill_key
       - postgres_dsn
+      - safety_state_key
+      - halt_control_key
+      - redis_trader_password
     volumes:
       - safety:/app/safety
       - signer-socket:/run/agent-trader-signer
@@ -133,6 +150,10 @@ services:
     environment:
       <<: *staging-env
       MARKET_AGENT_API_HOST: 0.0.0.0
+      REDIS_USERNAME: backend
+      REDIS_PASSWORD_FILE: /run/secrets/redis_backend_password
+      # The credentialed URL comes from secrets/backend.secrets.env.
+      MARKET_AGENT_REDIS_URL: !reset null
     env_file:
       - path: ../../.env
         required: false
@@ -144,8 +165,19 @@ services:
       - security_drill_key
       - api_tokens
       - postgres_dsn
+      - safety_state_key
+      - redis_backend_password
     volumes:
       - safety:/app/safety
+
+  redis:
+    # ACL users with passwords, no default user; internal network only.
+    command: ["redis-server", "--appendonly", "yes", "--aclfile", "/run/secrets/redis_users_acl"]
+    secrets:
+      - redis_users_acl
+      - redis_healthcheck_password
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_healthcheck_password)\" redis-cli --user healthcheck ping | grep -q PONG"]
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.119.0
@@ -176,3 +208,15 @@ secrets:
     file: ./secrets/api_tokens.json
   postgres_dsn:
     file: ./secrets/postgres_dsn
+  safety_state_key:
+    file: ./secrets/safety_state.key
+  halt_control_key:
+    file: ./secrets/halt_control.key
+  redis_users_acl:
+    file: ./secrets/redis_users.acl
+  redis_trader_password:
+    file: ./secrets/redis_trader_password
+  redis_backend_password:
+    file: ./secrets/redis_backend_password
+  redis_healthcheck_password:
+    file: ./secrets/redis_healthcheck_password

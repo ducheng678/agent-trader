@@ -56,7 +56,7 @@ import socket
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
 _logger = logging.getLogger("market_agent.execution.lease")
@@ -106,7 +106,7 @@ def lease_key(account_address: str, network: str) -> str:
 @dataclass(frozen=True)
 class LeaseConfig:
     backend: str = ""
-    redis_url: str = ""
+    redis_url: str = field(default="", repr=False)  # may carry the Redis password
     ttl_ms: int = DEFAULT_TTL_MS
     wait_poll_seconds: float = DEFAULT_WAIT_POLL_SECONDS
     required: bool = False
@@ -131,6 +131,13 @@ class LeaseConfig:
             raise LeaseConfigError("TRADER_LEASE_TTL_MS and TRADER_LEASE_WAIT_POLL_SECONDS must be numbers") from None
         if ttl_ms < MIN_TTL_MS:
             raise LeaseConfigError(f"TRADER_LEASE_TTL_MS must be at least {MIN_TTL_MS}")
+        # Review 7: the Redis ACL user and password (owner-only secret file) of this process.
+        from market_agent.execution.key_custody import SecretFileError, redis_url_with_credentials
+
+        try:
+            url = redis_url_with_credentials(url, source)
+        except SecretFileError as exc:
+            raise LeaseConfigError(f"Redis credentials: {exc}") from None
         return cls(backend=backend, redis_url=url, ttl_ms=ttl_ms, wait_poll_seconds=max(0.05, poll),
                    required=_truthy(source.get("TRADER_REQUIRE_LEASE")))
 

@@ -104,8 +104,9 @@ def test_halt_file_and_shared_state_mirror_are_group_readable_not_world(tmp_path
                                halt_path=tmp_path / "standby" / "trading_halt.json",
                                state_path=tmp_path / "standby" / "risk_guard_state.json")
     redis.set(mirror.halt_key, json.dumps({"reason": "halted on the leader", "actor": "operator"}))
-    redis.set(mirror.state_key, json.dumps({"day": "2026-11-29", "day_start_equity_usd": 1000.0,
-                                            "peak_equity_usd": 1200.0}))
+    redis.set(mirror.state_key, mirror.signed(mirror.state_key, {"day": "2026-11-29",
+                                                                 "day_start_equity_usd": 1000.0,
+                                                                 "peak_equity_usd": 1200.0}))
     (tmp_path / "standby").mkdir()
     (tmp_path / "standby" / "risk_guard_state.json").write_text("{}", encoding="utf-8")
     assert mirror.sync()["halt"] == "mirrored_shared_halt"
