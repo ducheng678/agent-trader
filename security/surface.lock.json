@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 133,
   "egress": 26,
-  "env": 599,
+  "env": 601,
   "model": 11,
   "order": 13,
   "route": 41,
-  "secret": 32,
+  "secret": 34,
   "tool": 1,
   "watcher": 19
  },
@@ -1181,6 +1181,9 @@
   "env:MARKET_AGENT_BACKUP_ROOT": [
    "scripts/backup/backup.py"
   ],
+  "env:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN_FILE": [
+   "scripts/backup/restore_drill.py"
+  ],
   "env:MARKET_AGENT_CACHE_MAX_ENTRIES": [
    "market_agent/backend/settings.py"
   ],
@@ -1228,6 +1231,9 @@
   ],
   "env:MARKET_AGENT_EVAL_TREND_DB": [
    "market_agent/evaluation/report.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT": [
+   "market_agent/workflow_session.py"
   ],
   "env:MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT": [
    "deployment/host/bindings.py"
@@ -2593,6 +2599,9 @@
   "secret:MARKET_AGENT_API_TOKEN": [
    "market_agent/backend/settings.py"
   ],
+  "secret:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN": [
+   "scripts/backup/restore_drill.py"
+  ],
   "secret:MARKET_AGENT_EVAL_REPORT_KEY": [
    "market_agent/evaluation/report.py"
   ],
@@ -2619,6 +2628,9 @@
   ],
   "secret:SPGLOBAL_PMI_COOKIE_HEADER": [
    "watchers/spglobal_pmi_watcher.py"
+  ],
+  "secret:TEST_POSTGRES_DSN": [
+   "scripts/backup/restore_drill.py"
   ],
   "secret:TROJANFLARE_SUBSCRIPTION_URLS": [
    "scripts/proxy/render_mihomo_config.py"

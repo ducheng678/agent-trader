@@ -106,7 +106,13 @@ def _host_environment(workdir: Path, source: Mapping[str, str]) -> dict[str, str
     from market_agent.workflow_execution_backend import TRUSTED_KEYS_ENV
 
     env = dict(source)
-    env.setdefault("MARKET_AGENT_HARNESS_EVENT_STORE_PATH", str(workdir / "harness_events.sqlite3"))
+    if not env.get("MARKET_AGENT_HARNESS_EVENT_STORE_PATH") and str(
+            env.get("MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND", "") or "sqlite").strip().lower() == "sqlite":
+        # The offline rehearsal keeps its event store in the scratch workdir:
+        # the explicit single-host SQLite override (REL-04 refuses SQLite in
+        # strict mode otherwise).
+        env["MARKET_AGENT_HARNESS_EVENT_STORE_PATH"] = str(workdir / "harness_events.sqlite3")
+        env.setdefault("MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT", "true")
     if not env.get(SIGNING_KEY_FILE_ENV):
         key_id = "host-rsa-staging-run"
         key_path, trusted_path = write_key_pair(workdir / "keys", key_id)

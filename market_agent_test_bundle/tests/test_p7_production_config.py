@@ -383,3 +383,98 @@ def test_every_stage_names_an_approval_store(overlay, tmp_path, apply_env, monke
         env["WORKFLOW_APPROVAL_DATABASE_PATH"] = str(tmp_path / "approvals.sqlite3")
         apply_env(env)
         assert isinstance(store_from_environment(env), SqliteApprovalStore)
+
+
+# --------------------------------------------------------------------------- Phase 7 stores (review 7, M3)
+
+SYSTEMD = ROOT / "deploy" / "systemd"
+
+
+def _never_connect() -> object:
+    raise RuntimeError("the test never connects to Postgres")
+
+
+@pytest.mark.parametrize("overlay", ["staging", "production"])
+def test_strict_stages_turn_on_the_phase7_stores(overlay, tmp_path, apply_env):
+    """Redis event bus, Postgres Harness event store and the named signer journal in every strict stage."""
+    from market_agent.ingest import event_bus
+    from market_agent.security.environment import is_strict
+    from market_agent.workflow_session import PostgresHarnessEventStore, harness_event_store_from_environment
+
+    stage = parse_env_file(STAGES / f"{overlay}.env")
+    for name in ("EVENT_BUS_BACKEND", "MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND", "SIGNER_JOURNAL_PATH"):
+        assert stage.get(name), f"{overlay}.env must set {name} itself"
+    env = build_environment(overlay, tmp_path)
+    apply_env(env)
+    assert is_strict(env)
+    assert event_bus.resolve_backend(env) == "redis"
+    assert env["MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND"] == "postgres"
+    assert "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT" not in env
+    import market_agent.workflow_session as workflow_session
+
+    created: List[object] = []
+    original = workflow_session.PostgresHarnessEventStore.__init__
+
+    def record(self, factory, *args, **kwargs):  # no database in the test: record the choice only
+        created.append(factory)
+
+    workflow_session.PostgresHarnessEventStore.__init__ = record  # type: ignore[method-assign]
+    try:
+        store = harness_event_store_from_environment(env, connection_factory=_never_connect)
+    finally:
+        workflow_session.PostgresHarnessEventStore.__init__ = original  # type: ignore[method-assign]
+    assert isinstance(store, PostgresHarnessEventStore) and created == [_never_connect]
+    # The same files with SQLite are refused in strict mode (REL-04).
+    with pytest.raises(ValueError, match="refused in strict mode"):
+        harness_event_store_from_environment({**env, "MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND": "sqlite"})
+    assert env["SIGNER_JOURNAL_PATH"].endswith("signer-journal.jsonl")
+
+
+def test_production_example_sets_the_phase7_stores():
+    example = parse_env_file(EXAMPLE)
+    assert example["EVENT_BUS_BACKEND"] == "redis"
+    assert example["MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND"] == "postgres"
+    assert example["SIGNER_JOURNAL_PATH"] == "/var/lib/agent-trader-signer/signer-journal.jsonl"
+    # The signer unit writes exactly that journal.
+    signer_unit = (SYSTEMD / "agent-trader-signer.service").read_text(encoding="utf-8")
+    assert f"ORDER_JOURNAL_PATH={example['SIGNER_JOURNAL_PATH']}" in signer_unit
+
+
+def test_production_signs_with_a_production_key_id(tmp_path, apply_env):
+    from deployment.host.signers import SignerConfigurationError, signer_from_environment
+
+    for path in (EXAMPLE, STAGES / "production.env"):
+        values = parse_env_file(path)
+        for name in ("MARKET_AGENT_HARNESS_SIGNING_KEY_ID", "MARKET_AGENT_HARNESS_SIGNING_KEY_FILE"):
+            assert "staging" not in values.get(name, "").lower(), (path.name, name)
+    env = build_environment("production", tmp_path)
+    assert env["MARKET_AGENT_HARNESS_SIGNING_KEY_ID"] == "host-rsa-production-1"
+    # Strict production refuses the staging key id before it even opens the key file.
+    staged = {**env, "MARKET_AGENT_HARNESS_SIGNING_KEY_ID": "host-rsa-staging-1"}
+    apply_env(staged)
+    with pytest.raises(SignerConfigurationError, match="staging"):
+        signer_from_environment(staged)
+
+
+def test_signer_journal_is_shipped_and_backed_up_by_the_signer_user():
+    service = (SYSTEMD / "agent-trader-signer-journal-ship.service").read_text(encoding="utf-8")
+    timer = (SYSTEMD / "agent-trader-signer-journal-ship.timer").read_text(encoding="utf-8")
+    signer_unit = (SYSTEMD / "agent-trader-signer.service").read_text(encoding="utf-8")
+    user = re.search(r"^User=(\S+)", signer_unit, re.M).group(1)
+    assert re.search(rf"^User={re.escape(user)}$", service, re.M), "ship unit runs as the signer user"
+    assert "StateDirectoryMode=0700" in signer_unit  # why it must
+    assert "journal ship --journal signer" in service
+    assert "journal verify --journal signer --require-anchor" in service
+    # Same off-host sink as the order journal (ORDER_JOURNAL_SHIP_DIR / _URL from agent-trader.env).
+    assert "EnvironmentFile=/etc/agent-trader/agent-trader.env" in service
+    assert "ORDER_JOURNAL_SHIP_DIR" in service and "/srv/agent-trader-journal-ship" in service
+    journal_unit = (SYSTEMD / "agent-trader-journal.service").read_text(encoding="utf-8")
+    assert re.search(r"ReadWritePaths=.*/srv/agent-trader-journal-ship", journal_unit)
+    assert "LoadCredential=signer_journal_key:" in service
+    assert "SIGNER_JOURNAL_KEY_FILE=%d/signer_journal_key" in service
+    assert "scripts/backup/backup.py --only signer_journal" in service
+    assert "OnUnitActiveSec=5min" in timer and "WantedBy=timers.target" in timer
+    # The agent-trader units leave the signer journal alone (they cannot read it).
+    assert "--journal orders" in journal_unit
+    backup_unit = (SYSTEMD / "agent-trader-backup.service").read_text(encoding="utf-8")
+    assert re.search(r"^UnsetEnvironment=.*\bSIGNER_JOURNAL_PATH\b", backup_unit, re.M)

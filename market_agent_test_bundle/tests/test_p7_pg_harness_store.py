@@ -238,7 +238,7 @@ def test_edited_migration_fails_closed(tmp_path, monkeypatch):
 
 def test_store_selection_never_falls_back(tmp_path):
     sqlite_store = harness_event_store_from_environment(
-        {"MARKET_AGENT_HARNESS_EVENT_STORE_PATH": str(tmp_path / "h.sqlite3")})
+        {"MARKET_AGENT_ENVIRONMENT": "development", "MARKET_AGENT_HARNESS_EVENT_STORE_PATH": str(tmp_path / "h.sqlite3")})
     assert isinstance(sqlite_store, SQLiteHarnessEventStore)
     with pytest.raises(ValueError, match="MARKET_AGENT_POSTGRES_DSN"):
         harness_event_store_from_environment({"MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND": "postgres"})

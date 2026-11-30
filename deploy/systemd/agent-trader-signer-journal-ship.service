@@ -1,0 +1,91 @@
+# agent-trader signer journal: ship new entries off-host, verify the chain
+# against the shipped copy, and back the journal up (SEC-06, REL-04).
+# Started by agent-trader-signer-journal-ship.timer.
+#
+# Runs as the SIGNER user: the signer's StateDirectory
+# (/var/lib/agent-trader-signer, mode 0700) holds the journal, its anchor and
+# its ship cursor, and no other user can read it. agent-trader-journal.service
+# and agent-trader-backup.service (user agent-trader) therefore leave the
+# signer journal to this unit (`--journal orders`, and
+# UnsetEnvironment=SIGNER_JOURNAL_PATH).
+#
+# Off-host sink: the same as the order journal (ORDER_JOURNAL_SHIP_DIR or
+# ORDER_JOURNAL_SHIP_URL in agent-trader.env; SIGNER_JOURNAL_SHIP_DIR/_URL
+# override), file signer-journal.jsonl next to the order journal copy. The
+# directory sink must be writable by this user as well:
+#   install -d -o agent-trader -g agent-trader-sign -m 2770 /srv/agent-trader-journal-ship
+#
+# Backup step (at most once every 24 hours; the other runs skip it): an encrypted archive of the signer journal with its anchor and
+# ship cursor in /var/lib/agent-trader-signer-backup (StateDirectory,
+# owner-only; copy it off the host with the agent-trader archives). Strict
+# mode refuses a clear-text archive: MARKET_AGENT_BACKUP_ENCRYPTION and
+# MARKET_AGENT_BACKUP_RECIPIENT come from agent-trader.env. Restore with
+# scripts/backup/restore.py <archive> --signer-journal-key-file <key>.
+#
+# Exit status != 0 (any step failed) marks the unit failed; alert on it as on
+# agent-trader-journal.service.
+#
+#   sudo install -m 0644 deploy/systemd/agent-trader-signer-journal-ship.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-signer-journal-ship.timer
+
+[Unit]
+Description=agent-trader signer journal ship, verify and backup (as the signer user)
+Documentation=file:///opt/agent-trader/deploy/README.md
+After=agent-trader-signer.service
+
+[Service]
+Type=oneshot
+User=agent-trader-signer
+Group=agent-trader-sign
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+# Nothing of the trader's: no trading key, no database credentials.
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY MARKET_AGENT_POSTGRES_DSN MARKET_AGENT_POSTGRES_DSN_FILE
+# The signer journal's HMAC key (the signer's own credential, never the
+# Hyperliquid key); %d expands to the credentials directory. The journal
+# paths are pinned on the ExecStart line with env(1), because
+# EnvironmentFile= overrides Environment=.
+LoadCredential=signer_journal_key:/etc/agent-trader/credentials/signer_journal.key
+StateDirectory=agent-trader-signer-backup
+StateDirectoryMode=0700
+Environment=MARKET_AGENT_BACKUP_ROOT=/var/lib/agent-trader-signer-backup
+# Ship first (new entries are evidence even when verify then fails), then
+# verify against the shipped copy, then back up; the unit fails if any fails.
+ExecStart=/usr/bin/env SIGNER_JOURNAL_PATH=/var/lib/agent-trader-signer/signer-journal.jsonl SIGNER_JOURNAL_ANCHOR_PATH=/var/lib/agent-trader-signer/signer-journal.anchor SIGNER_JOURNAL_KEY_FILE=%d/signer_journal_key /bin/sh -c 'rc=0; \
+  against="$${SIGNER_JOURNAL_SHIP_DIR:-$$ORDER_JOURNAL_SHIP_DIR}"; \
+  /opt/agent-trader/.venv/bin/python -m market_agent.execution journal ship --journal signer || rc=1; \
+  /opt/agent-trader/.venv/bin/python -m market_agent.execution journal verify --journal signer --require-anchor \
+    $${against:+--against "$$against"} || rc=1; \
+  /opt/agent-trader/.venv/bin/python scripts/backup/backup.py --only signer_journal --runtime-dir "" \
+    --backup-root /var/lib/agent-trader-signer-backup --every-hours 24 --keep 30 || rc=1; \
+  exit $$rc'
+TimeoutStartSec=600
+Nice=10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agent-trader-signer -/srv/agent-trader-journal-ship
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

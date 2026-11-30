@@ -7,9 +7,16 @@
 # What it captures and how to restore: scripts/backup/backup.py and
 # scripts/backup/restore.py. The archives land in /var/lib/agent-trader-backup
 # (owner-only); copy them off the host (object storage with retention, or a
-# backup host pulling with rsync). Encrypt them: set
-# MARKET_AGENT_BACKUP_ENCRYPTION=age and MARKET_AGENT_BACKUP_RECIPIENT=age1...
-# (public key only on this host; keep the identity offline) in the env file.
+# backup host pulling with rsync). Strict mode (production, staging) refuses
+# a clear-text archive: set MARKET_AGENT_BACKUP_ENCRYPTION=age and
+# MARKET_AGENT_BACKUP_RECIPIENT=age1... (public key only on this host; keep
+# the identity offline) in the env file. The verification restore below runs
+# only when MARKET_AGENT_BACKUP_IDENTITY_FILE is set on this host; otherwise
+# run the drill where the identity is.
+#
+# Included: every SQLite store, the order journal, the outcomes, the safety
+# directory (risk guard state with the peak and day-start equity, the halt
+# file), RISK_SESSION_STATE_PATH and the Postgres dump.
 #
 # The verification step is not an exit-gate drill record. For the record
 # (section 12.1, "a restore from backup has been performed") an operator runs
@@ -18,8 +25,9 @@
 #     scripts/backup/restore_drill.py --latest --operator <you> \
 #     --backup-root /var/lib/agent-trader-backup
 #
-# The signer journal (SIGNER_JOURNAL_PATH) is included when this user can read
-# it; otherwise the backup fails rather than silently skipping it.
+# The signer journal is NOT included here: it sits in the signer's 0700 state
+# directory, so agent-trader-signer-journal-ship.service backs it up as the
+# signer user (UnsetEnvironment=SIGNER_JOURNAL_PATH below).
 #
 # Without systemd, the same job from cron (daily at 02:17, as the trader's user):
 #   17 2 * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
@@ -41,12 +49,14 @@ EnvironmentFile=-/etc/agent-trader/stage.env
 Environment=PYTHONUNBUFFERED=1
 Environment=LOG_FORMAT=json
 Environment=MARKET_AGENT_BACKUP_ROOT=/var/lib/agent-trader-backup
-UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY SIGNER_JOURNAL_PATH
 StateDirectory=agent-trader-backup
 StateDirectoryMode=0700
 ExecStart=/opt/agent-trader/.venv/bin/python scripts/backup/backup.py --backup-root /var/lib/agent-trader-backup
-ExecStart=/opt/agent-trader/.venv/bin/python scripts/backup/restore_drill.py --latest \
-  --backup-root /var/lib/agent-trader-backup --evidence-dir /opt/agent-trader/runtime/drills/evidence
+ExecStart=/bin/sh -c 'if [ -z "$${MARKET_AGENT_BACKUP_IDENTITY_FILE}" ]; then \
+  echo "no MARKET_AGENT_BACKUP_IDENTITY_FILE on this host: verification restore skipped (run restore_drill.py where the identity is)"; exit 0; fi; \
+  exec /opt/agent-trader/.venv/bin/python scripts/backup/restore_drill.py --latest \
+  --backup-root /var/lib/agent-trader-backup --evidence-dir /opt/agent-trader/runtime/drills/evidence'
 TimeoutStartSec=3600
 Nice=10
 IOSchedulingClass=idle

@@ -267,6 +267,16 @@ going live, a running signer.
   `runtime/` (0750 agent-trader:agent-trader). Its own key path and journal
   are set on its `ExecStart` lines, so `agent-trader.env` cannot redirect
   them. The notes below on `LoadCredential=` now apply to the signer unit.
+* **Signer journal (SEC-06, REL-04).** The signer journal sits in the
+  signer's 0700 `StateDirectory`, which no other user can read, so
+  `agent-trader-journal.service` ships only the order journal
+  (`--journal orders`) and `agent-trader-backup.service` runs without
+  `SIGNER_JOURNAL_PATH`. `agent-trader-signer-journal-ship.{service,timer}`
+  runs as `agent-trader-signer` every 5 minutes: it ships the signer journal
+  to the same off-host sink (`ORDER_JOURNAL_SHIP_DIR` / `_URL`; make the
+  directory `agent-trader:agent-trader-sign 2770`), verifies it against the
+  shipped copy, and once a day writes an encrypted backup of it to
+  `/var/lib/agent-trader-signer-backup`.
 * `LoadCredential=` copies the key into a private credentials directory
   (`$CREDENTIALS_DIRECTORY`, `%d` in the unit) that only this service can read,
   and `HL_SECRET_KEY_FILE` points there. Do not set `HL_SECRET_KEY` or
@@ -324,8 +334,13 @@ go-live policy release) are overlays on `compose.yaml` and need Docker Compose
   `.env.edge.example`).
 * **Lease, journal, events:** Redis lease with `TRADER_REQUIRE_LEASE=true`,
   signed journal shipped to the `journal-ship` volume
-  (`docker compose exec trader python -m market_agent.execution journal ship`),
-  signed event bus, drill key, incident database.
+  (`docker compose exec trader python -m market_agent.execution journal ship --journal orders`;
+  the `signer-journal-ship` service ships the signer journal there as the
+  signer user every 5 minutes), signed event bus on the Redis stream
+  (`EVENT_BUS_BACKEND=redis`), the Harness event store in Postgres, drill
+  key, incident database. The `journal-ship` volume is
+  `agent:agent-trader-sign 2770` in the image; a volume created by an older
+  image keeps its old mode (`chmod 2770` it once).
 
 ## Monitoring and edge
 

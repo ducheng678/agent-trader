@@ -77,10 +77,49 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  # SEC-06: ships the signer journal (and verifies it against the shipped
+  # copy) every 5 minutes. It runs as the signer user because only that
+  # user can read the signer-state volume; it holds the journal's HMAC key,
+  # never the Hyperliquid key, and needs no network.
+  signer-journal-ship:
+    image: ${AGENT_TRADER_IMAGE:-agent-trader:dev}
+    user: signer
+    init: true
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - >-
+        while :; do
+        python -m market_agent.execution journal ship --journal signer;
+        python -m market_agent.execution journal verify --journal signer --require-anchor --against /app/journal-ship
+        || echo '{"event":"signer_journal_verify_failed"}' >&2;
+        sleep 300;
+        done
+    environment:
+      SIGNER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
+      SIGNER_JOURNAL_ANCHOR_PATH: /var/lib/agent-trader-signer/signer-journal.anchor
+      SIGNER_JOURNAL_KEY_FILE: /run/secrets/signer_journal_key
+      SIGNER_JOURNAL_SHIP_DIR: /app/journal-ship
+      LOG_FORMAT: json
+    secrets:
+      - signer_journal_key
+    volumes:
+      - signer-state:/var/lib/agent-trader-signer
+      - journal-ship:/app/journal-ship
+    restart: unless-stopped
+
 volumes:
   signer-socket:
   signer-state:
   safety:
+  journal-ship:
 
 secrets:
   hl_api_wallet_key:

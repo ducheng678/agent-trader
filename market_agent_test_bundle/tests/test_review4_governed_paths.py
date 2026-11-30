@@ -381,6 +381,7 @@ def _bindings(key_dir: Path, tmp_path: Path):
         "MARKET_AGENT_HARNESS_SIGNING_KEY_ID": "host-rsa-governed-1",
         "MARKET_AGENT_HARNESS_TRUSTED_KEYS": str(key_dir / "trusted_keys.json"),
         "MARKET_AGENT_HARNESS_EVENT_STORE_PATH": str(tmp_path / "events.sqlite3"),
+        "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT": "true",  # single-host test rig (REL-04)
     }
     execution_backend.install_trusted_keys_from_environment(env)
     signer = FileKeyReceiptSigner(key_dir / "host-rsa-governed-1.key", "host-rsa-governed-1", env={})

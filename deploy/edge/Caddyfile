@@ -76,7 +76,14 @@
 				redir * /oauth2/sign_in?rd={scheme}://{host}{uri}
 			}
 		}
-		reverse_proxy {$WEB_TRADE_UPSTREAM:web_trade:8787}
+		# web_trade believes the identity and X-Forwarded-For only from this
+		# proxy (WEB_TRADE_TRUSTED_PROXIES). forward_auth replaced the
+		# X-Auth-Request-* headers with oauth2-proxy's; drop the one it does
+		# not set so a client cannot supply it, and let Caddy write
+		# X-Forwarded-For itself (no trusted_proxies: client values discarded).
+		reverse_proxy {$WEB_TRADE_UPSTREAM:web_trade:8787} {
+			header_up -X-Forwarded-Email
+		}
 	}
 
 	log {

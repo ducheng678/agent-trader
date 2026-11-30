@@ -60,6 +60,11 @@ x-staging-env: &staging-env
   ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
   ORDER_JOURNAL_SHIP_DIR: /app/journal-ship
   EVENTS_SIGNING_KEY_FILE: /run/secrets/events_signing_key
+  EVENT_BUS_BACKEND: redis
+  MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND: postgres
+  # Names the signer's journal (signer-state volume); only the
+  # signer-journal-ship service, running as the signer user, reads it.
+  SIGNER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
   SECURITY_DRILL_KEY_FILE: /run/secrets/security_drill_key
   SECURITY_DRILL_REGISTRY_PATH: /app/runtime/security/drills.json
   SECURITY_DRILL_GATEWAY_LOG: /app/runtime/security/drill_gateway.jsonl
@@ -111,6 +116,18 @@ services:
       redis:
         condition: service_healthy
 
+  # SEC-06: the signer journal, shipped (and verified) every 5 minutes as the
+  # signer user to the same journal-ship volume as the order journal.
+  signer-journal-ship:
+    extends:
+      file: ../docker/signer.compose.yaml
+      service: signer-journal-ship
+    environment:
+      MARKET_AGENT_ENVIRONMENT: staging
+    depends_on:
+      signer:
+        condition: service_healthy
+
   watchers:
     environment:
       <<: *staging-env
@@ -137,8 +154,9 @@ services:
     volumes:
       - safety:/app/safety
       - signer-socket:/run/agent-trader-signer
-      # `journal ship` (docker compose exec trader python -m
-      # market_agent.execution journal ship) copies the journal here.
+      # `journal ship --journal orders` (docker compose exec trader python -m
+      # market_agent.execution journal ship --journal orders) copies the
+      # journal here; the signer journal is shipped by signer-journal-ship.
       - journal-ship:/app/journal-ship
     depends_on:
       signer:

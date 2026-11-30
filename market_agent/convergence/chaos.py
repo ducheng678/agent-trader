@@ -752,6 +752,8 @@ def harness_bindings(workdir: Path) -> Iterator[Any]:
         "MARKET_AGENT_HARNESS_SIGNING_KEY_ID": key_id,
         "MARKET_AGENT_HARNESS_TRUSTED_KEYS": str(key_dir / "trusted_keys.json"),
         "MARKET_AGENT_HARNESS_EVENT_STORE_PATH": str(workdir / "harness-events.sqlite3"),
+        # A single-host chaos rig in a scratch directory: the explicit SQLite override (REL-04).
+        "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT": "true",
     }
     saved = (execution_backend._PINNED_PUBLIC_KEYS, execution_backend._EXPECTED_TRUST_CONFIG_DIGEST)
     try:
