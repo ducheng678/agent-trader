@@ -1,0 +1,86 @@
+{
+  "cases": {
+    "passive-event-no-trade": {
+      "decision_planner": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "trigger-event",
+          "trade-symbol-context"
+        ],
+        "result": {
+          "action": "no_trade",
+          "conflict_codes": [],
+          "decision_confidence": 0.4,
+          "entry_price": null,
+          "execute_now": false,
+          "knowledge_status": "known",
+          "selected_setup": null,
+          "stop_price": null,
+          "uncertainty_reason": null
+        }
+      },
+      "event_filter": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "trigger-event"
+        ],
+        "result": {
+          "impact_confidence": 0.8,
+          "knowledge_status": "known",
+          "material_change": true,
+          "reason_codes": [
+            "etf_flow"
+          ],
+          "relevance": "relevant",
+          "uncertainty_reason": null
+        }
+      },
+      "fundamental": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "recent-event-000"
+        ],
+        "result": {
+          "action": "no_trade",
+          "contradicting_factors": [],
+          "direction_confidence": 0.3,
+          "event_alignment": "weakens",
+          "knowledge_status": "known",
+          "primary_driver": "The inflow is already priced in",
+          "supporting_factors": [],
+          "uncertainty_reason": null
+        }
+      },
+      "technical": {
+        "conclusion": "supported",
+        "evidence_refs": [
+          "trade-symbol-context"
+        ],
+        "result": {
+          "current_price": 100000.0,
+          "data_quality": "good",
+          "extension_state": "balanced",
+          "knowledge_status": "known",
+          "long_setup": {
+            "candidate_condition": "hold above the stop",
+            "confidence": 0.8,
+            "entry_price": 100000.0,
+            "observation_high": 102000.0,
+            "observation_low": 98000.0,
+            "stop_price": 98000.0,
+            "viable": true
+          },
+          "market_regime": "uptrend",
+          "short_setup": {
+            "confidence": 0.1,
+            "viable": false
+          },
+          "uncertainty_reason": null
+        }
+      }
+    }
+  },
+  "comment": "Scripted model responses for python -m deployment.host.staging_run. Evidence refs are the workflow context source IDs the production context builder assigns (trigger-event, recent-event-NNN, trade-symbol-context).",
+  "defaults": {},
+  "schema_version": "scripted-responses-v1"
+}

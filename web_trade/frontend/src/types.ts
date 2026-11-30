@@ -136,4 +136,5 @@ export type OrderPayload = {
   reduce_only?: boolean;
   close_all?: boolean;
   position_action?: 'open' | 'reverse';
+  stop_price?: number;
 };

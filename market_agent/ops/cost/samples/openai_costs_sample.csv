@@ -1,0 +1,8 @@
+# SAMPLE ONLY - synthetic rows in the shape of a daily cost export (one row per day and line item). Not a real invoice.
+date,line_item,project_id,cost,currency
+2026-11-27,"gpt-5.4-2026-03-05, input",proj_sample,0.42,usd
+2026-11-27,"gpt-5.4-2026-03-05, output",proj_sample,0.78,usd
+2026-11-27,"gpt-5.4-mini, input",proj_sample,0.05,usd
+2026-11-27,"gpt-5.4-mini, output",proj_sample,0.07,usd
+2026-11-28,"gpt-5.4, input",proj_sample,0.90,usd
+2026-11-28,"gpt-5.4, output",proj_sample,1.10,usd

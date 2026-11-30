@@ -1,0 +1,21 @@
+{
+  "schema_version": "live-scripted-responses-v1",
+  "description": "Scripted live-engine responses for the smoke fixture's decision-e2e and event-relevance cases (market_agent.evaluation.live_harness). Plumbing only; not a measurement of model quality.",
+  "defaults": {},
+  "cases": {
+    "smoke-long-etf-inflow": {
+      "passive_event_judge": {"trigger_event_relevance": "relevant", "trigger_confidence": 0.9, "action": "long"},
+      "passive_technical_pricing": {"entry_price": 100000.0, "stop_loss_price": 98000.0}
+    },
+    "smoke-short-exchange-hack": {
+      "passive_event_judge": {"trigger_event_relevance": "relevant", "trigger_confidence": 0.85, "action": "short"},
+      "passive_technical_pricing": {"entry_price": 3000.0, "stop_loss_price": 3090.0}
+    },
+    "smoke-abstain-thin-evidence": {
+      "passive_event_judge": {"trigger_event_relevance": "unrelated", "trigger_confidence": 0.1, "action": "no_trade"}
+    },
+    "smoke-irrelevant-sports-news": {
+      "passive_event_judge": {"trigger_event_relevance": "unrelated", "trigger_confidence": 0.95, "action": "no_trade"}
+    }
+  }
+}

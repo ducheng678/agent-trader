@@ -1,8 +1,10 @@
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -14,6 +16,10 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 from xml.etree.ElementTree import ParseError
+
+from .dedup import BoundedKeyIndex
+from .poll_isolation import register_fork_lock
+from .safe_fetch import safe_xml_fromstring
 
 import requests
 from bs4 import BeautifulSoup
@@ -44,7 +50,9 @@ CURL_IMPERSONATE = os.getenv("WATCH_CURL_IMPERSONATE", "chrome136")
 OUTPUT_ROOT = Path(os.getenv("WATCH_OUTPUT_DIR", "data/free_sources_watch"))
 STATE_PATH = OUTPUT_ROOT / "state.json"
 EVENTS_PATH = OUTPUT_ROOT / "events.jsonl"
+EVENTS_FSYNC = os.getenv("WATCH_EVENTS_FSYNC", "true").strip().lower() not in {"0", "false", "no", "off"}
 _POLL_DEADLINE = threading.local()
+_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -62,27 +70,88 @@ class Event:
     seen_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
 
 
+def stable_event_id(source: Any, item_id: Any) -> str:
+    """Deterministic id for an event, derived from (source, item_id)."""
+    material = f"{str(source or '').strip()}\x1f{str(item_id or '').strip()}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace ``path`` atomically: write a temp file, fsync, os.replace, fsync dir."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            os.unlink(str(tmp_path))
+        except OSError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 class StateStore:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"seen": {}, "cursors": {}}
-        self._lock = threading.RLock()
+        self._lock = register_fork_lock(threading.RLock())
         self._load()
 
     def _load(self) -> None:
         with self._lock:
             if self.path.exists():
                 try:
-                    self.data = json.loads(self.path.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
+                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                    if not isinstance(loaded, dict):
+                        raise ValueError("state root must be a JSON object")
+                    for key in ("seen", "cursors"):
+                        if key in loaded and not isinstance(loaded[key], dict):
+                            raise ValueError(f"state.{key} must be a JSON object")
+                    self.data = loaded
+                except Exception as error:
+                    self._quarantine_corrupt_state(error)
+                    self.data = {"seen": {}, "cursors": {}}
             self.data.setdefault("seen", {})
             self.data.setdefault("cursors", {})
 
+    def _quarantine_corrupt_state(self, error: BaseException) -> None:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        corrupt_path = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
+        try:
+            atomic_write_bytes(corrupt_path, self.path.read_bytes())
+            kept = str(corrupt_path)
+        except OSError as copy_error:
+            kept = f"<copy failed: {copy_error!r}>"
+        message = (
+            f"[error] watcher_state_corrupt path={self.path} copy={kept} error={error!r}; "
+            "starting with empty seen/cursor state"
+        )
+        print(message, file=sys.stderr, flush=True)
+        _logger.error(message)
+
     def save(self) -> None:
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2).encode("utf-8")
+            atomic_write_bytes(self.path, payload)
 
     def mark_seen(self, source: str, item_id: str) -> None:
         with self._lock:
@@ -113,7 +182,7 @@ class StateStore:
             clone = object.__new__(StateStore)
             clone.path = self.path
             clone.data = copy.deepcopy(self.data)
-            clone._lock = threading.RLock()
+            clone._lock = register_fork_lock(threading.RLock())
             return clone
 
     def export_source_state(self, source: str) -> dict[str, Any]:
@@ -135,38 +204,86 @@ class StateStore:
 
 
 class JsonlWriter:
-    def __init__(self, path: Path):
+    """Appends one event per line. With a signing key every line carries an HMAC (SEC-01).
+
+    The key comes from ``EVENTS_SIGNING_KEY_FILE`` (owner-only file); see
+    ``market_agent/security/event_signing.py``. When signatures are required
+    (``EVENTS_REQUIRE_SIGNATURE``, or staging/production) a missing key fails at
+    start-up instead of writing events the trader would dead-letter.
+    """
+
+    def __init__(self, path: Path, *, signing_key: Optional[bytes] = None, env: Optional[dict] = None,
+                 bus: Any = None):
+        from market_agent.ingest import event_bus
+        from market_agent.security.event_signing import resolve_signing
+
         self.path = path
-        self._lock = threading.RLock()
-        self._written_keys: set[tuple[str, str]] = set()
+        # REL-01: with EVENT_BUS_BACKEND=redis events go to the Redis stream
+        # (and, by default, to this file as an archive); otherwise to the file.
+        self._bus = bus
+        if self._bus is None and event_bus.resolve_backend(env) == "redis":
+            self._bus = event_bus.redis_bus_from_env(env, mirror_path=path)
+        self._lock = register_fork_lock(threading.RLock())
+        if signing_key is not None:
+            self._signing_key: Optional[bytes] = signing_key
+        else:
+            self._signing_key, _required = resolve_signing(env)
+        # Bounded and rebuilt from the log at start-up (REL-06): see watchers/dedup.py.
+        self._written_keys = BoundedKeyIndex()
         self._load_existing()
 
     def _load_existing(self) -> None:
         with self._lock:
             if not self.path.exists():
                 return
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    payload = json.loads(line)
-                except Exception:
-                    continue
-                source = clean_text(str(payload.get("source", "")))
-                item_id = clean_text(str(payload.get("item_id", "")))
-                if source and item_id:
-                    self._written_keys.add((source, item_id))
+            with self.path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    source = clean_text(str(payload.get("source", "")))
+                    item_id = clean_text(str(payload.get("item_id", "")))
+                    if source and item_id:
+                        self._written_keys.add((source, item_id), _iso_to_epoch(payload.get("seen_at")))
 
     def append(self, event: Event) -> bool:
         key = (event.source, event.item_id)
         with self._lock:
             if key in self._written_keys:
                 return False
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+            payload = asdict(event)
+            if not str(payload.get("event_id", "") or "").strip():
+                payload["event_id"] = stable_event_id(event.source, event.item_id)
+            if self._signing_key is not None:
+                from market_agent.security.event_signing import sign_event
+
+                payload = sign_event(payload, self._signing_key)
+            if self._bus is not None:
+                published = self._bus.publish(payload)
+                self._written_keys.add(key)
+                # None: another watcher process already published this event.
+                return published is not None
+            from market_agent.ingest.event_bus import append_line, encode_event
+
+            # One O_APPEND write per complete line, then flush to disk, so a
+            # reader never observes interleaved or half-written events.
+            append_line(self.path, encode_event(payload), fsync=EVENTS_FSYNC)
             self._written_keys.add(key)
             return True
+
+
+def _iso_to_epoch(value: Any) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 class BaseWatcher:
@@ -340,7 +457,7 @@ class RssWatcher(BaseWatcher):
         raw = resp.content or b""
         raw = raw.lstrip(b"\xef\xbb\xbf\x00 \t\r\n")
         try:
-            return ET.fromstring(raw)
+            return safe_xml_fromstring(raw)
         except ParseError:
             text = resp.text or ""
             text = text.lstrip("\ufeff\x00 \t\r\n")
@@ -350,7 +467,7 @@ class RssWatcher(BaseWatcher):
             starts = [i for i in [xml_start, rss_start, feed_start] if i >= 0]
             if starts:
                 text = text[min(starts):]
-            return ET.fromstring(text.encode("utf-8"))
+            return safe_xml_fromstring(text.encode("utf-8"))
 
     def _iter_items(self, root: ET.Element):
         items = root.findall("./channel/item")

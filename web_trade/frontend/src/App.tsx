@@ -2362,6 +2362,7 @@ function OrderTicket({
   const [sizeDraft, setSizeDraft] = useState('');
   const [leverage, setLeverage] = useState(1);
   const [limitPrice, setLimitPrice] = useState('');
+  const [stopPrice, setStopPrice] = useState('');
   const [reduceOnly, setReduceOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -2420,7 +2421,9 @@ function OrderTicket({
         margin_usd: Number(margin || 0),
         leverage,
         limit_price: orderType === 'limit' ? Number(limitPrice || 0) : 0,
-        reduce_only: reduceOnly
+        reduce_only: reduceOnly,
+        // A risk-increasing order carries its planned stop; strict mode refuses one without it.
+        stop_price: reduceOnly ? 0 : Number(stopPrice || 0)
       });
       if (result.accepted === false) {
         const rejectedMessage = operationFailureMessage(result, 'Order rejected');
@@ -2528,6 +2531,19 @@ function OrderTicket({
             placeholder="0.00"
             value={limitPrice}
             onChange={(event) => setLimitPrice(event.target.value)}
+          />
+        </label>
+      )}
+      {!reduceOnly && (
+        <label>
+          Stop Price
+          <input
+            type="number"
+            min="0"
+            step="0.000001"
+            placeholder="0.00"
+            value={stopPrice}
+            onChange={(event) => setStopPrice(event.target.value)}
           />
         </label>
       )}
@@ -2852,13 +2868,17 @@ function PositionsTable({
   positions: Position[];
   token: string;
   account: Account | null;
-  onTradeAction: (position: Position, action: PositionTradeAction) => void;
+  onTradeAction: (position: Position, action: PositionTradeAction, stopPrice?: number) => void;
   onSelectMarket: (symbol: string) => void;
   onPositionUpdated: (position: Position) => void;
   onNotify: NotifyHandler;
   refresh: RefreshHandler;
 }) {
   const [modal, setModal] = useState<{ direction: 'add' | 'remove'; position: Position; limits: MarginLimits } | null>(null);
+  // SAFE-01: Reverse and a leverage change open a new position; its stop-loss
+  // is placed on the exchange right after the fill (required in strict mode).
+  const [stopInputs, setStopInputs] = useState<Record<string, string>>({});
+  const stopFor = (symbol: string) => Math.max(0, Number(stopInputs[symbol] || 0) || 0);
   const [tpslPosition, setTpslPosition] = useState<Position | null>(null);
   const [leverageBusy, setLeverageBusy] = useState('');
   const [leverageError, setLeverageError] = useState<{ symbol: string; message: string } | null>(null);
@@ -2893,7 +2913,7 @@ function PositionsTable({
     setLeverageError(null);
     onNotify('pending', 'Leverage pending');
     try {
-      const result = await postLeverage(token, position.symbol, leverage);
+      const result = await postLeverage(token, position.symbol, leverage, stopFor(position.symbol));
       if (result.accepted === false) {
         const failure = leverageFailureMessage(result);
         setLeverageError({ symbol: position.symbol, message: failure });
@@ -3000,6 +3020,21 @@ function PositionsTable({
                   </div>
                 </td>
                 <td data-label="Actions">
+                  <input
+                    className="position-stop-input"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="Stop"
+                    title="Stop-loss for Reverse and leverage changes: placed on the exchange after the fill (required in strict mode)"
+                    aria-label={`${position.symbol} stop price`}
+                    value={stopInputs[position.symbol] || ''}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setStopInputs((current) => ({ ...current, [position.symbol]: value }));
+                    }}
+                  />
                   <div className="position-trade-actions">
                     <button onClick={() => onTradeAction(position, 'limit')} title="Prefill a limit close order" type="button">
                       Limit
@@ -3007,7 +3042,11 @@ function PositionsTable({
                     <button onClick={() => onTradeAction(position, 'market')} title="Close the full position at market" type="button">
                       Market
                     </button>
-                    <button onClick={() => onTradeAction(position, 'reverse')} title="Reverse the full position at market" type="button">
+                    <button
+                      onClick={() => onTradeAction(position, 'reverse', stopFor(position.symbol))}
+                      title="Reverse the full position at market (with the stop-loss above)"
+                      type="button"
+                    >
                       Reverse
                     </button>
                   </div>
@@ -3125,7 +3164,7 @@ function AccountPanel({
   historyLoading: boolean;
   historyError: string;
   chartTimezone: ChartTimezoneValue;
-  onPositionTradeAction: (position: Position, action: PositionTradeAction) => void;
+  onPositionTradeAction: (position: Position, action: PositionTradeAction, stopPrice?: number) => void;
   onSelectMarket: (symbol: string) => void;
   onPositionUpdated: (position: Position) => void;
   onNotify: NotifyHandler;
@@ -3542,7 +3581,11 @@ export default function App() {
     });
   }
 
-  async function submitPositionMarketAction(position: Position, action: Exclude<PositionTradeAction, 'limit'>) {
+  async function submitPositionMarketAction(
+    position: Position,
+    action: Exclude<PositionTradeAction, 'limit'>,
+    stopPrice = 0
+  ) {
     if (!token) return;
     const sizing = positionActionSizing(position);
     if (sizing.marginUsd <= 0) {
@@ -3563,7 +3606,9 @@ export default function App() {
         limit_price: 0,
         reduce_only: isClose,
         close_all: isClose,
-        position_action: action === 'reverse' ? 'reverse' : undefined
+        position_action: action === 'reverse' ? 'reverse' : undefined,
+        // The reversed position is a risk increase: its stop (SAFE-01).
+        stop_price: isClose ? 0 : stopPrice
       });
       if (result.accepted === false) {
         notify('error', operationFailureMessage(result, isClose ? 'Market close rejected' : 'Reverse rejected'));
@@ -3587,12 +3632,12 @@ export default function App() {
     return false;
   }
 
-  function handlePositionTradeAction(position: Position, action: PositionTradeAction) {
+  function handlePositionTradeAction(position: Position, action: PositionTradeAction, stopPrice = 0) {
     if (action === 'limit') {
       void prefillPositionTrade(position, action);
       return;
     }
-    void submitPositionMarketAction(position, action);
+    void submitPositionMarketAction(position, action, stopPrice);
   }
 
   async function changeInterval(nextInterval: string) {

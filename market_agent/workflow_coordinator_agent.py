@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+import contextvars
+import copy
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from typing import Literal
+import logging
+import math
+import os
+import threading
+import time
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -21,6 +29,10 @@ from market_agent.workflow_contracts import (
     WorkflowRequest, WorkflowResult,
 )
 from market_agent.workflow_model_routing import policy_for
+from market_agent.workflow_state import merge_reports
+
+_logger = logging.getLogger("market_agent.workflow_coordinator_agent")
+DEFAULT_SPECIALIST_CONCURRENCY = 3
 
 
 class CoordinatorDirective(StrictModel):
@@ -114,40 +126,258 @@ def dispatch_tasks(plan: CoordinatorPlan, contexts: Mapping[str, ContextSummary 
                    memory_scope: str | None = None,
                    prompt_pin: WorkflowPromptPin | None = None,
                    execution_node: str = "dispatch",
-                   cancellation_check: Callable[[], bool] = lambda: False) -> tuple:
+                   cancellation_check: Callable[[], bool] = lambda: False,
+                   max_workers: int | None = None,
+                   node_budget_seconds: float | None = None) -> tuple:
+    """Run the plan's specialists; independent specialists run concurrently.
+
+    Concurrency is bounded by ``max_workers`` (default
+    ``WORKFLOW_SPECIALIST_CONCURRENCY``, 3). Reports are returned in plan
+    (task-id) order whatever order the specialists finish in, and each
+    specialist's audit events and attempt observations are flushed in that
+    same order, so results, audit and checkpoints are reproducible.
+    """
     bound = bind_contexts(plan, contexts)
     specs = tuple(DispatchSpec(task, checked_context(task, contexts[task.task_id]), grants[task.task_id]) for task in bound.tasks)
     if any(spec.grant is None for spec in specs):
         raise PermissionError("every dispatch requires a host-issued capability")
     if driver is None:
         return specs
-    reports = []
-    for spec in specs:
+
+    def run_one(spec: DispatchSpec, check: Callable[[], bool], node_driver: Any) -> AgentReport:
         try:
-            if isinstance(driver, AgentDriver):
+            if isinstance(node_driver, AgentDriver):
                 if deadline_epoch is None or authorize is None:
                     raise PermissionError("driver dispatch needs a deadline and host authorizer")
-                report = run_node(spec.task, spec.context, driver, deadline_epoch=deadline_epoch,
+                report = run_node(spec.task, spec.context, node_driver, deadline_epoch=deadline_epoch,
                                   grant=spec.grant, authorize=authorize,
                                   memory_context=memory_context,
                                   memory_tenant_id=memory_tenant_id,
                                   memory_scope=memory_scope,
                                   prompt_pin=prompt_pin,
                                   execution_node=execution_node,
-                                  cancellation_check=cancellation_check)
+                                  cancellation_check=check)
             else:
-                report = driver(spec)
+                report = node_driver(spec)
             report = AgentReport.model_validate(report)
             if (report.task_id, report.workflow_id, report.trace_id) != (spec.task.task_id, bound.workflow_id, bound.trace_id):
                 raise ValueError("dispatcher returned a mismatched report")
         except Exception as error:
-            report = AgentReport(task_id=spec.task.task_id, workflow_id=bound.workflow_id, trace_id=bound.trace_id,
-                status=ReportStatus.FAILED, knowledge_status=KnowledgeStatus.INSUFFICIENT,
-                uncertainty_reason="Authorized specialist dispatch did not yield a valid report.", summary="不知道",
-                error_category="permission_denied" if isinstance(error, PermissionError) else "invalid_dispatch_result",
-                retryable=False, safe_fallback=Action.NO_TRADE)
+            report = _failed_report(spec, bound, "permission_denied" if isinstance(error, PermissionError)
+                                    else "invalid_dispatch_result")
+        return report
+
+    workers = specialist_concurrency() if max_workers is None else max_workers
+    if type(workers) is not int or workers < 1:
+        raise ValueError("specialist concurrency must be a positive integer")
+    if workers == 1 or len(specs) == 1:
+        return tuple(run_one(spec, cancellation_check, driver) for spec in specs)
+    return _dispatch_parallel(specs, bound, driver, run_one, workers=workers,
+                              cancellation_check=cancellation_check, node_budget_seconds=node_budget_seconds)
+
+
+def specialist_concurrency(environ: Mapping[str, str] | None = None) -> int:
+    """``WORKFLOW_SPECIALIST_CONCURRENCY`` (default 3; 1 restores sequential dispatch)."""
+
+    source = os.environ if environ is None else environ
+    raw = str(source.get("WORKFLOW_SPECIALIST_CONCURRENCY", "") or "").strip()
+    if not raw:
+        return DEFAULT_SPECIALIST_CONCURRENCY
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ValueError("WORKFLOW_SPECIALIST_CONCURRENCY must be an integer") from error
+    if not 1 <= value <= 10:
+        raise ValueError("WORKFLOW_SPECIALIST_CONCURRENCY must be between 1 and 10")
+    return value
+
+
+def _failed_report(spec: DispatchSpec, bound: CoordinatorPlan, category: str) -> AgentReport:
+    return AgentReport(task_id=spec.task.task_id, workflow_id=bound.workflow_id, trace_id=bound.trace_id,
+        status=ReportStatus.FAILED, knowledge_status=KnowledgeStatus.INSUFFICIENT,
+        uncertainty_reason="Authorized specialist dispatch did not yield a valid report.", summary="不知道",
+        error_category=category, retryable=False, safe_fallback=Action.NO_TRADE)
+
+
+class _OrderedObservations:
+    """Buffer one specialist's audit events and attempt observations.
+
+    Parallel specialists finish in any order; flushing each buffer in plan
+    order after the fan-in keeps the audit trail and the checkpoint usage
+    identical from run to run (and identical to sequential dispatch).
+
+    A specialist stopped at its node budget may still have a provider call in
+    flight; its thread keeps running after the fan-in, and usage it reports
+    later could not be attributed to the dispatch checkpoint (review L2).
+    The driver therefore announces each call before sending it
+    (:meth:`in_flight`), and :meth:`close` charges a stopped specialist's
+    unsettled call up front, at the reservation it would settle at without
+    usage. Anything the thread reports after that is refused.
+    """
+
+    def __init__(self, audit: Any, attempts: Callable[..., object] | None) -> None:
+        self._audit, self._attempts = audit, attempts
+        self._items: list[tuple[str, Any]] = []
+        self._lock = threading.Lock()
+        self._closed = False
+        self._pending: Any = None
+
+    def record(self, event: Any) -> None:  # AuditObserver
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("specialist observation window closed")
+            self._items.append(("audit", event))
+
+    def attempt(self, value: Any) -> Any:  # attempt observer
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("specialist observation window closed")
+            self._items.append(("attempt", value))
+            self._pending = None
+        return value
+
+    def in_flight(self, value: Any) -> Any:  # driver: a provider call is about to be sent
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("specialist observation window closed")
+            self._pending = value
+        return value
+
+    def close(self, *, charge_in_flight: bool) -> bool:
+        """Stop accepting observations; optionally settle an unsettled call. True if one was charged."""
+
+        with self._lock:
+            self._closed = True
+            pending, self._pending = self._pending, None
+            if charge_in_flight and pending is not None and self._attempts is not None:
+                self._items.append(("attempt", pending))
+                return True
+        return False
+
+    def flush(self) -> None:
+        with self._lock:
+            self._closed = True
+            items, self._items = self._items, []
+        failure: Exception | None = None
+        for kind, value in items:
+            try:
+                if kind == "audit":
+                    if failure is None:
+                        self._audit.record(value)
+                elif self._attempts is not None:
+                    # Usage is always settled, even after an audit failure.
+                    self._attempts(value)
+            except Exception as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
+
+
+def _buffered_driver(driver: AgentDriver) -> tuple[AgentDriver, _OrderedObservations] | None:
+    audit = getattr(driver, "_observer", None)
+    if audit is None or not hasattr(driver, "_attempt_observer"):
+        return None
+    attempts = getattr(driver, "_attempt_observer")
+    buffer = _OrderedObservations(audit, attempts)
+    clone = copy.copy(driver)
+    clone._observer = buffer  # type: ignore[attr-defined]
+    clone._attempt_observer = buffer.attempt if attempts is not None else None  # type: ignore[attr-defined]
+    clone._in_flight_observer = buffer.in_flight if attempts is not None else None  # type: ignore[attr-defined]
+    return clone, buffer
+
+
+def _node_budget(task: AgentTask) -> float:
+    # One full attempt budget per allowed attempt, plus backoff headroom.
+    return float(task.attempt_timeout_seconds) * (task.maximum_retries + 1) + 5.0
+
+
+def _dispatch_parallel(specs: tuple[DispatchSpec, ...], bound: CoordinatorPlan, driver: Any,
+                       run_one: Callable[[DispatchSpec, Callable[[], bool], Any], AgentReport], *,
+                       workers: int, cancellation_check: Callable[[], bool],
+                       node_budget_seconds: float | None) -> tuple[AgentReport, ...]:
+    """Fan specialists out on a bounded pool; fan in deterministically by plan order.
+
+    Each specialist runs within its own node budget (``node_budget_seconds``
+    or its attempt timeout times its attempts) and stops cooperatively when
+    the workflow is cancelled or its budget elapses; such a specialist yields
+    a failed, non-retryable report, which the coordinator settles safely.
+    """
+
+    def guarded(check: Callable[[], bool]) -> Callable[[], bool]:
+        def combined() -> bool:
+            try:
+                return bool(check()) or bool(cancellation_check())
+            except Exception:
+                return True
+        return combined
+
+    budgets = {spec.task.task_id: (node_budget_seconds if node_budget_seconds is not None else _node_budget(spec.task))
+               for spec in specs}
+    if any(not math.isfinite(value) or value <= 0 for value in budgets.values()):
+        raise ValueError("specialist node budget must be positive")
+    stops = {spec.task.task_id: threading.Event() for spec in specs}
+    buffers: dict[str, _OrderedObservations] = {}
+    futures: dict[Future, DispatchSpec] = {}
+    results: dict[str, AgentReport] = {}
+    started = time.monotonic()
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(specs)), thread_name_prefix="specialist")
+    try:
+        for spec in specs:
+            node_driver = driver
+            if isinstance(driver, AgentDriver):
+                buffered = _buffered_driver(driver)
+                if buffered is not None:
+                    node_driver, buffers[spec.task.task_id] = buffered
+            check = guarded(stops[spec.task.task_id].is_set)
+            context = contextvars.copy_context()
+            futures[pool.submit(context.run, run_one, spec, check, node_driver)] = spec
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+            for future in done:
+                spec = futures[future]
+                try:
+                    results[spec.task.task_id] = future.result()
+                except Exception:
+                    results[spec.task.task_id] = _failed_report(spec, bound, "invalid_dispatch_result")
+            if not pending:
+                break
+            elapsed = time.monotonic() - started
+            try:
+                cancelled = bool(cancellation_check())
+            except Exception:
+                cancelled = True
+            for future in list(pending):
+                spec = futures[future]
+                if cancelled or elapsed > budgets[spec.task.task_id]:
+                    stops[spec.task.task_id].set()
+                    future.cancel()
+                    pending.discard(future)
+                    buffer = buffers.get(spec.task.task_id)
+                    if buffer is not None and buffer.close(charge_in_flight=True):
+                        _logger.warning("specialist %s charged its unsettled provider call at reservation",
+                                        spec.task.task_id)
+                    _logger.warning("specialist %s stopped: %s", spec.task.task_id,
+                                    "workflow cancelled" if cancelled else "node budget elapsed")
+                    results[spec.task.task_id] = _failed_report(
+                        spec, bound, "cancelled" if cancelled else "node_budget_exceeded")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    reports: list[AgentReport] = []
+    for spec in specs:  # deterministic fan-in: plan (task-id) order
+        report = results[spec.task.task_id]
+        buffer = buffers.get(spec.task.task_id)
+        if buffer is not None:
+            try:
+                buffer.flush()
+            except Exception:
+                # An audit or usage sink failure fails this specialist closed.
+                report = _failed_report(spec, bound, "audit_unavailable")
         reports.append(report)
-    return tuple(reports)
+    # Fan-in through the reducer shared with the typed fan-out state: a
+    # duplicate, disagreeing report for one task becomes a typed conflict.
+    merged = {report.task_id: report for report in merge_reports([], reports)}
+    return tuple(merged[spec.task.task_id] for spec in specs)
 
 
 def reconcile_reports(plan: CoordinatorPlan, reports: Sequence[AgentReport], budget: WorkflowBudgetState) -> CoordinatorDirective:

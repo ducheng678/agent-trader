@@ -24,8 +24,87 @@ from market_agent.backend.errors import (
 from market_agent.backend.execution_fence import ExecutionFence, execution_fence_context
 from market_agent.backend.message_bus import MessageBus, MessageEnvelope
 from market_agent.backend.observability import MetricsRegistry, request_context
+from market_agent.ops.structured_logging import redact, redact_logger_handlers, redact_text
 
 TaskHandler = Callable[[dict[str, Any]], Any]
+
+# OBS-05: the budget tenant (the submitting API principal) travels in the
+# persisted job payload under this reserved key, because contextvars do not
+# cross into the worker threads (or to another worker process). The queue
+# sets it from ``submit(tenant=...)``, never from a caller's payload, strips it
+# before the handler sees the payload and re-binds it around the handler.
+BUDGET_TENANT_KEY = "_budget_tenant"
+
+
+def job_budget_tenant(payload: dict[str, Any]) -> str:
+    value = payload.get(BUDGET_TENANT_KEY) if isinstance(payload, dict) else None
+    return value.strip()[:128] if isinstance(value, str) else ""
+
+
+def handler_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The job payload as the handler receives it (queue metadata removed)."""
+    result = dict(payload or {})
+    result.pop(BUDGET_TENANT_KEY, None)
+    return result
+
+
+@dataclass(frozen=True)
+class SanitizedTaskError:
+    """What a failed task stores and the API returns (SEC-11).
+
+    Backend errors keep their (redacted) message, code and details: those are
+    written by our code for the caller. Any other exception's text may carry
+    provider responses, file paths or credentials, so it is replaced by a fixed
+    message and an ``error_id``; the full exception is logged server-side under
+    the same ``error_id``.
+    """
+
+    type: str
+    message: str
+    retryable: bool
+    error_id: str
+    code: str | None = None
+    details: dict[str, Any] | None = None
+
+    @classmethod
+    def from_exception(cls, exc: BaseException) -> "SanitizedTaskError":
+        error_id = "err-" + uuid.uuid4().hex[:16]
+        if isinstance(exc, BackendError):
+            return cls(
+                type=type(exc).__name__, message=redact_text(str(exc.message)),
+                retryable=bool(getattr(exc, "retryable", False)), error_id=error_id,
+                code=exc.error_code, details=redact(dict(exc.details)) if exc.details else None,
+            )
+        return cls(
+            type=type(exc).__name__,
+            message=f"task failed; see server logs for error_id {error_id}",
+            retryable=bool(getattr(exc, "retryable", False)), error_id=error_id,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "type": self.type, "message": self.message, "retryable": self.retryable, "error_id": self.error_id,
+        }
+        if self.code is not None:
+            payload["code"] = self.code
+        if self.details:
+            payload["details"] = self.details
+        return payload
+
+
+@dataclass(frozen=True)
+class DrainReport:
+    """What :meth:`BackgroundTaskQueue.drain` did with the in-flight work."""
+
+    completed: int
+    requeued: int
+    abandoned: int
+    seconds: float
+    within_deadline: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"completed": self.completed, "requeued": self.requeued, "abandoned": self.abandoned,
+                "seconds": round(self.seconds, 3), "within_deadline": self.within_deadline}
 
 
 @dataclass(frozen=True)
@@ -98,6 +177,9 @@ class BackgroundTaskQueue:
         self._recovery_page_size = self._capacity_limit + 1
         self._capacity = threading.BoundedSemaphore(self._capacity_limit)
         self._logger = logging.getLogger("market_agent.backend.tasks")
+        # SEC-11: exception text in task logs goes through the shared redaction.
+        redact_logger_handlers(logging.getLogger("market_agent.backend"))
+        redact_logger_handlers(self._logger)
         self._metrics.set_gauge("market_agent_task_worker_capacity", worker_count)
         self._metrics.set_gauge("market_agent_task_queue_capacity", waiting_capacity)
         self._metrics.set_gauge("market_agent_task_inflight", 0)
@@ -177,8 +259,15 @@ class BackgroundTaskQueue:
         idempotency_key: str | None = None,
         request_id: str = "",
         max_attempts: int | None = None,
+        tenant: str | None = None,
     ) -> TaskSubmission:
         normalized_name = str(task_name or "").strip()
+        payload = handler_payload(payload)
+        from market_agent.ops import budget_ledger
+
+        budget_tenant = str(tenant or budget_ledger.current_tenant("") or "").strip()[:128]
+        if budget_tenant:
+            payload[BUDGET_TENANT_KEY] = budget_tenant
         with self._handlers_lock:
             handler = self._handlers.get(normalized_name)
         if handler is None:
@@ -350,10 +439,16 @@ class BackgroundTaskQueue:
                     self._capacity.release()
 
     def _task_done(self, future: Future[Any], job: JobRecord) -> None:
-        try:
-            unexpected = future.exception()
-        except Exception as exc:
-            unexpected = exc
+        if future.cancelled():
+            # Drained before it started: the lease is released below, so the
+            # job is recoverable by any worker at once.
+            unexpected = None
+            self._metrics.increment("market_agent_task_requeued_total", labels={"task_name": job.task_name})
+        else:
+            try:
+                unexpected = future.exception()
+            except Exception as exc:
+                unexpected = exc
         if unexpected is not None:
             self._logger.error("background task future failed", exc_info=(type(unexpected), unexpected, unexpected.__traceback__))
             self._metrics.increment("market_agent_task_infrastructure_failed_total", labels={"task_name": job.task_name})
@@ -457,16 +552,7 @@ class BackgroundTaskQueue:
 
     @staticmethod
     def _error_payload(exc: Exception) -> dict[str, Any]:
-        error: dict[str, Any] = {
-            "type": type(exc).__name__,
-            "message": str(exc),
-            "retryable": bool(getattr(exc, "retryable", False)),
-        }
-        if isinstance(exc, BackendError):
-            error["code"] = exc.error_code
-            if exc.details:
-                error["details"] = exc.details
-        return error
+        return SanitizedTaskError.from_exception(exc).as_dict()
 
     def _record_terminal_failure(self, job: JobRecord, exc: Exception, error_type: str) -> None:
         error = self._error_payload(exc)
@@ -488,6 +574,7 @@ class BackgroundTaskQueue:
         self._logger.error(
             "task infrastructure failure",
             exc_info=(type(exc), exc, exc.__traceback__),
+            extra={"error_id": error["error_id"]},
         )
         self._metrics.increment("market_agent_task_infrastructure_failed_total", labels={"task_name": job.task_name})
 
@@ -511,7 +598,14 @@ class BackgroundTaskQueue:
                 started_at = time.perf_counter()
                 self._check_execution_fence(job)
                 try:
-                    result = handler(dict(job.payload))
+                    from market_agent.ops import budget_ledger
+
+                    budget_tenant = job_budget_tenant(job.payload)
+                    if budget_tenant:
+                        with budget_ledger.tenant_scope(budget_tenant):
+                            result = handler(handler_payload(job.payload))
+                    else:
+                        result = handler(handler_payload(job.payload))
                 except Exception as exc:
                     self._check_execution_fence(job)
                     if isinstance(exc, ExecutionLeaseLostError):
@@ -533,11 +627,12 @@ class BackgroundTaskQueue:
                         stopped = delay > 0 and self._shutdown_event.wait(delay)
                         self._check_execution_fence(job)
                         if stopped:
-                            self._repository.mark_failed(
-                                job.job_id,
-                                {"type": "TaskShutdown", "message": "task queue shut down before retry", "retryable": False},
-                                execution_token=job.execution_token,
-                            )
+                            # REL-05 drain: the job is ``accepted`` again after
+                            # mark_retry_scheduled; give up the lease so another
+                            # worker runs the retry instead of failing it.
+                            self._repository.release_job_lease(job.job_id, job.execution_token)
+                            self._metrics.increment("market_agent_task_requeued_total",
+                                                    labels={"task_name": job.task_name})
                             return
                         continue
                     self._check_execution_fence(job)
@@ -548,6 +643,7 @@ class BackgroundTaskQueue:
                     self._logger.error(
                         "background task failed",
                         exc_info=(type(exc), exc, exc.__traceback__),
+                        extra={"error_id": error["error_id"]},
                     )
                     return
                 self._check_execution_fence(job)
@@ -579,6 +675,59 @@ class BackgroundTaskQueue:
 
     def is_healthy(self) -> bool:
         return not self._shutdown_event.is_set()
+
+    @property
+    def draining(self) -> bool:
+        return self._shutdown_event.is_set()
+
+    def inflight_count(self) -> int:
+        with self._active_jobs_lock:
+            return len(self._active_job_ids)
+
+    def drain(self, deadline_seconds: float) -> DrainReport:
+        """Stop taking work, then finish or requeue in-flight tasks within ``deadline_seconds``.
+
+        New submissions and dispatch deliveries are refused at once. Tasks
+        that have not started are cancelled and their leases released, so any
+        worker picks them up immediately. Running tasks get until the
+        deadline to finish. A task still running then is fenced (it can no
+        longer commit a result) and its lease is no longer renewed, so it
+        expires within the lease period and the job is recovered by another
+        worker; this process does not release it early because the handler
+        thread may still be working.
+        """
+
+        started = time.monotonic()
+        deadline = started + max(0.0, float(deadline_seconds))
+        self._shutdown_event.set()
+        if self._dispatch_unsubscribe is not None:
+            self._dispatch_unsubscribe()
+            self._dispatch_unsubscribe = None
+        with self._active_jobs_changed:
+            self._active_jobs_changed.notify_all()
+            initial = len(self._active_job_ids)
+        with self._futures_lock:
+            futures = tuple(self._futures)
+        requeued = sum(1 for future in futures if future.cancel())
+        with self._active_jobs_changed:
+            while self._active_job_ids:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._active_jobs_changed.wait(min(remaining, 0.5))
+            stragglers = tuple(self._execution_tokens.items())
+        for job_id, token in stragglers:
+            self._latch_execution_lost(job_id, token)
+        abandoned = len(stragglers)
+        completed = max(0, initial - requeued - abandoned)
+        report = DrainReport(completed=completed, requeued=requeued, abandoned=abandoned,
+                             seconds=time.monotonic() - started, within_deadline=not stragglers)
+        self._metrics.increment("market_agent_task_drain_total",
+                                labels={"outcome": "clean" if report.within_deadline else "deadline_exceeded"})
+        if stragglers:
+            self._logger.warning("drain deadline reached with %d running task(s); their leases will expire "
+                                 "and another worker recovers them", abandoned)
+        return report
 
     def shutdown(self, wait: bool = True) -> None:
         self._shutdown_event.set()

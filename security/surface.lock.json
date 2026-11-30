@@ -1,0 +1,2723 @@
+{
+ "schema_version": 1,
+ "generated_by": "scripts/security/surface.py --write",
+ "counts": {
+  "authority": 12,
+  "binary": 4,
+  "cron": 2,
+  "dep": 133,
+  "egress": 26,
+  "env": 601,
+  "model": 11,
+  "order": 13,
+  "route": 41,
+  "secret": 34,
+  "tool": 1,
+  "watcher": 19
+ },
+ "elements": {
+  "authority:audit": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:audit.read": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:audit.write": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:durable_memory": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:durable_memory.read": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:durable_memory.write": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:exchange": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:exchange.read": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:exchange.trade": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:queue": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:queue.read": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "authority:queue.write": [
+   "market_agent/workflow_capabilities.py"
+  ],
+  "binary:cloudflared-2026.11.2-linux-amd64": [
+   "security/checksums.txt"
+  ],
+  "binary:cloudflared-2026.11.2-linux-arm64": [
+   "security/checksums.txt"
+  ],
+  "binary:gitleaks_8.29.1_linux_x64.tar.gz": [
+   "security/checksums.txt"
+  ],
+  "binary:mihomo-linux-amd64-v1.19.24.gz": [
+   "security/checksums.txt"
+  ],
+  "cron:scripts/proxy/install_mihomo_refresh_cron.sh": [
+   "scripts/proxy/install_mihomo_refresh_cron.sh"
+  ],
+  "cron:scripts/proxy/uninstall_mihomo_refresh_cron.sh": [
+   "scripts/proxy/uninstall_mihomo_refresh_cron.sh"
+  ],
+  "dep:annotated-doc==0.0.7": [
+   "requirements.lock"
+  ],
+  "dep:annotated-types==0.8.0": [
+   "requirements.lock"
+  ],
+  "dep:anthropic==2.14.0": [
+   "requirements.lock"
+  ],
+  "dep:anyio==4.16.0": [
+   "requirements.lock"
+  ],
+  "dep:beautifulsoup4==4.14.3": [
+   "requirements.lock"
+  ],
+  "dep:bitarray==3.12.4": [
+   "requirements.lock"
+  ],
+  "dep:certifi==2026.11.20": [
+   "requirements.lock"
+  ],
+  "dep:cffi==2.1.1": [
+   "requirements.lock"
+  ],
+  "dep:charset-normalizer==3.5.3": [
+   "requirements.lock"
+  ],
+  "dep:ckzg==2.1.8": [
+   "requirements.lock"
+  ],
+  "dep:click==8.5.1": [
+   "requirements.lock"
+  ],
+  "dep:contourpy==1.3.3": [
+   "requirements.lock"
+  ],
+  "dep:coverage==7.17.5": [
+   "requirements.lock"
+  ],
+  "dep:curl-cffi==0.15.0": [
+   "requirements.lock"
+  ],
+  "dep:cycler==0.12.1": [
+   "requirements.lock"
+  ],
+  "dep:cytoolz==1.2.0": [
+   "requirements.lock"
+  ],
+  "dep:defusedxml==0.7.1": [
+   "requirements.lock"
+  ],
+  "dep:distro==1.9.0": [
+   "requirements.lock"
+  ],
+  "dep:docstring-parser==0.18.0": [
+   "requirements.lock"
+  ],
+  "dep:et-xmlfile==2.0.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-abi==6.0.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-account==0.13.7": [
+   "requirements.lock"
+  ],
+  "dep:eth-hash==0.8.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-keyfile==0.8.1": [
+   "requirements.lock"
+  ],
+  "dep:eth-keys==0.8.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-rlp==3.0.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-typing==6.0.0": [
+   "requirements.lock"
+  ],
+  "dep:eth-utils==5.3.1": [
+   "requirements.lock"
+  ],
+  "dep:fastapi==0.165.0": [
+   "requirements.lock"
+  ],
+  "dep:fonttools==4.69.1": [
+   "requirements.lock"
+  ],
+  "dep:googleapis-common-protos==1.76.0": [
+   "requirements.lock"
+  ],
+  "dep:h11==0.16.0": [
+   "requirements.lock"
+  ],
+  "dep:hexbytes==2.0.0": [
+   "requirements.lock"
+  ],
+  "dep:httpcore2==2.16.2": [
+   "requirements.lock"
+  ],
+  "dep:httpcore==1.0.9": [
+   "requirements.lock"
+  ],
+  "dep:httptools==0.9.0": [
+   "requirements.lock"
+  ],
+  "dep:httpx2==2.16.2": [
+   "requirements.lock"
+  ],
+  "dep:httpx==0.29.0": [
+   "requirements.lock"
+  ],
+  "dep:hyperliquid-python-sdk==0.23.0": [
+   "requirements.lock"
+  ],
+  "dep:idna==3.20": [
+   "requirements.lock"
+  ],
+  "dep:iniconfig==2.3.1": [
+   "requirements.lock"
+  ],
+  "dep:jiter==0.19.0": [
+   "requirements.lock"
+  ],
+  "dep:jsonpatch==1.48": [
+   "requirements.lock"
+  ],
+  "dep:jsonpointer==3.12": [
+   "requirements.lock"
+  ],
+  "dep:kiwisolver==1.5.1": [
+   "requirements.lock"
+  ],
+  "dep:langchain-core==1.8.5": [
+   "requirements.lock"
+  ],
+  "dep:langchain-openai==1.3.3": [
+   "requirements.lock"
+  ],
+  "dep:langchain-protocol==0.0.22": [
+   "requirements.lock"
+  ],
+  "dep:langchain==1.3.16": [
+   "requirements.lock"
+  ],
+  "dep:langgraph-checkpoint==4.3.2": [
+   "requirements.lock"
+  ],
+  "dep:langgraph-prebuilt==1.1.3": [
+   "requirements.lock"
+  ],
+  "dep:langgraph-sdk==0.4.14": [
+   "requirements.lock"
+  ],
+  "dep:langgraph==1.2.11": [
+   "requirements.lock"
+  ],
+  "dep:langsmith==0.16.2": [
+   "requirements.lock"
+  ],
+  "dep:loguru==0.7.3": [
+   "requirements.lock"
+  ],
+  "dep:markdown-it-py==4.3.0": [
+   "requirements.lock"
+  ],
+  "dep:matplotlib==3.10.9": [
+   "requirements.lock"
+  ],
+  "dep:mdurl==0.1.2": [
+   "requirements.lock"
+  ],
+  "dep:msgpack==1.2.4": [
+   "requirements.lock"
+  ],
+  "dep:npm:@testing-library/jest-dom==6.9.1": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:@testing-library/react==16.3.2": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:@testing-library/user-event==14.6.1": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:@types/react-dom==19.2.3": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:@types/react==19.2.17": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:@vitejs/plugin-react==6.0.3": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:jsdom==29.1.1": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:lightweight-charts==5.2.0": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:lucide-react==1.21.0": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:react-dom==19.2.7": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:react==19.2.7": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:typescript==6.0.3": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:vite==8.4.0": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:npm:vitest==4.1.12": [
+   "web_trade/frontend/package-lock.json"
+  ],
+  "dep:numpy==2.4.6": [
+   "requirements.lock"
+  ],
+  "dep:openai==2.32.0": [
+   "requirements.lock"
+  ],
+  "dep:openpyxl==3.1.5": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-api==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-http-transport==0.66b2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-common==0.66b2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-proto-common==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-exporter-otlp-proto-http==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-proto==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-sdk==1.45.2": [
+   "requirements.lock"
+  ],
+  "dep:opentelemetry-semantic-conventions==0.66b2": [
+   "requirements.lock"
+  ],
+  "dep:orjson==3.13.0": [
+   "requirements.lock"
+  ],
+  "dep:ormsgpack==1.13.1": [
+   "requirements.lock"
+  ],
+  "dep:packaging==26.4": [
+   "requirements.lock"
+  ],
+  "dep:parsimonious==0.10.0": [
+   "requirements.lock"
+  ],
+  "dep:pillow==13.0.0": [
+   "requirements.lock"
+  ],
+  "dep:pluggy==1.7.0": [
+   "requirements.lock"
+  ],
+  "dep:protobuf==7.36.2": [
+   "requirements.lock"
+  ],
+  "dep:psycopg-binary==3.3.9": [
+   "requirements.lock"
+  ],
+  "dep:psycopg==3.3.9": [
+   "requirements.lock"
+  ],
+  "dep:pycparser==3.12": [
+   "requirements.lock"
+  ],
+  "dep:pycryptodome==3.24.1": [
+   "requirements.lock"
+  ],
+  "dep:pydantic-core==2.50.5": [
+   "requirements.lock"
+  ],
+  "dep:pydantic==2.14.4": [
+   "requirements.lock"
+  ],
+  "dep:pygments==2.21.0": [
+   "requirements.lock"
+  ],
+  "dep:pyjwt==2.15.1": [
+   "requirements.lock"
+  ],
+  "dep:pyparsing==3.3.3": [
+   "requirements.lock"
+  ],
+  "dep:pytest-cov==7.1.0": [
+   "requirements.lock"
+  ],
+  "dep:pytest-timeout==2.4.0": [
+   "requirements.lock"
+  ],
+  "dep:pytest==9.0.3": [
+   "requirements.lock"
+  ],
+  "dep:python-dateutil==2.9.0.post0": [
+   "requirements.lock"
+  ],
+  "dep:python-dotenv==1.2.2": [
+   "requirements.lock"
+  ],
+  "dep:pyyaml==6.0.4": [
+   "requirements.lock"
+  ],
+  "dep:redis==5.3.1": [
+   "requirements.lock"
+  ],
+  "dep:regex==2026.11.25": [
+   "requirements.lock"
+  ],
+  "dep:requests-toolbelt==1.0.0": [
+   "requirements.lock"
+  ],
+  "dep:requests==2.33.1": [
+   "requirements.lock"
+  ],
+  "dep:rich==15.0.0": [
+   "requirements.lock"
+  ],
+  "dep:rlp==5.0.0": [
+   "requirements.lock"
+  ],
+  "dep:six==1.17.0": [
+   "requirements.lock"
+  ],
+  "dep:sniffio==1.3.1": [
+   "requirements.lock"
+  ],
+  "dep:soupsieve==4.1.3": [
+   "requirements.lock"
+  ],
+  "dep:starlette==1.10.0": [
+   "requirements.lock"
+  ],
+  "dep:tenacity==9.2.1": [
+   "requirements.lock"
+  ],
+  "dep:tiktoken==0.14.0": [
+   "requirements.lock"
+  ],
+  "dep:toolz==1.2.0": [
+   "requirements.lock"
+  ],
+  "dep:tqdm==4.70.1": [
+   "requirements.lock"
+  ],
+  "dep:truststore==0.10.5": [
+   "requirements.lock"
+  ],
+  "dep:truthbrush==0.3.0": [
+   "requirements.lock"
+  ],
+  "dep:typing-extensions==4.16.0": [
+   "requirements.lock"
+  ],
+  "dep:typing-inspection==0.4.5": [
+   "requirements.lock"
+  ],
+  "dep:urllib3==2.8.0": [
+   "requirements.lock"
+  ],
+  "dep:uuid-utils==0.20.0": [
+   "requirements.lock"
+  ],
+  "dep:uvicorn==0.38.0": [
+   "requirements.lock"
+  ],
+  "dep:uvloop==0.23.0": [
+   "requirements.lock"
+  ],
+  "dep:watchfiles==1.3.0": [
+   "requirements.lock"
+  ],
+  "dep:websocket-client==1.9.2": [
+   "requirements.lock"
+  ],
+  "dep:websockets==17.4": [
+   "requirements.lock"
+  ],
+  "dep:xxhash==4.1.0": [
+   "requirements.lock"
+  ],
+  "dep:zstandard==0.25.0": [
+   "requirements.lock"
+  ],
+  "egress:*.truthsocial.com": [
+   "media:truth_social"
+  ],
+  "egress:adpemploymentreport.com": [
+   "watcher:adp"
+  ],
+  "egress:api.anthropic.com": [
+   "service:anthropic"
+  ],
+  "egress:api.hyperliquid-testnet.xyz": [
+   "service:hyperliquid"
+  ],
+  "egress:api.hyperliquid.xyz": [
+   "service:hyperliquid"
+  ],
+  "egress:api.openai.com": [
+   "service:openai"
+  ],
+  "egress:feeds.content.dowjones.io": [
+   "watcher:wsj"
+  ],
+  "egress:gasprices.aaa.com": [
+   "watcher:aaa"
+  ],
+  "egress:home.treasury.gov": [
+   "watcher:treasury"
+  ],
+  "egress:rollcall.com": [
+   "watcher:factbase"
+  ],
+  "egress:rss.nytimes.com": [
+   "watcher:nyt"
+  ],
+  "egress:truthsocial.com": [
+   "media:truth_social",
+   "watcher:truth_social"
+  ],
+  "egress:www.axios.com": [
+   "watcher:axios"
+  ],
+  "egress:www.bls.gov": [
+   "watcher:bls"
+  ],
+  "egress:www.census.gov": [
+   "watcher:census_retail"
+  ],
+  "egress:www.coindesk.com": [
+   "watcher:coindesk"
+  ],
+  "egress:www.conference-board.org": [
+   "watcher:conference_board"
+  ],
+  "egress:www.dol.gov": [
+   "watcher:dol"
+  ],
+  "egress:www.federalreserve.gov": [
+   "watcher:fed"
+  ],
+  "egress:www.mnimarkets.com": [
+   "watcher:mni"
+  ],
+  "egress:www.nytimes.com": [
+   "watcher:nyt"
+  ],
+  "egress:www.reuters.com": [
+   "watcher:reuters"
+  ],
+  "egress:www.schwab.com": [
+   "watcher:schwab"
+  ],
+  "egress:www.sec.gov": [
+   "watcher:sec"
+  ],
+  "egress:www.whitehouse.gov": [
+   "watcher:white_house"
+  ],
+  "egress:www.wsj.com": [
+   "watcher:wsj"
+  ],
+  "env:AAA_POLL_SECONDS": [
+   "watchers/aaa_watcher.py"
+  ],
+  "env:AAA_URLS": [
+   "watchers/aaa_watcher.py"
+  ],
+  "env:ACTIVE_MANAGEMENT_QUERY_INTERVAL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:ACTIVE_QUERY_INTERVAL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:ADP_POLL_SECONDS": [
+   "watchers/adp_watcher.py"
+  ],
+  "env:ADP_REPORT_JSON_PATH": [
+   "watchers/adp_watcher.py"
+  ],
+  "env:ADP_REPORT_JSON_URL": [
+   "watchers/adp_watcher.py"
+  ],
+  "env:ADP_URLS": [
+   "watchers/adp_watcher.py"
+  ],
+  "env:ALERTMANAGER_URL": [
+   "market_agent/ops/exit_gate/alerts.py"
+  ],
+  "env:AXIOS_KEYWORDS": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:AXIOS_MAX_NESTED_SITEMAPS": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:AXIOS_POLL_SECONDS": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:AXIOS_SITEMAP_URL": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:AXIOS_SUMMARY_BLOCK_COOLDOWN_SECONDS": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:AXIOS_URLS": [
+   "watchers/axios_watcher.py"
+  ],
+  "env:BLOOMBERG_BACKFILL_ALERT_ENABLED": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_BACKFILL_SITEMAP_URLS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_ENABLED": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_ENABLE_BACKFILL_SITEMAP": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_ENABLE_NEWS_SITEMAP_REPAIR": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_ENABLE_RSS_FEEDS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_KEYWORDS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_NEWS_SITEMAP_URLS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_POLL_SECONDS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_RSS_FEEDS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_SITEMAP_URL": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_SUMMARY_BLOCK_COOLDOWN_SECONDS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLOOMBERG_URLS": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "env:BLS_FEEDS": [
+   "watchers/bls_watcher.py"
+  ],
+  "env:BLS_POLL_SECONDS": [
+   "watchers/bls_watcher.py"
+  ],
+  "env:CENSUS_RETAIL_PAGE_5XX_COOLDOWN_SECONDS": [
+   "watchers/census_retail_watcher.py"
+  ],
+  "env:CENSUS_RETAIL_POLL_SECONDS": [
+   "watchers/census_retail_watcher.py"
+  ],
+  "env:CENSUS_RETAIL_URLS": [
+   "watchers/census_retail_watcher.py"
+  ],
+  "env:COINDESK_429_COOLDOWN_MAX_SECONDS": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "env:COINDESK_429_COOLDOWN_SECONDS": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "env:COINDESK_ENABLED": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "env:COINDESK_POLL_SECONDS": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "env:COINDESK_URLS": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "env:CONFERENCE_BOARD_POLL_SECONDS": [
+   "watchers/conference_board_watcher.py"
+  ],
+  "env:CONFERENCE_BOARD_URLS": [
+   "watchers/conference_board_watcher.py"
+  ],
+  "env:CONSOLE_VERBOSE_JSON": [
+   "unified_market_agent.py"
+  ],
+  "env:DECISION_REPLAY_CAPTURE_PATH": [
+   "market_agent/ops/replay/capture.py"
+  ],
+  "env:DECISION_REPLAY_LOG_PATHS": [
+   "market_agent/ops/replay/sources.py"
+  ],
+  "env:DECISION_SOURCE": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:DOL_POLL_SECONDS": [
+   "watchers/dol_watcher.py"
+  ],
+  "env:DOL_URLS": [
+   "watchers/dol_watcher.py"
+  ],
+  "env:ENABLE_ACTIVE_AUTO_REQUERY": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_ACTIVE_PLAYBOOK": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_ACTIVE_QUERY": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_HYPERLIQUID_USER_FILLS_WEBSOCKET": [
+   "scripts/dry_run_passive_prefetch_timing.py"
+  ],
+  "env:ENABLE_LIVE_TRADING": [
+   "market_agent/backend/api_security.py"
+  ],
+  "env:ENABLE_PASSIVE_EVENT_QUERY": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_PLAYBOOK_AUDIT_LOG": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_PLAYBOOK_MONITOR": [
+   "unified_market_agent.py"
+  ],
+  "env:ENABLE_PLAYBOOK_STATUS_LOG": [
+   "scripts/dry_run_passive_prefetch_timing.py"
+  ],
+  "env:ENTRY_EXECUTE_NOW_CONFIDENCE_THRESHOLD": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:EVAL_JUDGE_MODEL": [
+   "market_agent/evaluation/judge.py"
+  ],
+  "env:EVENTS_CONSUMER_OFFSET_PATH": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_DEAD_LETTER_PATH": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_JSONL_PATH": [
+   "scripts/dry_run_passive_prefetch_timing.py"
+  ],
+  "env:EVENTS_MAX_LINE_BYTES": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_MAX_PER_POLL": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_MAX_TEXT_CHARS": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_REQUIRE_SIGNATURE": [
+   "market_agent/security/event_signing.py"
+  ],
+  "env:EVENTS_RESUME_MAX_AGE_SECONDS": [
+   "market_agent/events.py"
+  ],
+  "env:EVENTS_SIGNING_KEY_FILE": [
+   "market_agent/security/event_signing.py"
+  ],
+  "env:EVENT_BUS_BACKEND": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_CLAIM_IDLE_MS": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_CONSUMER_ID": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_DEAD_LETTER_MAXLEN": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_DEDUP_TTL_SECONDS": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_FILE_MIRROR": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_MAX_DELIVERIES": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_GROUP": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_MAXLEN": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_STREAM": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EVENT_BUS_REDIS_URL": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:EXIT_GATE_RECORDER_KEY_FILE": [
+   "market_agent/ops/exit_gate/drills.py"
+  ],
+  "env:FACTBASE_URLS": [
+   "watchers/factbase_watcher.py"
+  ],
+  "env:FARS_ENABLED": [
+   "watchers/fars_watcher.py"
+  ],
+  "env:FARS_POLL_SECONDS": [
+   "watchers/fars_watcher.py"
+  ],
+  "env:FARS_URLS": [
+   "watchers/fars_watcher.py"
+  ],
+  "env:FAST_REPLAN_DELAY_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:FED_FEEDS": [
+   "watchers/fed_watcher.py"
+  ],
+  "env:FUNDING_HEDGE_ACCOUNT_ADDRESS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_ACCOUNT_KIND": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_ACTION_EXPIRY_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_AMBIGUOUS_RETRY_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_ASSUMED_LEVERAGE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_CONFIRMATION_TIMEOUT_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_COST_SAFETY_MULTIPLIER": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_EXECUTE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_FALLBACK_TAKER_FEE_RATE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_HIP3_EXTRA_FEE_RATE_KNOWN": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_HIP3_EXTRA_FEE_RATE_PER_ORDER": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_HTTP_TIMEOUT_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_LATEST_OPEN_CUTOFF_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MARGIN_MODE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MARGIN_SAFETY_MULTIPLIER": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MAX_CLOCK_SKEW_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MAX_DATA_AGE_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MAX_NOTIONAL_USD": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MAX_ORDER_SLIPPAGE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MIN_AVAILABLE_MARGIN_USD": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MIN_EXPECTED_SAVING_USD": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MIN_ORDER_NOTIONAL_USD": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_MIN_POSITION_NOTIONAL_USD": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_OPEN_LEAD_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_OPEN_RECONCILIATION_TIMEOUT_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_POLL_SECONDS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_RATIO": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_REQUIRE_VERIFIED_SUBACCOUNT": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_RISK_BUFFER_RATE": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_SIGNER": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "env:FUNDING_HEDGE_SIGNER_SOCKET": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "env:FUNDING_HEDGE_SLIPPAGE_RATE_PER_ORDER": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_STATE_PATH": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:FUNDING_HEDGE_SYMBOLS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:GITHUB_REPOSITORY": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:GOVERNED_INTENT_TTL_SECONDS": [
+   "market_agent/convergence/intent.py"
+  ],
+  "env:HALT_CONTROL_KEY_FILE": [
+   "market_agent/execution/halt_control.py"
+  ],
+  "env:HELPER_DIAGNOSTIC_INSTRUMENT_UNIVERSE": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:HELPER_MARKET_MAINLINE_LATEST_PATH": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:HELPER_MARKET_MAINLINE_REQUIRE_CITATIONS": [
+   "market_agent/security/memory_warden.py"
+  ],
+  "env:HELPER_MARKET_MAINLINE_TTL_SECONDS": [
+   "market_agent/security/memory_warden.py"
+  ],
+  "env:HELPER_MATERIALLY_NEW_FIRST_EVENTS_PATH": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:HELPER_PRIOR_MATERIALLY_NEW_MAX_ITEMS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:HELPER_PRIOR_MATERIALLY_NEW_TRIGGER_THRESHOLD": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:HL_ACCOUNT_ADDRESS": [
+   "funding_fee_avoidance/config.py"
+  ],
+  "env:HL_ALLOW_MAIN_WALLET_SIGNER": [
+   "market_agent/execution/risk_guard.py"
+  ],
+  "env:HL_REQUIRE_KEY_FILE": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:HL_SECRET_KEY_FILE": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:HL_SIGNER": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:HL_SIGNER_ALLOWED_UIDS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_ALLOW_DEADMAN_REMOVAL": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_EXIT_VALIDITY_SECONDS": [
+   "market_agent/execution/signer/client.py"
+  ],
+  "env:HL_SIGNER_MAX_CONNECTIONS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_MAX_NONCE_SKEW_MS": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_MAX_REQUEST_BYTES": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_MAX_VALIDITY_SECONDS": [
+   "market_agent/execution/signer/client.py"
+  ],
+  "env:HL_SIGNER_PERP_DEXS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_RATE_MULTIPLIER": [
+   "market_agent/execution/signer/policy.py"
+  ],
+  "env:HL_SIGNER_REQUEST_DEADLINE_SECONDS": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_SOCKET": [
+   "market_agent/execution/signer/protocol.py"
+  ],
+  "env:HL_SIGNER_SOCKET_GROUP": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_SOCKET_MODE": [
+   "market_agent/execution/signer/daemon.py"
+  ],
+  "env:HL_SIGNER_TIMEOUT_SECONDS": [
+   "market_agent/execution/signer/client.py"
+  ],
+  "env:HL_USER_FILLS_ADDRESS": [
+   "unified_market_agent.py"
+  ],
+  "env:HTTP_RETRY_BACKOFF_SECONDS": [
+   "watchers/common.py"
+  ],
+  "env:HTTP_RETRY_COUNT": [
+   "watchers/common.py"
+  ],
+  "env:HYPERLIQUID_AMBIGUOUS_ORDER_RECHECK_SECONDS": [
+   "market_agent/convergence/chaos.py"
+  ],
+  "env:HYPERLIQUID_EXCHANGE_TIMEOUT_SECONDS": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "env:HYPERLIQUID_HTTP_POOL_CONNECTIONS": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:HYPERLIQUID_HTTP_POOL_MAXSIZE": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:HYPERLIQUID_INFO_MAX_RETRIES": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:HYPERLIQUID_INFO_RETRY_DELAY_SECONDS": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:HYPERLIQUID_INFO_TIMEOUT_SECONDS": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:HYPERLIQUID_MIN_TRADE_NOTIONAL_USD": [
+   "web_trade/backend/web_trade/service.py"
+  ],
+  "env:HYPERLIQUID_NETWORK": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:HYPERLIQUID_SLIPPAGE": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "env:HYPERLIQUID_TRANSIENT_ERROR_SLEEP_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:HYPERLIQUID_USER_FILLS_BACKFILL_LOOKBACK_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:HYPERLIQUID_USER_FILLS_BACKFILL_POLL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:HYPERLIQUID_USER_FILLS_RECONCILE_GRACE_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:HYPERLIQUID_USER_FILLS_RECONNECT_RETRY_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:HYPERLIQUID_USER_FILLS_SEEN_CAPACITY": [
+   "unified_market_agent.py"
+  ],
+  "env:INSTRUMENT_MARKET_PROFILES_PATH": [
+   "market_agent/agent_helper_reset.py"
+  ],
+  "env:IRNA_POLL_SECONDS": [
+   "watchers/irna_watcher.py"
+  ],
+  "env:IRNA_SITE_FETCH_TIMEOUT_SECONDS": [
+   "watchers/irna_watcher.py"
+  ],
+  "env:IRNA_TELEGRAM_URL": [
+   "watchers/irna_watcher.py"
+  ],
+  "env:IRNA_URLS": [
+   "watchers/irna_watcher.py"
+  ],
+  "env:LEGACY_INTENT_TTL_SECONDS": [
+   "market_agent/convergence/intent.py"
+  ],
+  "env:LIVE_PROMPT_RELEASE": [
+   "market_agent/evaluation/live_harness.py"
+  ],
+  "env:LIVE_PROMPT_RELEASE_DIGEST": [
+   "market_agent/prompt_bundles.py"
+  ],
+  "env:LIVE_PROMPT_ROLLOUT_PATH": [
+   "market_agent/prompt_rollout.py"
+  ],
+  "env:LLM_BUDGET_BACKEND": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_BUDGET_DATABASE_PATH": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_BUDGET_RESERVATION_TTL_SECONDS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_BUDGET_UNFLUSHED_MAX_SECONDS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_DAILY_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_GLOBAL_MONTHLY_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_LIVE_RESERVED_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_QUERY_INTERVAL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:LLM_REQUEST_BUDGET_TOKENS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_REQUEST_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_TENANT_DAILY_BUDGETS": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_TENANT_DAILY_BUDGET_USD": [
+   "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LOCAL_NO_CHANGE_CLOSE_FRACTION_TOLERANCE": [
+   "unified_market_agent.py"
+  ],
+  "env:LOCAL_RISK_TOLERANCE_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:LOCAL_SIZE_FROM_STOP": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:LOG_LEVEL": [
+   "market_agent/ops/structured_logging.py"
+  ],
+  "env:MAIN_LOOP_EXCEPTION_SLEEP_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:MAIN_LOOP_SLEEP_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:MANUAL_STRATEGY_QUERY": [
+   "scripts/dry_run_passive_prefetch_timing.py"
+  ],
+  "env:MARKET_AGENT_ADMIN_CAPABILITY_SECRET_FILE": [
+   "deployment/host/bindings.py"
+  ],
+  "env:MARKET_AGENT_API_HOST": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_IP_RATE_LIMIT_PER_MINUTE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_MAX_BODY_BYTES": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_MAX_TIMED_OUT_HANDLERS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_PORT": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_RATE_LIMIT_PER_MINUTE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_READINESS_TIMEOUT_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_ROUTE_TIMEOUTS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_TIMEOUT_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_API_TOKENS_FILE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_AUDIT_DATABASE_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_ENCRYPTION": [
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_IDENTITY_FILE": [
+   "scripts/backup/restore.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_KEEP": [
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_RECIPIENT": [
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_ROOT": [
+   "scripts/backup/backup.py"
+  ],
+  "env:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN_FILE": [
+   "scripts/backup/restore_drill.py"
+  ],
+  "env:MARKET_AGENT_CACHE_MAX_ENTRIES": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_CACHE_TTL_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_CODE_REVISION": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:MARKET_AGENT_CONFIDENCE_MIN_SAMPLES": [
+   "deployment/host/confidence.py"
+  ],
+  "env:MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS": [
+   "market_agent/backend/config_version.py"
+  ],
+  "env:MARKET_AGENT_CONFIG_VERSION_FILE": [
+   "market_agent/backend/config_version.py"
+  ],
+  "env:MARKET_AGENT_DATABASE_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_DRAIN_DEADLINE_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_EMBEDDING_DIMENSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_EMBEDDING_MODEL_ID": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_EMBEDDING_MODEL_VERSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_EMBEDDING_VECTOR_VERSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_ENVIRONMENT": [
+   "market_agent/backend/api_security.py"
+  ],
+  "env:MARKET_AGENT_EVAL_CALIBRATION_REPORT": [
+   "market_agent/evaluation/report.py"
+  ],
+  "env:MARKET_AGENT_EVAL_CODE_REVISION": [
+   "market_agent/evaluation/factories.py"
+  ],
+  "env:MARKET_AGENT_EVAL_TREND_DB": [
+   "market_agent/evaluation/report.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT": [
+   "market_agent/workflow_session.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_CONFIDENCE_ARTIFACT": [
+   "deployment/host/bindings.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND": [
+   "market_agent/workflow_session.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_EVENT_STORE_PATH": [
+   "market_agent/workflow_session.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_HOST_FACTORY": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_SIGNER": [
+   "deployment/host/signers.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_SIGNING_KEY_FILE": [
+   "deployment/host/signers.py"
+  ],
+  "env:MARKET_AGENT_HARNESS_TRUSTED_KEYS": [
+   "market_agent/workflow_execution_backend.py"
+  ],
+  "env:MARKET_AGENT_KNOWLEDGE_DIR": [
+   "market_agent/knowledge/corpus.py"
+  ],
+  "env:MARKET_AGENT_LEGACY_PLAYBOOK_API_ENABLED": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_LOCAL_KNOWLEDGE_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_MEMORY_DATABASE_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_MEMORY_MAINTENANCE_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_METRIC_SERIES_LIMIT": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_ONLINE_EVAL_DIR": [
+   "market_agent/evaluation/online/__init__.py"
+  ],
+  "env:MARKET_AGENT_ONLINE_EVAL_DRIFT_FILE": [
+   "market_agent/evaluation/online/__init__.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_DSN_FILE": [
+   "market_agent/approvals.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_MAX_IDLE_SECONDS": [
+   "market_agent/postgres_pool.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_MAX_SIZE": [
+   "market_agent/postgres_pool.py"
+  ],
+  "env:MARKET_AGENT_POSTGRES_POOL_TIMEOUT_SECONDS": [
+   "market_agent/postgres_pool.py"
+  ],
+  "env:MARKET_AGENT_PROMPT_CACHE_NAMESPACE": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_PROMPT_GATE": [
+   "market_agent/evaluation/gates.py"
+  ],
+  "env:MARKET_AGENT_PROMPT_GATE_REPORT_DIR": [
+   "market_agent/evaluation/gates.py"
+  ],
+  "env:MARKET_AGENT_PROMPT_REGISTRY_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_DEAD_LETTER_MAXLEN": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_MAX_DELIVERY_ATTEMPTS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_STREAM_MAXLEN": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_REDIS_URL": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_RELEASES_DIR": [
+   "market_agent/backend/config_version.py"
+  ],
+  "env:MARKET_AGENT_TASK_MAX_ATTEMPTS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TASK_QUEUE_CAPACITY": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TASK_RETRY_DELAY_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TASK_WORKERS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TENANT_ID": [
+   "market_agent/approvals.py"
+  ],
+  "env:MARKET_AGENT_TRACE_BUFFER_CAPACITY": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TRACE_EVENT_CAPACITY": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_TRACE_QUERY_LIMIT": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_CACHE_TTL_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_DEADLINE_SECONDS": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_LUNA_MODEL_ID": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_LUNA_MODEL_VERSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_SOL_MODEL_ID": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_SOL_MODEL_VERSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_TERRA_MODEL_ID": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MARKET_AGENT_WORKFLOW_TERRA_MODEL_VERSION": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:MAX_PLANNED_LOSS_USD": [
+   "market_agent/approvals.py"
+  ],
+  "env:MAX_SEEN_PER_SOURCE": [
+   "watchers/common.py"
+  ],
+  "env:MAX_TRADE_LOSS_USD": [
+   "market_agent/materialization/pricing.py"
+  ],
+  "env:MIHOMO_ALLOW_LAN": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MIHOMO_EXTERNAL_CONTROLLER": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MIHOMO_HEALTHCHECK_INTERVAL_SECONDS": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MIHOMO_HEALTHCHECK_URL": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MIHOMO_LOG_LEVEL": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MIHOMO_MIXED_PORT": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:MNI_POLL_SECONDS": [
+   "watchers/mni_watcher.py"
+  ],
+  "env:MNI_URLS": [
+   "watchers/mni_watcher.py"
+  ],
+  "env:MODEL_POLICY_PATH": [
+   "market_agent/ops/exit_gate/context.py"
+  ],
+  "env:NYT_FEEDS": [
+   "watchers/nyt_watcher.py"
+  ],
+  "env:NYT_KEYWORDS": [
+   "watchers/nyt_watcher.py"
+  ],
+  "env:NYT_POLL_SECONDS": [
+   "watchers/nyt_watcher.py"
+  ],
+  "env:NYT_URLS": [
+   "watchers/nyt_watcher.py"
+  ],
+  "env:OPENAI_ACTIVE_CHART_IMAGE_TIMEFRAMES": [
+   "market_agent/agent_candidates.py"
+  ],
+  "env:OPENAI_ACTIVE_MODEL": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_ACTIVE_REASONING_EFFORT": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_ACTIVE_SEARCH_MODE": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_BREAKER_COOLDOWN_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_BREAKER_FAILURE_THRESHOLD": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_CHART_IMAGE_DETAIL": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:OPENAI_CHART_IMAGE_HEIGHT_PX": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:OPENAI_CHART_IMAGE_WIDTH_PX": [
+   "market_agent/execution/gateway/rest_reader.py"
+  ],
+  "env:OPENAI_FALLBACK_MODEL": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_FALLBACK_PHASES": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_FORCE_ACTIVE_NEWS_CONTEXT": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_FORCE_PASSIVE_NEWS_CONTEXT": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_INCLUDE_CHART_IMAGES": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_INCLUDE_PASSIVE_CHART_IMAGES": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_MAX_ATTEMPTS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PASSIVE_CHART_IMAGE_TIMEFRAMES": [
+   "market_agent/agent_candidates.py"
+  ],
+  "env:OPENAI_PASSIVE_MODEL": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PASSIVE_REASONING_EFFORT": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PASSIVE_SEARCH_MODE": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PRICE_CACHED_INPUT_PER_1M_USD": [
+   "market_agent/openai_usage.py"
+  ],
+  "env:OPENAI_PRICE_INPUT_PER_1M_USD": [
+   "market_agent/openai_usage.py"
+  ],
+  "env:OPENAI_PRICE_OUTPUT_PER_1M_USD": [
+   "market_agent/openai_usage.py"
+  ],
+  "env:OPENAI_PROMPT_CACHE_ENABLED": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_PROMPT_CACHE_KEY_PREFIX": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_REQUEST_TIMEOUT_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_RETRY_DELAY_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_RETRY_MAX_DELAY_SECONDS": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_SEARCH_MODE": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD": [
+   "market_agent/openai_usage.py"
+  ],
+  "env:OPPOSITE_EVENT_BASIS_VALIDITY_DECAY": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_FLATTEN_CLOSE_FRACTION": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_FULL_CONFIDENCE": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_MIN_REVERSE_CONFIDENCE": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_REVERSE_EDGE": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_TRIM_THRESHOLD": [
+   "market_agent/calibration.py"
+  ],
+  "env:OPPOSITE_EVENT_UNKNOWN_BASIS_REVERSE_THRESHOLD": [
+   "market_agent/calibration.py"
+  ],
+  "env:ORDER_JOURNAL_ANCHOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_ENABLED": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_KEY_FILE": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_CURSOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_DIR": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:ORDER_JOURNAL_SHIP_URL": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:OTEL_EXPORTER_OTLP_ENDPOINT": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_SDK_DISABLED": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_SERVICE_NAME": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OTEL_TRACES_EXPORTER": [
+   "market_agent/ops/tracing.py"
+  ],
+  "env:OUTCOME_MEMORY_DB_PATH": [
+   "market_agent/outcomes.py"
+  ],
+  "env:OUTCOME_RECORDER_PATH": [
+   "market_agent/outcomes.py"
+  ],
+  "env:PASSIVE_DUPLICATE_RELEVANT_CONFLICT_MULTIPLIER": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:PASSIVE_EVENT_MAX_FUTURE_SKEW_SECONDS": [
+   "market_agent/agent_passive_events.py"
+  ],
+  "env:PASSIVE_EVENT_RELEVANCE_FILTER": [
+   "unified_market_agent.py"
+  ],
+  "env:PASSIVE_LLM_RECENT_EVENTS_STATE_PATH": [
+   "unified_market_agent.py"
+  ],
+  "env:PASSIVE_LLM_RELEVANT_EVENT_BUFFER_SIZE": [
+   "unified_market_agent.py"
+  ],
+  "env:PASSIVE_MAX_PUBLISHED_AGE_ON_SEEN_HOURS": [
+   "unified_market_agent.py"
+  ],
+  "env:PASSIVE_RECENT_MATERIALLY_NEW_EVENT_LIMIT": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:PASSIVE_RELEVANCE_THRESHOLD": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:PASSIVE_RELEVANT_EVENTS_LOG_PATH": [
+   "unified_market_agent.py"
+  ],
+  "env:PASSIVE_UNRELATED_RELEVANT_CONFLICT_MULTIPLIER": [
+   "market_agent/agent_runtime.py"
+  ],
+  "env:PLANNED_MAX_LOSS_USD": [
+   "market_agent/materialization/pricing.py"
+  ],
+  "env:PLAYBOOK_AUDIT_LOG_PATH": [
+   "scripts/dry_run_passive_prefetch_timing.py"
+  ],
+  "env:PLAYBOOK_POLL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:PLAYBOOK_STATUS_LOG_PATH": [
+   "unified_market_agent.py"
+  ],
+  "env:POSITION_SIZE_CHANGE_TOL": [
+   "unified_market_agent.py"
+  ],
+  "env:PRICE_HISTORY_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:PROMPT_RELEASE_HASH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:PROXY_WATCHER_SOURCES": [
+   "watchers/watcher_proxy_config.py"
+  ],
+  "env:RATE_LIMITS_ENABLED": [
+   "market_agent/ops/rate_limit.py"
+  ],
+  "env:RATE_LIMIT_FALLBACK_PROCESSES": [
+   "market_agent/ops/rate_limit.py"
+  ],
+  "env:RECENT_EVENT_BUFFER_SIZE": [
+   "unified_market_agent.py"
+  ],
+  "env:RECENT_EVENT_MAX_ITEMS": [
+   "unified_market_agent.py"
+  ],
+  "env:RECENT_EVENT_WINDOW_HOURS": [
+   "unified_market_agent.py"
+  ],
+  "env:REDIS_PASSWORD_FILE": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:REDIS_USERNAME": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "env:REDTEAM_ATTACKER_MODEL": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:RELEASE_PROMOTION_KEY_FILE": [
+   "market_agent/backend/release_promotion.py"
+  ],
+  "env:REQUERY_ON_PLAYBOOK_END": [
+   "unified_market_agent.py"
+  ],
+  "env:REUTERS_KEYWORDS": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:REUTERS_POLL_SECONDS": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:REUTERS_SITEMAP_INDEX_URL": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:REUTERS_SITEMAP_PAGES": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:REUTERS_SUMMARY_BLOCK_COOLDOWN_SECONDS": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:REUTERS_URLS": [
+   "watchers/reuters_watcher.py"
+  ],
+  "env:RISK_BASIS_CHASE_ADD_REVERSE_THRESHOLD_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_CHASE_FIRST_ENTRY_THRESHOLD_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_CHASE_GUARD_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_MIN_BASIS_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_MIN_OBSERVATION_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_OBSERVE_THRESHOLD_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_SLOPE_LOOKBACK_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_TAIL_BUFFER_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_BASIS_PROFIT_LOCK_TRIGGER_SLOPE_USD_PER_MIN": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_CACHE_MAX_AGE_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_FULL_PCT": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_MAX_BUFFER_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_POLL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_RELEASE_PCT": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_START_PCT": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_CROSS_ASSET_SOFT_STOP_SYMBOL": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_EXCHANGE_HARD_STOP_ATR_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_EXCHANGE_HARD_STOP_MIN_BUFFER_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_EXCHANGE_HARD_STOP_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_FLATTEN_ON_STOP_FAILURE": [
+   "market_agent/risk_session/resting_orders.py"
+  ],
+  "env:RISK_GUARD_STATE_PATH": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "env:RISK_LOOP_THREAD_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_LOOP_TICK_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_POLL_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_POST_TP1_STOP_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_POST_TP2_LOCKED_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SESSION_MARK_PRICE_AUDIT_INTERVAL_SECONDS": [
+   "market_agent/agent_risk_session.py"
+  ],
+  "env:RISK_SESSION_RESTORE_FILL_LOOKBACK_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SESSION_STATE_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SESSION_STATE_PATH": [
+   "scripts/rehang_risk_session_tpsl.py"
+  ],
+  "env:RISK_SOFT_STOP_ATR_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SOFT_STOP_CONFIRM_TIMEFRAME": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SOFT_STOP_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SOFT_STOP_MIN_BUFFER_USD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_SOFT_STOP_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_STOP_PLACEMENT_RETRY_DELAY_SECONDS": [
+   "market_agent/risk_session/resting_orders.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP1_BARS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP1_CURRENT_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP1_MFE_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP2_BARS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP2_CURRENT_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_LOW_TP2_MFE_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP1_BARS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP1_CURRENT_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP1_MFE_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP2_BARS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP2_CURRENT_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_NORMAL_TP2_MFE_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_TP2_TAIL_LOCK_BUFFER_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_TP_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TIME_DECAY_TP_TIMEFRAME_SECONDS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP1_CLOSE_FRACTION": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP1_NO_FOLLOW_THROUGH_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP1_NO_FOLLOW_THROUGH_NORMAL_CLOSE_FRACTION": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP1_NO_FOLLOW_THROUGH_NORMAL_SOFT_STOP_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP1_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP2_CLOSE_FRACTION": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP2_NO_CONTINUATION_ENABLED": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP2_NO_CONTINUATION_NORMAL_CLOSE_FRACTION": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP2_NO_CONTINUATION_NORMAL_SOFT_STOP_R": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TP2_R_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TRAILING_ATR_LOOKBACK_BARS": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TRAILING_ATR_PERIOD": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TRAILING_HARD_ATR_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TRAILING_SOFT_ATR_MULTIPLE": [
+   "unified_market_agent.py"
+  ],
+  "env:RISK_TRAILING_TIMEFRAME": [
+   "unified_market_agent.py"
+  ],
+  "env:SAFETY_STATE_KEY_FILE": [
+   "market_agent/execution/risk_guard.py"
+  ],
+  "env:SCHWAB_POLL_SECONDS": [
+   "watchers/schwab_watcher.py"
+  ],
+  "env:SCHWAB_URLS": [
+   "watchers/schwab_watcher.py"
+  ],
+  "env:SECURITY_ADJUDICATOR": [
+   "market_agent/security/adjudicator.py"
+  ],
+  "env:SECURITY_ADJUDICATOR_MODEL": [
+   "market_agent/security/adjudicator.py"
+  ],
+  "env:SECURITY_AUDIT_LOG_PATH": [
+   "market_agent/backend/settings.py"
+  ],
+  "env:SECURITY_DRILLS_PER_DAY": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_DETECTION_LOGS": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_DETECTION_WINDOW_SECONDS": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_EVENTS_PATH": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_GATEWAY_LOG": [
+   "market_agent/execution/gateway/guards.py"
+  ],
+  "env:SECURITY_DRILL_KEY_FILE": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_REGISTRY_PATH": [
+   "market_agent/security/drills.py"
+  ],
+  "env:SECURITY_DRILL_SOURCE": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_DRILL_STATE_PATH": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_GUARDIAN_MAX_EVIDENCE_AGE_SECONDS": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MAX_INTENTS_PER_HOUR": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MIN_INDEPENDENT_SOURCES": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MODE": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_MODEL": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_REVIEWER": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_GUARDIAN_TIMEOUT_SECONDS": [
+   "market_agent/security/action_guardian.py"
+  ],
+  "env:SECURITY_HEARTBEAT_DIR": [
+   "market_agent/security/maintenance.py"
+  ],
+  "env:SECURITY_INCIDENT_DB": [
+   "market_agent/security/incidents.py"
+  ],
+  "env:SECURITY_MAIN_BRANCH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:SECURITY_MEMORY_QUARANTINE_PATH": [
+   "market_agent/security/memory_warden.py"
+  ],
+  "env:SECURITY_POLICY_HASH": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "env:SECURITY_POLICY_PRESET": [
+   "market_agent/backend/config_version.py"
+  ],
+  "env:SECURITY_QUARANTINE_PATH": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:SECURITY_SOURCE_TRUST_PATH": [
+   "market_agent/security/source_trust.py"
+  ],
+  "env:SECURITY_VERDICT_LOG": [
+   "market_agent/evaluation/online/__main__.py"
+  ],
+  "env:SEC_FEEDS": [
+   "watchers/sec_watcher.py"
+  ],
+  "env:SHADOW_AUDIT_DIR": [
+   "market_agent/convergence/runner.py"
+  ],
+  "env:SHADOW_DAILY_BUDGET_USD": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_MAX_RUNS_PER_HOUR": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_OUTCOME_INTERVAL_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_QUEUE_SIZE": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUNNER_COOLDOWN_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUNNER_FAILURE_THRESHOLD": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_RUN_TIMEOUT_SECONDS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_STORE_PATH": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SHADOW_WORKERS": [
+   "market_agent/convergence/config.py"
+  ],
+  "env:SIGNER_JOURNAL_ANCHOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_KEY_FILE": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_CURSOR_PATH": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_DIR": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SIGNER_JOURNAL_SHIP_URL": [
+   "market_agent/execution/order_journal.py"
+  ],
+  "env:SPGLOBAL_PMI_POLL_SECONDS": [
+   "watchers/spglobal_pmi_watcher.py"
+  ],
+  "env:SPGLOBAL_PMI_URLS": [
+   "watchers/spglobal_pmi_watcher.py"
+  ],
+  "env:START_FROM": [
+   "unified_market_agent.py"
+  ],
+  "env:TRADER_LEASE_BACKEND": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "env:TRADER_LEASE_REDIS_URL": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LEASE_TTL_MS": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LEASE_WAIT_POLL_SECONDS": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADER_LOCK_DIR": [
+   "market_agent/execution/process_guard.py"
+  ],
+  "env:TRADER_REQUIRE_LEASE": [
+   "market_agent/execution/lease.py"
+  ],
+  "env:TRADE_SYMBOL": [
+   "market_agent/agent_candidates.py"
+  ],
+  "env:TRADE_SYMBOLS": [
+   "market_agent/approvals.py"
+  ],
+  "env:TRADING_HALTED": [
+   "market_agent/execution/risk_guard.py"
+  ],
+  "env:TRADING_HALT_PATH": [
+   "market_agent/execution/risk_guard.py"
+  ],
+  "env:TREASURY_POLL_SECONDS": [
+   "watchers/treasury_watcher.py"
+  ],
+  "env:TREASURY_URLS": [
+   "watchers/treasury_watcher.py"
+  ],
+  "env:TREND_FETCHER_DATABENTO_TIMEOUT_SECONDS": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_FINNHUB_MAX_QUOTE_AGE_SECONDS": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_FINNHUB_TIMEOUT_SECONDS": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_FLAT_THRESHOLD_PCT": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_HYPERLIQUID_ALIASES": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_HYPERLIQUID_QUOTE_MAX_REFERENCE_DEVIATION_PCT": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_HYPERLIQUID_TIMEOUT_SECONDS": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_TWELVEDATA_TIMEOUT_SECONDS": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_ZN_SYMBOL": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TREND_FETCHER_ZT_SYMBOL": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "env:TRIGGER_CONFIDENCE_FULL_SCALE": [
+   "market_agent/calibration.py"
+  ],
+  "env:TRIGGER_CONFIDENCE_RELEVANCE_THRESHOLD": [
+   "market_agent/calibration.py"
+  ],
+  "env:TROJANFLARE_SUBSCRIPTION_USER_AGENT": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "env:TRUTHSOCIAL_API_BASE_URL": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTHSOCIAL_BASE_URL": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTHSOCIAL_HANDLE": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTHSOCIAL_HANDLES": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTHSOCIAL_USER_AGENT": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTH_MEDIA_DIR": [
+   "tools/watch_truth_print.py"
+  ],
+  "env:TRUTH_MEDIA_TIMEOUT": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:TRUTH_POLL_SECONDS": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "env:WARMUP_PREVIEW_COUNT": [
+   "watchers/common.py"
+  ],
+  "env:WATCHER_TOP_TIER_SOURCES": [
+   "market_agent/ops/watcher_metrics.py"
+  ],
+  "env:WATCHTOWER_ACTIVE_HOURS_UTC": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_BASELINE_MULTIPLIER": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_DENIED_BURST": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_EXPECTED_PRINCIPALS": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_HALT_SEVERITIES": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_HEARTBEAT_DIR": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_METRICS_URL": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_MIN_TRADES": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_REJECTION_BURST": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_STATE_PATH": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCHTOWER_WINDOW_SECONDS": [
+   "market_agent/security/watchtower.py"
+  ],
+  "env:WATCH_CURL_IMPERSONATE": [
+   "watchers/common.py"
+  ],
+  "env:WATCH_DEDUP_MAX_KEYS": [
+   "watchers/dedup.py"
+  ],
+  "env:WATCH_DEDUP_WINDOW_SECONDS": [
+   "watchers/dedup.py"
+  ],
+  "env:WATCH_EVENTS_FSYNC": [
+   "market_agent/ingest/event_bus.py"
+  ],
+  "env:WATCH_EVENTS_PATH": [
+   "unified_market_agent.py"
+  ],
+  "env:WATCH_HEARTBEAT_PATH": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_HEARTBEAT_WRITE_SECONDS": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_LOG_BACKUP_COUNT": [
+   "watchers/log_rotation.py"
+  ],
+  "env:WATCH_LOG_FILE": [
+   "watchers/log_rotation.py"
+  ],
+  "env:WATCH_LOG_MAX_BYTES": [
+   "watchers/log_rotation.py"
+  ],
+  "env:WATCH_MAX_POLL_WORKERS": [
+   "watchers/free_sources.py"
+  ],
+  "env:WATCH_OUTPUT_DIR": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "env:WATCH_POLL_ISOLATION": [
+   "watchers/poll_isolation.py"
+  ],
+  "env:WATCH_POLL_TIMEOUT_SECONDS": [
+   "watchers/free_sources.py"
+  ],
+  "env:WATCH_REQUEST_TIMEOUT": [
+   "watchers/common.py"
+  ],
+  "env:WATCH_RESTART_BACKOFF_BASE_SECONDS": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_RESTART_BACKOFF_MAX_SECONDS": [
+   "watchers/heartbeat.py"
+  ],
+  "env:WATCH_USER_AGENT": [
+   "watchers/common.py"
+  ],
+  "env:WATCH_WARMUP_MODE": [
+   "watchers/common.py"
+  ],
+  "env:WEB_POLL_SECONDS": [
+   "watchers/common.py"
+  ],
+  "env:WEB_TRADE_ENABLE_DOCS": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "env:WEB_TRADE_HOST": [
+   "web_trade/backend/web_trade/__main__.py"
+  ],
+  "env:WEB_TRADE_MAIN_PERP_EXCEPTIONS": [
+   "web_trade/backend/web_trade/service.py"
+  ],
+  "env:WEB_TRADE_MIN_TRADE_NOTIONAL_USD": [
+   "web_trade/backend/web_trade/service.py"
+  ],
+  "env:WEB_TRADE_OPERATOR": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "env:WEB_TRADE_PERP_DEX": [
+   "web_trade/backend/web_trade/service.py"
+  ],
+  "env:WEB_TRADE_PORT": [
+   "web_trade/backend/web_trade/__main__.py"
+  ],
+  "env:WHITEHOUSE_URLS": [
+   "watchers/white_house_watcher.py"
+  ],
+  "env:WORKFLOW_APPROVAL_BACKEND": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_DATABASE_PATH": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_INTENT_TTL_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_KNOWN_SYMBOLS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_NOTIFIER": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_PRICE_MAX_AGE_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_PRICE_TOLERANCE_FRACTION": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_TELEGRAM_CHAT_ID": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_TTL_SECONDS": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_WEBHOOK_SECRET_FILE": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_APPROVAL_WEBHOOK_URL": [
+   "market_agent/approvals.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_ENABLED": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_LATENCY_TARGET_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_QUIET_WINDOW_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_DEGRADATION_WINDOW_SECONDS": [
+   "market_agent/workflow_degradation.py"
+  ],
+  "env:WORKFLOW_ENTRY_MARK_ATR_MULTIPLE": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_ENTRY_MARK_MIN_FRACTION": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_GRAPH_CHECKPOINT_BACKEND": [
+   "market_agent/workflow_graph_checkpoint.py"
+  ],
+  "env:WORKFLOW_GRAPH_CHECKPOINT_PATH": [
+   "market_agent/workflow_graph_checkpoint.py"
+  ],
+  "env:WORKFLOW_KNOWLEDGE_RETRIEVAL": [
+   "market_agent/knowledge/context.py"
+  ],
+  "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MARKET_SNAPSHOT_SOURCE": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MAX_MARKET_DATA_AGE_SECONDS": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MAX_RESUME_AGE_SECONDS": [
+   "market_agent/workflow_production_application.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_LESSON": [
+   "market_agent/workflow_memory_retrieval.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_MARKET_NOTE": [
+   "market_agent/workflow_memory_retrieval.py"
+  ],
+  "env:WORKFLOW_MEMORY_MAX_AGE_SECONDS_PLAYBOOK_RULE": [
+   "market_agent/workflow_memory_retrieval.py"
+  ],
+  "env:WORKFLOW_SPECIALIST_CONCURRENCY": [
+   "market_agent/workflow_coordinator_agent.py"
+  ],
+  "env:WSJ_FEEDS": [
+   "watchers/wsj_watcher.py"
+  ],
+  "env:WSJ_KEYWORDS": [
+   "watchers/wsj_watcher.py"
+  ],
+  "env:WSJ_POLL_SECONDS": [
+   "watchers/wsj_watcher.py"
+  ],
+  "env:WSJ_URLS": [
+   "watchers/wsj_watcher.py"
+  ],
+  "model:claude-haiku-5-5": [
+   "config/model_policy.json"
+  ],
+  "model:claude-opus-5-5": [
+   "config/model_policy.json",
+   "market_agent/evaluation/judge.py"
+  ],
+  "model:claude-sonnet-5-5": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5-mini": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5.4": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5.4-mini": [
+   "config/model_policy.json"
+  ],
+  "model:gpt-5.6-luna": [
+   "config/model_policy.json",
+   "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_LUNA_MODEL_ID)",
+   "market_agent/workflow_model_routing.py",
+   "prompts/default-v1.json"
+  ],
+  "model:gpt-5.6-sol": [
+   "config/model_policy.json",
+   "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_SOL_MODEL_ID)",
+   "market_agent/workflow_model_routing.py",
+   "prompts/default-v1.json"
+  ],
+  "model:gpt-5.6-terra": [
+   "config/model_policy.json",
+   "market_agent/backend/settings.py (MARKET_AGENT_WORKFLOW_TERRA_MODEL_ID)",
+   "market_agent/workflow_model_routing.py",
+   "prompts/default-v1.json"
+  ],
+  "model:text-embedding-3-small": [
+   "config/model_policy.json",
+   "market_agent/backend/settings.py (MARKET_AGENT_EMBEDDING_MODEL_ID)"
+  ],
+  "order:FundingHedgeGateway._open_hedge": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "order:FundingHedgeGateway._send_ioc": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "order:HyperliquidExecutor._add_isolated_margin_if_needed": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor._entry_limit_with_qty_backoff": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor._market_open_with_qty_backoff": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.apply_requested_leverage": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.cancel_entry_order": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.cancel_reduce_only_tpsl_orders": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.modify_reduce_only_tpsl_orders": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.place_reduce_only_limit_order": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.place_reduce_only_tpsl_order": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:HyperliquidExecutor.reduce_position": [
+   "market_agent/execution/gateway/orders.py"
+  ],
+  "order:WebTradeService.update_isolated_margin": [
+   "web_trade/backend/web_trade/service.py"
+  ],
+  "route:backend:GET /docs": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /docs/oauth2-redirect": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /health/live": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /health/ready": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /healthz": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /metrics": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /openapi.json": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/approvals": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/approvals/{approval_id}": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/prompt-releases/current": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/prompt-releases/rollout": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/tasks/{job_id}": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/tasks/{job_id}/events": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/traces/{trace_id}": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/workflows/{run_id}": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:GET /v1/workflows/{run_id}/events": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/approvals/{approval_id}:approve": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/approvals/{approval_id}:reject": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:abort": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:activate": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:canary": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases/{release_id}:shadow": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/prompt-releases:rollback": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/tasks/{task_name}": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/workflows": [
+   "market_agent/backend/api.py"
+  ],
+  "route:backend:POST /v1/workflows/{run_id}:cancel": [
+   "market_agent/backend/api.py"
+  ],
+  "route:web_trade:GET /api/account": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/account/history": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/favorites/markets": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/health": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/market/{symbol}/bars": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/market/{symbol}/book": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/market/{symbol}/snapshot": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/markets": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/positions/{symbol}/margin-limits": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:GET /api/session": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:POST /api/orders": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:POST /api/positions/{symbol}/leverage": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:POST /api/positions/{symbol}/margin": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:POST /api/positions/{symbol}/tpsl": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "route:web_trade:PUT /api/favorites/markets": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "secret:ANTHROPIC_API_KEY": [
+   "market_agent/evaluation/judge.py"
+  ],
+  "secret:BLOOMBERG_COOKIE_HEADER": [
+   "watchers/bloomberg_watcher.py"
+  ],
+  "secret:BLS_COOKIE_HEADER": [
+   "watchers/bls_watcher.py"
+  ],
+  "secret:DATABENTO_API_KEY": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "secret:DOL_COOKIE_HEADER": [
+   "watchers/dol_watcher.py"
+  ],
+  "secret:FINNHUB_API_KEY": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "secret:FINNHUB_TOKEN": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "secret:FUNDING_HEDGE_SECRET_KEY": [
+   "market_agent/execution/gateway/funding.py"
+  ],
+  "secret:GITHUB_TOKEN": [
+   "market_agent/security/incident_pipeline.py"
+  ],
+  "secret:HALT_CONTROL_KEY": [
+   "market_agent/execution/halt_control.py"
+  ],
+  "secret:HL_SECRET_KEY": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "secret:IRNA_COOKIE_HEADER": [
+   "watchers/irna_watcher.py"
+  ],
+  "secret:MARKET_AGENT_ADMIN_CAPABILITY_SECRET": [
+   "deployment/host/bindings.py"
+  ],
+  "secret:MARKET_AGENT_API_TOKEN": [
+   "market_agent/backend/settings.py"
+  ],
+  "secret:MARKET_AGENT_BACKUP_SCRATCH_POSTGRES_DSN": [
+   "scripts/backup/restore_drill.py"
+  ],
+  "secret:MARKET_AGENT_EVAL_REPORT_KEY": [
+   "market_agent/evaluation/report.py"
+  ],
+  "secret:MARKET_AGENT_HARNESS_SIGNING_KEY_ID": [
+   "deployment/host/signers.py"
+  ],
+  "secret:MARKET_AGENT_POSTGRES_DSN": [
+   "market_agent/approvals.py"
+  ],
+  "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "secret:OPENAI_API_KEY": [
+   "market_agent/agent_runtime.py"
+  ],
+  "secret:REDIS_PASSWORD": [
+   "market_agent/execution/key_custody.py"
+  ],
+  "secret:SAFETY_STATE_KEY": [
+   "market_agent/execution/risk_guard.py"
+  ],
+  "secret:SECURITY_DRILL_SIGNING_KEY": [
+   "market_agent/security/drill_injector.py"
+  ],
+  "secret:SPGLOBAL_PMI_COOKIE_HEADER": [
+   "watchers/spglobal_pmi_watcher.py"
+  ],
+  "secret:TEST_POSTGRES_DSN": [
+   "scripts/backup/restore_drill.py"
+  ],
+  "secret:TROJANFLARE_SUBSCRIPTION_URLS": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "secret:TROJANFLARE_SUBSCRIPTION_URL_1": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "secret:TROJANFLARE_SUBSCRIPTION_URL_2": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "secret:TROJANFLARE_SUBSCRIPTION_URL_3": [
+   "scripts/proxy/render_mihomo_config.py"
+  ],
+  "secret:TRUTHSOCIAL_COOKIE_HEADER": [
+   "watchers/truth_social_requests_watcher.py"
+  ],
+  "secret:TRUTHSOCIAL_TOKEN": [
+   "tools/watch_truth_print.py"
+  ],
+  "secret:TWELVEDATA_API_KEY": [
+   "cross_asset/trend_fetcher.py"
+  ],
+  "secret:WEB_ADMIN_TOKEN": [
+   "web_trade/backend/web_trade/api.py"
+  ],
+  "secret:WORKFLOW_APPROVAL_WEBHOOK_SECRET": [
+   "market_agent/approvals.py"
+  ],
+  "tool:web_search": [
+   "market_agent/retrieval_rag.py"
+  ],
+  "watcher:aaa": [
+   "watchers/aaa_watcher.py"
+  ],
+  "watcher:adp": [
+   "watchers/adp_watcher.py"
+  ],
+  "watcher:axios": [
+   "watchers/axios_watcher.py"
+  ],
+  "watcher:bls": [
+   "watchers/bls_watcher.py"
+  ],
+  "watcher:census_retail": [
+   "watchers/census_retail_watcher.py"
+  ],
+  "watcher:coindesk": [
+   "watchers/coindesk_watcher.py"
+  ],
+  "watcher:conference_board": [
+   "watchers/conference_board_watcher.py"
+  ],
+  "watcher:dol": [
+   "watchers/dol_watcher.py"
+  ],
+  "watcher:factbase": [
+   "watchers/factbase_watcher.py"
+  ],
+  "watcher:fed": [
+   "watchers/fed_watcher.py"
+  ],
+  "watcher:mni": [
+   "watchers/mni_watcher.py"
+  ],
+  "watcher:nyt": [
+   "watchers/nyt_watcher.py"
+  ],
+  "watcher:reuters": [
+   "watchers/reuters_watcher.py"
+  ],
+  "watcher:schwab": [
+   "watchers/schwab_watcher.py"
+  ],
+  "watcher:sec": [
+   "watchers/sec_watcher.py"
+  ],
+  "watcher:treasury": [
+   "watchers/treasury_watcher.py"
+  ],
+  "watcher:truth_social": [
+   "watchers/truth_social_watcher.py"
+  ],
+  "watcher:white_house": [
+   "watchers/white_house_watcher.py"
+  ],
+  "watcher:wsj": [
+   "watchers/wsj_watcher.py"
+  ]
+ }
+}

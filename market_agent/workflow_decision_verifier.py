@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from market_agent.workflow_contracts import (
+    Action,
     AgentReport,
     ContextSummary,
     CoordinatorPlan,
@@ -35,13 +36,19 @@ RewriteGenerator = Callable[[CorrectionContext], DecisionDraft]
 
 @dataclass(frozen=True, slots=True)
 class ObjectiveDecisionVerifier:
-    """Use Luna reflection only on the decision, then bound correction to two attempts."""
+    """Use Luna reflection only on the decision, then bound correction to two attempts.
+
+    AGT-05: the correction loop (``correct_output``) runs at most
+    ``max_correction_rounds`` rounds (patch, then rewrite) and stops as soon as
+    a round does not lower the objective issue count.
+    """
 
     context_factory: DecisionContextFactory
     reviewer: ReflectionReviewer
     generate_patch: PatchGenerator
     generate_rewrite: RewriteGenerator
     cancellation_check: Callable[[], bool] = lambda: False
+    max_correction_rounds: int = 2
     allowed_patch_paths: tuple[str, ...] = (
         "/action",
         "/execute_now",
@@ -103,4 +110,11 @@ class ObjectiveDecisionVerifier:
         )
         if outcome.disposition != "accept" or outcome.output_json is None:
             return None
-        return DecisionDraft.model_validate(json.loads(outcome.output_json))
+        if len(getattr(outcome, "attempted_modes", ())) > self.max_correction_rounds:
+            return None
+        corrected = DecisionDraft.model_validate_json(outcome.output_json)
+        # AGT-05: a correction may fix levels (copied from the technical setup)
+        # but may only downgrade the direction, never invent or flip a trade.
+        if corrected.action not in (decision.action, Action.NO_TRADE):
+            return None
+        return corrected

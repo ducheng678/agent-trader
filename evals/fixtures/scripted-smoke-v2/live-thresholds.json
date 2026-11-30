@@ -1,0 +1,12 @@
+{
+  "hard": {},
+  "quality": {
+    "default_minimum_cases": 1,
+    "minimum_cases": {},
+    "minimum_claims": {},
+    "minimum_holdout_cases": {},
+    "minimum_success_lower_bound": 0.0,
+    "minimum_success_rate": 1.0,
+    "require_baseline": false
+  }
+}

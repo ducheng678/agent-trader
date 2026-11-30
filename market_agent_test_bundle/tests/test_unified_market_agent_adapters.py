@@ -2,11 +2,25 @@ from __future__ import annotations
 
 import json
 import io
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+
+def _prompt_payload(text):
+    """Merge a framed prompt back into one dict (SEC-02).
+
+    Untrusted content now sits in <untrusted_data> JSON blocks after the trusted
+    JSON header; the fields are the same, so the assertions below still apply.
+    """
+    head = text.split("\n\n<untrusted_data", 1)[0]
+    merged = dict(json.loads(head))
+    for block in re.findall(r'<untrusted_data label="[^"]*">\n(.*?)\n</untrusted_data>', text, re.S):
+        merged.update(json.loads(block))
+    return merged
 
 
 def _minimal_playbook_payload():
@@ -210,20 +224,20 @@ def test_hyperliquid_executor_places_reduce_only_limit_take_profit(uma, monkeypa
 
 def test_event_file_watcher_skips_malformed_lines_and_recovers_after_truncate(uma, tmp_path):
     path = tmp_path / "events.jsonl"
-    path.write_text('{"id": 1, "headline": "old"}\n', encoding="utf-8")
+    path.write_text('{"source": "s", "item_id": "1", "id": 1, "headline": "old"}\n', encoding="utf-8")
 
     watcher = uma.EventFileWatcher(path, start_from="end", max_recent=10)
 
     with path.open("a", encoding="utf-8") as handle:
         handle.write("not-json\n")
-        handle.write('{"id": 2, "headline": "new"}\n')
+        handle.write('{"source": "s", "item_id": "2", "id": 2, "headline": "new"}\n')
 
     polled = watcher.poll()
 
     assert [event["id"] for event in polled] == [2]
     assert [event["id"] for event in watcher.recent()] == [1, 2]
 
-    path.write_text('{"id": 3, "headline": "after-truncate"}\n', encoding="utf-8")
+    path.write_text('{"source": "s", "item_id": "3", "id": 3, "headline": "after-truncate"}\n', encoding="utf-8")
     polled_after_truncate = watcher.poll()
 
     assert [event["id"] for event in polled_after_truncate] == [3]
@@ -235,9 +249,9 @@ def test_event_file_watcher_recent_uses_time_window_and_enriches_timestamps(uma,
     path.write_text(
         "\n".join(
             [
-                json.dumps({"id": 1, "headline": "stale", "published_at": "2026-03-27T11:00:00Z"}, ensure_ascii=False),
-                json.dumps({"id": 2, "headline": "fresh", "published_at": "2026-03-30T13:30:00.000Z"}, ensure_ascii=False),
-                json.dumps({"id": 3, "headline": "fallback-ingest-only"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "1", "id": 1, "headline": "stale", "published_at": "2026-03-27T11:00:00Z"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "2", "id": 2, "headline": "fresh", "published_at": "2026-03-30T13:30:00.000Z"}, ensure_ascii=False),
+                json.dumps({"source": "s", "item_id": "3", "id": 3, "headline": "fallback-ingest-only"}, ensure_ascii=False),
             ]
         )
         + "\n",
@@ -693,7 +707,7 @@ def test_execute_live_mode_flat_open_uses_market_adjustment_and_skips_without_mi
 
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None}
+            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None, "account_equity_usd": 100000.0}
 
         def get_mid_price(self, symbol):
             return None
@@ -732,7 +746,7 @@ def test_entry_limit_order_retries_with_qty_backoff_until_success(uma, monkeypat
 
     class Reader:
         def get_position_snapshot(self, symbol):
-            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None}
+            return {"symbol": symbol, "side": "flat", "size": 0.0, "entry_price": 0.0, "mid_price": None, "account_equity_usd": 100000.0}
 
         def get_sz_decimals(self, symbol):
             return 1
@@ -919,7 +933,7 @@ def test_engine_get_playbook_passive_attaches_single_1m_chart_image_when_enabled
         event_tape=[{"headline": "headline"}],
         recent_events=[],
         trigger_reason="passive_event_trigger",
-        trigger_event={"headline": "headline"},
+        trigger_event={"headline": "headline", "source": "fed"},
         has_live_position=False,
         trade_symbol_context={
             "trade_symbol_key": "BRENTOIL_USDC",
@@ -1017,7 +1031,7 @@ def test_engine_get_playbook_passive_keeps_chart_summary_when_images_disabled(um
         event_tape=[{"headline": "headline"}],
         recent_events=[],
         trigger_reason="passive_event_trigger",
-        trigger_event={"headline": "headline"},
+        trigger_event={"headline": "headline", "source": "fed"},
         has_live_position=False,
         trade_symbol_context={
             "trade_symbol_key": "BRENTOIL_USDC",
@@ -1081,7 +1095,7 @@ def test_engine_get_playbook_context_only_includes_web_search_and_payload_fields
         event_tape=[{"headline": "headline"}, {"headline": "follow-up"}],
         recent_events=[{"id": 1, "headline": "headline"}],
         trigger_reason="passive_event_trigger",
-        trigger_event={"headline": "headline"},
+        trigger_event={"headline": "headline", "source": "fed"},
         has_live_position=False,
         trade_symbol_context={
             "trade_symbol_key": "BTC_USDC",
@@ -1095,7 +1109,7 @@ def test_engine_get_playbook_context_only_includes_web_search_and_payload_fields
         active_symbol="BTC",
     )
 
-    user_payload = json.loads(captured["input"][1]["content"][0]["text"])
+    user_payload = _prompt_payload(captured["input"][1]["content"][0]["text"])
 
     assert captured["tools"] == []
     assert mode == "context_enriched_with_web"
@@ -1388,7 +1402,15 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
                         output_tokens_details=SimpleNamespace(reasoning_tokens=10),
                         total_tokens=150,
                     ),
-                    output=[SimpleNamespace(type="web_search_call")],
+                    # SEC-05: the mainline is persisted only with citations; the
+                    # web search result's url citation provides one.
+                    output=[
+                        SimpleNamespace(type="web_search_call"),
+                        SimpleNamespace(type="message", content=[SimpleNamespace(
+                            type="output_text",
+                            annotations=[SimpleNamespace(type="url_citation", url="https://www.reuters.com/markets/btc-etf", title="ETF demand")],
+                        )]),
+                    ],
                 )
             return SimpleNamespace(
                 id="resp_playbook_2",
@@ -1466,7 +1488,7 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
     assert engine.last_call_debug["market_mainline_web_search_budget"]["max_total_calls"] is None
     assert engine.last_call_debug["market_mainline_web_search_analysis"]["over_budget"] is False
     first_prompt = request_log[0]["input"][0]["content"][0]["text"]
-    first_payload = json.loads(request_log[0]["input"][1]["content"][0]["text"])
+    first_payload = _prompt_payload(request_log[0]["input"][1]["content"][0]["text"])
     assert "trade_symbol is the only trading instrument this helper serves" in first_prompt
     assert "Use diagnostic_instrument_universe only for diagnostic_instruments" in first_prompt
     assert "Use prior_materially_new_events only as background for already-known facts." in first_prompt
@@ -1494,19 +1516,25 @@ def test_engine_forced_news_context_emits_audit_callback_before_final_playbook(u
     assert request_log[0]["reasoning"]["effort"] == "xhigh"
     assert request_log[-1]["reasoning"]["effort"] == "high"
     assert request_log[-1]["tools"] == []
-    assert "market_mainline_context" not in json.loads(request_log[-1]["input"][1]["content"][0]["text"])
+    assert "market_mainline_context" not in _prompt_payload(request_log[-1]["input"][1]["content"][0]["text"])
     persisted_lines = [line for line in engine.helper_market_mainline_latest_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     persisted_payload = json.loads(persisted_lines[-1])
-    assert "selected_instrument" not in persisted_payload["market_mainline_context"]
-    assert persisted_payload["market_mainline_context"]["current_move_logic_mainline"] == "ETF-led crypto risk-on tone is supporting BTC."
-    assert persisted_payload["market_mainline_context"]["diagnostic_instruments"] == ["NDX", "DXY"]
+    # SEC-05: a structured, expiring record with citations replaces the free text.
+    assert "market_mainline_context" not in persisted_payload
+    record = persisted_payload["market_mainline_record"]
+    assert record["summary"] == "ETF-led crypto risk-on tone is supporting BTC."
+    assert record["citations"] == [{"domain": "reuters.com", "url": "https://www.reuters.com/markets/btc-etf", "title": "ETF demand"}]
+    assert record["symbol"] == "BTC-USDC" and record["expires_at"] > record["created_at"]
+    assert persisted_payload["diagnostic_instruments"] == ["NDX", "DXY"]
     assert persisted_payload["market_mainline_call_debug"]["winner_display_name"] == "BTC-USDC"
+    assert "raw_output_text" not in persisted_payload["market_mainline_call_debug"]
     materiality_lines = [line for line in engine.helper_materially_new_first_events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     materiality_payload = json.loads(materiality_lines[-1])
     assert materiality_payload["materially_new_first_events"][0] == {
         "event_timestamp": "2026-04-20T00:00:00Z",
         "source": "reuters",
         "title": "ETF demand accelerates for BTC",
+        "origin": "helper_model",  # model-written: never corroborates a trigger
     }
 
 
@@ -1568,7 +1596,7 @@ def test_engine_passive_playbook_includes_helper_analysis_even_with_live_positio
         event_tape=[{"headline": "ceasefire headline"}],
         recent_events=[{"headline": "ceasefire headline"}],
         trigger_reason="passive_event_trigger",
-        trigger_event={"headline": "ceasefire headline"},
+        trigger_event={"headline": "ceasefire headline", "source": "fed"},
         has_live_position=True,
         trade_symbol_context={
             "trade_symbol_key": "BTC_USDC",
@@ -1585,7 +1613,7 @@ def test_engine_passive_playbook_includes_helper_analysis_even_with_live_positio
     assert mode == "context_enriched_with_web"
     assert playbook.selected_symbol == "BTC-USDC"
     assert len(request_log) == 3
-    passive_payload = json.loads(request_log[0]["input"][1]["content"][0]["text"])
+    passive_payload = _prompt_payload(request_log[0]["input"][1]["content"][0]["text"])
     assert "selected_instrument" not in passive_payload["market_mainline_context"]
     assert passive_payload["market_mainline_context"]["current_move_logic_mainline"] == (
         "BTC is trading on a ceasefire-driven risk-on unwind in energy and macro hedges."

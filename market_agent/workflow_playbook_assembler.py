@@ -32,7 +32,16 @@ def assemble_playbook(
     risk: RiskAssessment | None,
     evidence_references: tuple[str, ...] = (),
     route_history: tuple[str, ...] = (),
+    approval_reasons: tuple[str, ...] = (),
+    approval_request_id: str | None = None,
 ) -> WorkflowResult:
+    """Assemble the terminal result; never a playbook for an escalated intent.
+
+    ``risk.requires_escalation`` (or any exceptional-action reason) turns an
+    accepted intent into the terminal-safe ``needs_approval`` outcome when a
+    durable approval request was recorded, and into ``unknown``/no-trade
+    when none could be recorded. Either way nothing executes unreviewed.
+    """
     if decision is None:
         return unknown_playbook(
             workflow_id=workflow_id,
@@ -64,6 +73,28 @@ def assemble_playbook(
             trace_id=trace_id,
             reason="risk gate did not accept the decision",
             route_history=route_history + ("risk_rejected",),
+        )
+    if risk.requires_escalation or approval_reasons:
+        if approval_request_id is None:
+            return unknown_playbook(
+                workflow_id=workflow_id,
+                trace_id=trace_id,
+                reason="approval is required but no approval request could be recorded",
+                route_history=route_history + ("needs_approval", "approval_unavailable"),
+            )
+        return WorkflowResult(
+            workflow_id=workflow_id,
+            trace_id=trace_id,
+            knowledge_status=KnowledgeStatus.KNOWN,
+            uncertainty_reason=None,
+            terminal_mode=TerminalMode.NEEDS_APPROVAL,
+            final_action=Action.NO_TRADE,
+            evidence_references=evidence_references,
+            route_history=(
+                route_history + ("needs_approval",)
+                + tuple(f"approval_reason:{code}"[:256] for code in approval_reasons[:5])
+                + (f"approval_request:{approval_request_id}"[:256],)
+            )[-50:],
         )
     return WorkflowResult(
         workflow_id=workflow_id,

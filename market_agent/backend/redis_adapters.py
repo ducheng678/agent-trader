@@ -7,8 +7,10 @@ import json
 import math
 import re
 from secrets import SystemRandom
+import inspect
 import threading
 import uuid
+from collections import Counter
 from typing import Any, Protocol
 
 from market_agent.backend.errors import DependencyUnavailableError, TaskQueueFullError
@@ -274,13 +276,54 @@ class StreamDelivery:
     envelope: MessageEnvelope
 
 
+DEFAULT_STREAM_MAXLEN = 100_000
+DEFAULT_DEAD_LETTER_MAXLEN = 10_000
+DEAD_LETTER_SUFFIX = ":dead"
+
+
 class RedisStreamMessageBus:
-    def __init__(self, client: RedisLike, *, tenant_id: str, namespace: str = "market-agent", maximum_message_bytes: int = 65_536) -> None:
+    """Tenant-scoped Redis Streams.
+
+    REL-05: every ``XADD`` is bounded with ``MAXLEN ~`` (approximate trimming,
+    cheap for Redis): ``stream_maxlen`` for topic streams and
+    ``dead_letter_maxlen`` for their ``:dead`` streams. A client whose
+    ``xadd`` takes no ``maxlen`` (a minimal fake) is trimmed with ``XTRIM``
+    when it has one.
+    """
+
+    def __init__(self, client: RedisLike, *, tenant_id: str, namespace: str = "market-agent", maximum_message_bytes: int = 65_536,
+                 stream_maxlen: int = DEFAULT_STREAM_MAXLEN, dead_letter_maxlen: int = DEFAULT_DEAD_LETTER_MAXLEN) -> None:
         if not tenant_id.strip() or not namespace.strip() or maximum_message_bytes < 256:
             raise ValueError("invalid Redis message bus configuration")
+        if type(stream_maxlen) is not int or type(dead_letter_maxlen) is not int or min(stream_maxlen, dead_letter_maxlen) < 1:
+            raise ValueError("Redis stream bounds must be positive integers")
         self._client = client
         self._prefix = _tenant_namespace(namespace, tenant_id, "stream")
         self._maximum_message_bytes = maximum_message_bytes
+        self.stream_maxlen = stream_maxlen
+        self.dead_letter_maxlen = dead_letter_maxlen
+        self._xadd_takes_maxlen = _accepts_keyword(getattr(client, "xadd", None), "maxlen")
+
+    def _xadd(self, stream: str, fields: dict[str, str], maxlen: int) -> object:
+        if self._xadd_takes_maxlen:
+            return self._client.xadd(stream, fields, maxlen=maxlen, approximate=True)
+        identifier = self._client.xadd(stream, fields)
+        trim = getattr(self._client, "xtrim", None)
+        if callable(trim):
+            trim(stream, maxlen=maxlen, approximate=True)
+        return identifier
+
+    def stream_length(self, topic: str, *, dead_letter: bool = False) -> int | None:
+        """``XLEN`` of a topic stream (or its dead-letter stream); ``None`` when unknown."""
+
+        length = getattr(self._client, "xlen", None)
+        if not callable(length):
+            return None
+        try:
+            value = length(self._stream(topic) + (DEAD_LETTER_SUFFIX if dead_letter else ""))
+        except Exception:
+            return None
+        return int(value) if isinstance(value, int) else None
 
     def publish(self, message: MessageEnvelope) -> str:
         if type(message) is not MessageEnvelope or not message.topic.strip():
@@ -290,7 +333,8 @@ class RedisStreamMessageBus:
         request_id = _require_request_id(message.request_id)
         encoded = _encode({"topic": message.topic, "payload": payload, "request_id": request_id, "job_id": message.job_id, "message_id": message.message_id, "occurred_at": message.occurred_at, "trace_id": trace_id}, self._maximum_message_bytes)
         try:
-            identifier = self._client.xadd(self._stream(message.topic), {"envelope": encoded, "trace_id": trace_id})
+            identifier = self._xadd(self._stream(message.topic), {"envelope": encoded, "trace_id": trace_id},
+                                    self.stream_maxlen)
             return identifier.decode("utf-8") if isinstance(identifier, bytes) else str(identifier)
         except Exception as error:
             raise RedisUnavailableError("Redis stream publish failed") from error
@@ -363,7 +407,8 @@ class RedisStreamMessageBus:
             raise ValueError("dead-letter reason is required")
         payload = {"original_stream": delivery.stream, "original_message_id": delivery.message_id, "reason": reason, "envelope": json.loads(_encode(delivery.envelope.payload, self._maximum_message_bytes)), "trace_id": str(delivery.envelope.payload.get("trace_id") or delivery.envelope.request_id)}
         try:
-            identifier = self._client.xadd(delivery.stream + ":dead", {"envelope": _encode(payload, self._maximum_message_bytes)})
+            identifier = self._xadd(delivery.stream + DEAD_LETTER_SUFFIX,
+                                    {"envelope": _encode(payload, self._maximum_message_bytes)}, self.dead_letter_maxlen)
             self._client.xack(delivery.stream, group, delivery.message_id)
             return identifier.decode("utf-8") if isinstance(identifier, bytes) else str(identifier)
         except Exception as error:
@@ -397,8 +442,31 @@ class RedisStreamMessageBus:
                 yield StreamDelivery(stream=stream, message_id=str(normalized_id), envelope=envelope)
 
 
+def _accepts_keyword(function: Any, name: str) -> bool:
+    if not callable(function):
+        return False
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(parameter.name == name or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
+
+
+DEFAULT_MAX_DELIVERY_ATTEMPTS = 5
+
+
 class RedisMessageBusAdapter:
-    """MessageBus-compatible Redis Streams consumer with ack and dead-letter handling."""
+    """MessageBus-compatible Redis Streams consumer with ack and dead-letter handling.
+
+    A delivery whose handler raises a terminal error is dead-lettered at once.
+    One that keeps failing with a transient error is retried with backoff and
+    dead-lettered after ``max_delivery_attempts`` failures (REL-05), so a
+    poison message cannot block its consumer forever. Back-pressure
+    (``TaskQueueFullError``) is not a failure of the message and is not
+    counted. The count is per consumer process: a message claimed by another
+    worker starts again. Dead-lettered dispatch messages lose nothing: the job
+    store's recovery loop still owns the job.
+    """
 
     _RETRY_BASE_SECONDS = 0.25
     _RETRY_MAX_SECONDS = 5.0
@@ -406,11 +474,17 @@ class RedisMessageBusAdapter:
     _PENDING_BATCH_SIZE = 10
     _jitter = SystemRandom()
 
-    def __init__(self, stream_bus: RedisStreamMessageBus, *, group: str = "market-agent-workers") -> None:
+    def __init__(self, stream_bus: RedisStreamMessageBus, *, group: str = "market-agent-workers",
+                 max_delivery_attempts: int = DEFAULT_MAX_DELIVERY_ATTEMPTS) -> None:
         if type(stream_bus) is not RedisStreamMessageBus or not group.strip():
             raise ValueError("Redis message adapter requires a stream bus and consumer group")
+        if type(max_delivery_attempts) is not int or max_delivery_attempts < 1:
+            raise ValueError("max_delivery_attempts must be a positive integer")
         self._bus = stream_bus
         self._group = group
+        self.max_delivery_attempts = max_delivery_attempts
+        self._dead_lettered: Counter[tuple[str, str]] = Counter()
+        self._topics: set[str] = set()
         # A consumer name must be process/instance unique.  Reusing a stable
         # name makes two workers steal one another's pending entries and turns
         # a horizontal deployment into an accidental single consumer.
@@ -444,6 +518,8 @@ class RedisMessageBusAdapter:
         consumer = self._consumer
         health_key = consumer + ":" + topic
         stream = self._bus._stream(topic)
+        with self._health_lock:
+            self._topics.add(topic)
         try:
             self._bus._client.xgroup_create(stream, self._group, id="0", mkstream=True)
         except Exception as error:
@@ -455,6 +531,7 @@ class RedisMessageBusAdapter:
             failures = 0
             pending_cursor = "0-0"
             unresolved_deliveries: set[str] = set()
+            delivery_failures: Counter[str] = Counter()
             try:
                 while not self._stop.is_set() and not local_stop.is_set():
                     active_delivery: StreamDelivery | None = None
@@ -489,7 +566,11 @@ class RedisMessageBusAdapter:
                             try:
                                 handler(delivery.envelope)
                             except Exception as error:
-                                if self._is_transient_delivery_error(error):
+                                counted = not isinstance(error, TaskQueueFullError)
+                                if counted:
+                                    delivery_failures[delivery.message_id] += 1
+                                exhausted = delivery_failures[delivery.message_id] >= self.max_delivery_attempts
+                                if self._is_transient_delivery_error(error) and not exhausted:
                                     unresolved_deliveries.add(delivery.message_id)
                                     failures += 1
                                     self._mark_consumer_degraded(health_key, error)
@@ -497,16 +578,17 @@ class RedisMessageBusAdapter:
                                         return
                                     transient_delivery_failure = True
                                     break
-                                self._bus.dead_letter(
-                                    delivery,
-                                    group=self._group,
-                                    reason=type(error).__name__[:128],
-                                )
+                                reason = ("max_delivery_attempts" if self._is_transient_delivery_error(error)
+                                          else type(error).__name__[:128])
+                                self._bus.dead_letter(delivery, group=self._group, reason=reason)
+                                with self._health_lock:
+                                    self._dead_lettered[(topic, reason)] += 1
                             else:
                                 self._bus.ack(delivery, group=self._group)
                             # An empty poll or another delivery's ACK cannot
                             # resolve this ID; only ACK or completed DLQ+ACK can.
                             unresolved_deliveries.discard(delivery.message_id)
+                            delivery_failures.pop(delivery.message_id, None)
                             active_delivery = None
                         if transient_delivery_failure:
                             continue
@@ -569,6 +651,24 @@ class RedisMessageBusAdapter:
         self._stop.set()
         for thread in tuple(self._threads):
             thread.join(timeout=2.0)
+
+    def dead_letter_counts(self) -> dict[tuple[str, str], int]:
+        """``{(topic, reason): messages dead-lettered by this process}``."""
+
+        with self._health_lock:
+            return dict(self._dead_lettered)
+
+    def dead_letter_depths(self) -> dict[str, int]:
+        """``{topic: XLEN of its dead-letter stream}`` for every subscribed topic Redis reports."""
+
+        with self._health_lock:
+            topics = tuple(sorted(self._topics))
+        depths: dict[str, int] = {}
+        for topic in topics:
+            depth = self._bus.stream_length(topic, dead_letter=True)
+            if depth is not None:
+                depths[topic] = depth
+        return depths
 
     def health(self) -> RedisHealth:
         with self._health_lock:

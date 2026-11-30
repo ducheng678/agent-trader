@@ -6,6 +6,7 @@ import math
 from threading import RLock
 import time
 
+from market_agent.ops import tracing
 from market_agent.workflow_capabilities import CapabilityAuthorization
 from market_agent.workflow_metrics import MetricLabels, WorkflowMetrics
 from market_agent.workflow_structured_logging import StructuredEvent, StructuredLogger, identity_digest, summarize_payload
@@ -89,7 +90,11 @@ class ToolObserver:
         handle = self.start(trace, tool=tool, arguments=arguments, schema_hash=schema_hash,
                             authorization=authorize(), workflow_id=workflow_id)
         try:
-            result = invoke()
+            # OBS-02: an OpenTelemetry span opened around the invocation itself.
+            with tracing.local_tool_span("governed", trace_id=trace.trace_id,
+                                         **{"market_agent.tool_hash": handle.tool_hash,
+                                            "market_agent.task_id": handle.task_id}):
+                result = invoke()
         except Exception:
             self.end(handle, trace=trace, failed=True)
             raise

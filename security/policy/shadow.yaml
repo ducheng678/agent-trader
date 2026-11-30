@@ -1,0 +1,19 @@
+# Shadow preset: production inputs, dry-run executor (go-live stages 1-2).
+#
+# The security agents run in shadow mode here: they record verdicts but do not
+# block, so false-positive rates are measured before enforcement. The risk
+# caps mirror live, so a shadow run measures the refusals a live run would
+# see (and switching shadow -> live never loosens a limit).
+extends: base
+risk:
+  max_order_notional_usd: 500
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 2000
+  symbol_allowlist:
+    - BTC
+    - ETH
+    - SOL
+sentinel:
+  mode: shadow
+guardian:
+  mode: shadow

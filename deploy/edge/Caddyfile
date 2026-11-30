@@ -1,0 +1,93 @@
+# TLS-terminating reverse proxy in front of the backend API and web_trade.
+#
+# Neither app is reachable any other way: the backend binds 127.0.0.1 (bare
+# metal) or only the Compose network, web_trade likewise. The API keeps its
+# own per-principal bearer tokens; web_trade, which can place real orders,
+# is additionally behind oauth2-proxy (identity-aware access, deploy/edge/
+# oauth2-proxy.cfg): no request reaches it without a signed-in, allowed
+# identity, and WEB_ADMIN_TOKEN still unlocks the UI.
+#
+# PLACEHOLDERS (environment of the caddy process / container):
+#   AGENT_TRADER_API_DOMAIN     e.g. api.trader.example.com
+#   AGENT_TRADER_WEB_DOMAIN     e.g. trade.trader.example.com
+#   AGENT_TRADER_ACME_EMAIL     ACME account contact
+#   BACKEND_UPSTREAM            backend:8080 (Compose) or 127.0.0.1:8080 (host)
+#   WEB_TRADE_UPSTREAM          web_trade:8787 or 127.0.0.1:8787
+#   OAUTH2_PROXY_UPSTREAM       oauth2-proxy:4180 or 127.0.0.1:4180
+# Certificates come from ACME by default; for an internal CA replace the
+# `tls` line with: tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+# Validate: caddy validate --config deploy/edge/Caddyfile --adapter caddyfile
+
+{
+	email {$AGENT_TRADER_ACME_EMAIL:ops@example.invalid}
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}
+
+{$AGENT_TRADER_API_DOMAIN:api.agent-trader.example.invalid} {
+	tls {$AGENT_TRADER_ACME_EMAIL:ops@example.invalid}
+	import security_headers
+	request_body {
+		max_size 1MB
+	}
+	# /metrics is scraped from inside the network, never through the edge.
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy {$BACKEND_UPSTREAM:backend:8080} {
+		header_up X-Forwarded-Proto https
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+{$AGENT_TRADER_WEB_DOMAIN:trade.agent-trader.example.invalid} {
+	tls {$AGENT_TRADER_ACME_EMAIL:ops@example.invalid}
+	import security_headers
+
+	# oauth2-proxy's own endpoints (sign-in, callback, sign-out).
+	handle /oauth2/* {
+		reverse_proxy {$OAUTH2_PROXY_UPSTREAM:oauth2-proxy:4180} {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Uri {uri}
+		}
+	}
+
+	# Everything else: ask oauth2-proxy first; 401 sends the browser to sign in.
+	handle {
+		forward_auth {$OAUTH2_PROXY_UPSTREAM:oauth2-proxy:4180} {
+			uri /oauth2/auth
+			copy_headers X-Auth-Request-User X-Auth-Request-Email
+			@unauthorized status 401
+			handle_response @unauthorized {
+				redir * /oauth2/sign_in?rd={scheme}://{host}{uri}
+			}
+		}
+		# web_trade believes the identity and X-Forwarded-For only from this
+		# proxy (WEB_TRADE_TRUSTED_PROXIES). forward_auth replaced the
+		# X-Auth-Request-* headers with oauth2-proxy's; drop the one it does
+		# not set so a client cannot supply it, and let Caddy write
+		# X-Forwarded-For itself (no trusted_proxies: client values discarded).
+		reverse_proxy {$WEB_TRADE_UPSTREAM:web_trade:8787} {
+			header_up -X-Forwarded-Email
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

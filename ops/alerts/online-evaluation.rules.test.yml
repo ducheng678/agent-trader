@@ -1,0 +1,164 @@
+# Unit tests for online-evaluation.rules.yml:
+#   promtool test rules ops/alerts/online-evaluation.rules.test.yml
+rule_files:
+  - online-evaluation.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Drift against the 7-day baseline, with enough recent decisions.
+  - interval: 1m
+    input_series:
+      - series: 'online_eval_decisions{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "50x120"
+      - series: 'online_eval_decisions{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "400x120"
+      - series: 'online_eval_confidence_psi{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.5x120"
+      - series: 'online_eval_no_trade_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "0.75x120"
+      - series: 'online_eval_no_trade_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0.25x120"
+      - series: 'online_eval_agreement_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "0.5x120"
+      - series: 'online_eval_agreement_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0.875x120"
+      - series: 'online_eval_event_relevance_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "0.5x120"
+      - series: 'online_eval_event_relevance_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0.625x120"
+      - series: 'online_eval_long_share_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "0.25x120"
+      - series: 'online_eval_long_share_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0.75x120"
+      - series: 'online_eval_calibration_ece_ratio{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.25x120"
+      - series: 'online_eval_calibration_samples{instance="trader:9310",job="agent-trader-trader"}'
+        values: "40x120"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: OnlineEvalConfidenceDrift
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: OnlineEvalConfidenceDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Governed confidence distribution shifted against its 7-day baseline (PSI above 0.25)"
+              description: "Compare the recent and baseline confidence histograms in drift.json; check for a prompt, model or input change."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+      - eval_time: 45m
+        alertname: OnlineEvalNoTradeRateDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Governed no-trade rate moved more than 20 points from its 7-day baseline"
+              description: "Read the governed no-trade reasons in the weekly shadow report; a jump often means stale data or a failing node."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+      - eval_time: 45m
+        alertname: OnlineEvalAgreementRateDrop
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Legacy/governed action agreement fell more than 15 points below its 7-day baseline"
+              description: "The review queue holds this week's disagreements; label them before any switch of DECISION_SOURCE."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+      # 0.5 vs 0.625 is a 12.5-point move: below the 20-point threshold.
+      - eval_time: 45m
+        alertname: OnlineEvalEventRelevanceDrift
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: OnlineEvalDirectionMixDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Governed long/short mix moved more than 30 points from its 7-day baseline"
+              description: "Check whether the market regime changed or the model is biased towards one side."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+      - eval_time: 45m
+        alertname: OnlineEvalCalibrationErrorHigh
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: OnlineEvalCalibrationErrorHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Confidence calibration error on recent outcomes is above 0.15"
+              description: "Refit the outcome calibrator (python -m market_agent.evaluation.calibration fit) and re-issue the confidence artifact."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+
+  # A 50-point fall in the event relevance rate.
+  - interval: 1m
+    input_series:
+      - series: 'online_eval_decisions{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "30x60"
+      - series: 'online_eval_event_relevance_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "0.25x60"
+      - series: 'online_eval_event_relevance_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0.75x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: OnlineEvalEventRelevanceDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Event relevance rate moved more than 20 points from its 7-day baseline"
+              description: "A watcher may be flooding unrelated items, or the relevance judge changed behaviour."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+
+  # Too few recent decisions, or too few outcomes: no drift alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'online_eval_decisions{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "5x120"
+      - series: 'online_eval_confidence_psi{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.5x120"
+      - series: 'online_eval_no_trade_ratio{instance="trader:9310",job="agent-trader-trader",window="recent"}'
+        values: "1x120"
+      - series: 'online_eval_no_trade_ratio{instance="trader:9310",job="agent-trader-trader",window="baseline"}'
+        values: "0x120"
+      - series: 'online_eval_calibration_ece_ratio{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.5x120"
+      - series: 'online_eval_calibration_samples{instance="trader:9310",job="agent-trader-trader"}'
+        values: "10x120"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: OnlineEvalConfidenceDrift
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: OnlineEvalNoTradeRateDrift
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: OnlineEvalCalibrationErrorHigh
+        exp_alerts: []
+
+  # The daily job stopped writing drift metrics; the review queue is backed up.
+  - interval: 1m
+    input_series:
+      - series: 'online_eval_last_run_timestamp_seconds{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0x2400"
+      - series: 'online_eval_review_queue_pending{instance="trader:9310",job="agent-trader-trader"}'
+        values: "150x1600"
+    alert_rule_test:
+      - eval_time: 35h
+        alertname: OnlineEvalJobStale
+        exp_alerts: []
+      - eval_time: 37h
+        alertname: OnlineEvalJobStale
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Online evaluation has not written drift metrics for over 36 hours on trader:9310"
+              description: "Drift alerts are blind until the daily job runs again. Check agent-trader-online-eval.timer."
+              runbook_url: "ops/runbooks/online-evaluation.md"
+      - eval_time: 60m
+        alertname: OnlineReviewQueueBacklog
+        exp_alerts: []
+      - eval_time: 1500m
+        alertname: OnlineReviewQueueBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "More than 100 weekly review items have waited a day without a label"
+              description: "Label them with `python -m market_agent.evaluation.online review label`; confirmed failures go to the offline set within a week."
+              runbook_url: "ops/runbooks/online-evaluation.md"

@@ -1761,7 +1761,8 @@ def test_passive_irrelevant_writes_audit_history_with_llm_debug(uma, tmp_path):
     assert llm_debug["validated_playbook"]["trigger_event_relevance"] == "unrelated"
 
 
-def test_passive_event_judge_candidate_selection_uses_max_confidence():
+def test_passive_event_judge_candidate_selection_uses_min_confidence():
+    # SEC-02 (blueprint 6.4): act on the more cautious of the two samples.
     from market_agent.llm_engine import DiscretionaryLLMEngine
 
     selected = DiscretionaryLLMEngine._select_passive_event_judge_candidate(
@@ -1787,11 +1788,12 @@ def test_passive_event_judge_candidate_selection_uses_max_confidence():
         ]
     )
 
-    assert selected["sample_index"] == 2
-    assert selected["validated_output"]["action"] == "short"
+    assert selected["sample_index"] == 1
+    assert selected["validated_output"]["action"] == "no_trade"
 
 
-def test_passive_event_judge_candidate_selection_does_not_veto_relevant_with_duplicate():
+def test_passive_event_judge_candidate_selection_prefers_duplicate_over_relevant():
+    # SEC-02: the lower-confidence sample wins, so a duplicate verdict now vetoes the trade.
     from market_agent.llm_engine import DiscretionaryLLMEngine
 
     selected = DiscretionaryLLMEngine._select_passive_event_judge_candidate(
@@ -1817,8 +1819,8 @@ def test_passive_event_judge_candidate_selection_does_not_veto_relevant_with_dup
         ]
     )
 
-    assert selected["sample_index"] == 2
-    assert selected["validated_output"]["trigger_event_relevance"] == "relevant"
+    assert selected["sample_index"] == 1
+    assert selected["validated_output"]["trigger_event_relevance"] == "duplicate"
 
 
 def test_query_new_playbook_rejects_llm_selected_symbol_outside_fixed_trade_symbol(uma):
@@ -6496,3 +6498,76 @@ def test_exposure_risk_session_reverse_uses_filled_position_entry(uma):
     assert agent.risk_session.initial_entry_price == pytest.approx(99000.0)
     assert agent.risk_session.stop_loss_price == pytest.approx(101000.0)
     assert agent.risk_session.initial_risk_price_distance == pytest.approx(2000.0)
+
+
+def _stop_failure_fixture(uma, *, stop_failures):
+    reader = FakeReader()
+    executor = FakeExecutor(reader, "BTC")
+    executor.enabled = True
+    events = []
+    attempts = {"stop": 0}
+    closes = []
+    executor.cancel_reduce_only_tpsl_orders = lambda refs, plan_name=None: {"accepted": True}
+    executor.place_reduce_only_limit_order = lambda side, close_size, limit_price, plan_name=None, leg_name="": {
+        "accepted": True, "close_size": close_size, "limit_price": limit_price, "trigger_price": limit_price,
+        "order_kind": "limit", "is_trigger": False, "oid": 1,
+    }
+
+    def place_stop(side, close_size, trigger_price, tpsl, plan_name=None, leg_name=""):
+        attempts["stop"] += 1
+        if attempts["stop"] <= stop_failures:
+            return {"accepted": False, "message": "rejected"}
+        return {"accepted": True, "close_size": close_size, "trigger_price": trigger_price,
+                "order_kind": "trigger", "is_trigger": True, "oid": 2}
+
+    executor.place_reduce_only_tpsl_order = place_stop
+    executor.close_position = lambda side, reason, plan_name=None, position_before=None: closes.append((side, reason)) or {"accepted": True}
+    agent = make_agent(uma, reader=reader, executor=executor)
+    agent._audit_event = lambda name, payload=None: events.append(name)
+    session = uma.RiskSession(
+        plan_name="risk",
+        side="long",
+        baseline_size=10.0,
+        expected_size=10.0,
+        take_profit_legs=[
+            uma.ExitLeg(name="tp1", note="tp1", when_all=[uma.Condition(type="price_ge", level=111.0)], close_fraction=0.5),
+        ],
+        stop_loss_legs=[
+            uma.ExitLeg(name="stop", note="sl", when_all=[uma.Condition(type="price_le", level=109.0)], close_fraction=1.0),
+        ],
+        take_profit_legs_scale_from_initial_size=True,
+    )
+    return agent, session, attempts, closes, events
+
+
+def test_stop_placement_failure_is_retried_once_then_succeeds(uma):
+    from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+
+    agent, session, attempts, closes, events = _stop_failure_fixture(uma, stop_failures=1)
+    agent._sync_risk_session_resting_orders(session)
+    assert attempts["stop"] == 2
+    assert closes == []
+    assert session.use_resting_exit_orders is True
+    assert "risk_session_stop_placement_retry" in events
+    assert HaltSwitch(RiskLimits.from_env().halt_path).is_halted() is False
+
+
+def test_stop_placement_failing_twice_flattens_and_halts(uma):
+    from market_agent.execution.risk_guard import HaltSwitch, RiskLimits
+
+    agent, session, attempts, closes, events = _stop_failure_fixture(uma, stop_failures=99)
+    agent._sync_risk_session_resting_orders(session)
+    assert attempts["stop"] == 2
+    assert closes == [("long", "stop_placement_failed_flatten")]
+    assert "risk_session_stop_placement_failed_flattened" in events
+    halt = HaltSwitch(RiskLimits.from_env().halt_path).status()
+    assert halt["halted"] is True and halt["actor"] == "risk_session"
+
+
+def test_stop_failure_flatten_can_be_disabled(uma, monkeypatch):
+    monkeypatch.setenv("RISK_FLATTEN_ON_STOP_FAILURE", "false")
+    agent, session, attempts, closes, events = _stop_failure_fixture(uma, stop_failures=99)
+    agent._sync_risk_session_resting_orders(session)
+    assert attempts["stop"] == 1
+    assert closes == []
+    assert session.use_resting_exit_orders is False

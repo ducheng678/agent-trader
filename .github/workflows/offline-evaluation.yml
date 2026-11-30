@@ -5,15 +5,205 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+# Dependabot (github-actions ecosystem) keeps both in step.
+
 jobs:
-  quality-gate:
+  lint:
+    name: lint and types
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install locked dependencies and tools
+        run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install ruff==0.17.6 mypy==2.4.1
+      # Repo-wide minimal rules plus the strict set on market_agent/execution/
+      # (see [tool.ruff] in pyproject.toml).
+      - name: Ruff
+        run: ruff check --output-format=github .
+      # Scope comes from [tool.mypy] files in pyproject.toml.
+      - name: Mypy (market_agent/execution)
+        run: mypy
+      - name: Every environment variable the code reads is documented
+        run: python scripts/config/env_inventory.py --check
+      # The backend verifies prompts against this file where .git is absent
+      # (the Docker image); it must list exactly the git-tracked manifests.
+      - name: Prompt manifest digest matches the git-tracked manifests
+        run: python scripts/prompts/manifest_digest.py --check
+      # AGT-09: every agent and live prompt bundle is sealed and valid.
+      - name: Prompt bundles are sealed
+        run: python scripts/prompts/seal_bundle.py --check
+      # AGT-11: documentation never links to a file that does not exist.
+      - name: Documentation links resolve
+        run: python scripts/docs/check_links.py
+      # ENG-09: every release manifest is valid and the newest describes the
+      # tree (a policy, prompt or model-policy change needs a version bump).
+      - name: Release manifests match the tree
+        run: python scripts/release/make_release.py --check
+
+  knowledge-as-of:
+    name: knowledge documents are not backdated (AGT-08)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Full history: the check compares each document's as_of with the
+      # commit that first added it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install --require-hashes -r requirements.lock
+      - name: Knowledge as_of and index availability times
+        run: python scripts/knowledge/check_as_of.py --check
+
+  alert-rules:
+    name: alert rules (promtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Pinned release; the checksum is from the upstream sha256sums.txt of
+      # the v3.16.0 GitHub release. Bump both together.
+      PROMETHEUS_VERSION: "3.16.0"
+      PROMETHEUS_SHA256: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install promtool (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          asset="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${asset}" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${asset}"
+          echo "${PROMETHEUS_SHA256}  ${RUNNER_TEMP}/${asset}" | sha256sum --check --strict -
+          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}" \
+            "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          install -m 0755 "${RUNNER_TEMP}/prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" "${RUNNER_TEMP}/promtool"
+          echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/promtool" --version
+      - name: Check alert rules
+        run: promtool check rules ops/alerts/*.rules.yml
+      - name: Unit-test alert rules
+        run: promtool test rules ops/alerts/*.rules.test.yml
+
+  python-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install --require-hashes -r requirements.lock
+      # Live provider and exchange tests stay skipped: they need credentials
+      # and are gated by RUN_REAL_* environment flags. Coverage floor
+      # ([tool.coverage.report] fail_under) applies to market_agent/execution.
+      - name: Full offline test suite with coverage
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          --cov=market_agent.execution
+          --cov-report=term-missing
+          --cov-report=xml:coverage.xml
+          market_agent_test_bundle/tests
+          funding_fee_avoidance/tests
+          web_trade/backend/tests
+      - name: Test suite left no runtime state in the checkout
+        run: |
+          status=0
+          for dir in runtime logs; do
+            if [ -e "$dir" ]; then
+              echo "::error::tests wrote into ./$dir; redirect paths to tmp_path in conftest"
+              find "$dir" -maxdepth 3 | head -50
+              status=1
+            fi
+          done
+          exit "$status"
+
+  # REL-09 release gate: provider timeout storm, Redis loss, exchange 5xx and
+  # lost responses, process kill mid-order, stale market data and event bus
+  # truncation, each checked for backoff, breaker, safe degradation, bounded
+  # attempts and a recorded failure chain. Offline: every client is a fake.
+  chaos:
+    name: chaos suite (REL-09)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install --require-hashes -r requirements.lock
+      - name: Run the offline chaos scenarios
+        run: |
+          set -euo pipefail
+          python scripts/chaos/run.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Chaos run left no runtime state in the checkout
+        run: |
+          if [ -e runtime ]; then
+            echo "::error::the chaos suite wrote into ./runtime"
+            exit 1
+          fi
+
+  frontend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web_trade/frontend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web_trade/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install --require-hashes -r requirements.lock
       # Public CI has no host-owned model executor or release credentials.
       # Recorded fixtures are regression inputs, never a release decision.
       - name: Verify versioned offline fixtures (non-release)
@@ -22,6 +212,36 @@ jobs:
           --manifest evals/datasets/offline-safety-v1.manifest.json
       - name: Verify executed release-gate contract
         run: >-
-          python -m pytest -q
+          python -m pytest -q -p no:cacheprovider
           market_agent_test_bundle/tests/test_executed_evaluation.py
           market_agent_test_bundle/tests/test_evaluation_fixture_cli.py
+          market_agent_test_bundle/tests/test_eval_v2_gates.py
+      # Executed mode on the real governed workflow with the scripted model
+      # provider (offline, deterministic). Not release eligible: that needs
+      # production_executor on a host with credentials.
+      - name: Executed evaluation of the scripted smoke fixture
+        env:
+          MARKET_AGENT_EVAL_CODE_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python -m market_agent.evaluation_cli run \
+            --datasets evals/fixtures/scripted-smoke-v2/manifest.json \
+            --executor-factory market_agent.evaluation.factories:scripted_executor \
+            --script evals/fixtures/scripted-smoke-v2/scripts.json \
+            --thresholds evals/fixtures/scripted-smoke-v2/thresholds.json \
+            --runs 3 --output-dir "${RUNNER_TEMP}/evaluation-reports" \
+            --trend-db "${RUNNER_TEMP}/evaluation_trend.sqlite3" | tee "${RUNNER_TEMP}/evaluation.json"
+          bundle="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["bundle"])' "${RUNNER_TEMP}/evaluation.json")"
+          for name in report.json scorecard.md junit.xml cases.jsonl; do
+            test -s "${bundle}/${name}" || { echo "::error::missing ${name} in the report bundle"; exit 1; }
+          done
+          cat "${bundle}/scorecard.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # --- EVAL-02: v2 datasets (model-drafted labels, non-release) ---------
+      # Schema, manifest hashes, split leakage, difficulty mix and
+      # point-in-time checks, then a byte-for-byte rebuild from the seeded
+      # generator. Draft labels never count towards a release gate.
+      - name: Validate v2 evaluation datasets (EVAL-02)
+        run: |
+          python scripts/evals/validate_datasets.py
+          python scripts/evals/build_datasets_v2.py --check

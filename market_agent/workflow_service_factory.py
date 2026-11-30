@@ -23,7 +23,13 @@ from market_agent.workflow_contracts import (
     WorkflowRequest,
     WorkflowResult,
 )
-from market_agent.workflow_graph import DecisionBuilder, DecisionVerifier, TechnicalSelector, WorkflowServices
+from market_agent.workflow_graph import (
+    DecisionBuilder,
+    DecisionVerifier,
+    RecoveryAbandoned,
+    TechnicalSelector,
+    WorkflowServices,
+)
 from market_agent.workflow_observation import ExecutionObservationCollector
 from market_agent.workflow_memory_retrieval import CoreExperienceSummary
 from market_agent.workflow_prompt_config import WorkflowPromptPin
@@ -104,6 +110,26 @@ class CoordinatorRuntime:
             })
 
         def recover(value: CoordinatorPlan, reports: tuple[AgentReport, ...]) -> tuple[CoordinatorPlan, tuple[AgentReport, ...]] | None:
+            # ``progress`` holds the latest plan/reports once recovery work
+            # has been dispatched. From then on, giving up (or failing) must
+            # hand that plan back so the graph can attribute the dispatched
+            # attempts and end safe-unknown, instead of returning ``None``.
+            progress: list[tuple[CoordinatorPlan, tuple[AgentReport, ...]]] = []
+            try:
+                outcome = _recover(value, reports, progress)
+            except Exception as error:
+                if progress:
+                    raise RecoveryAbandoned(*progress[-1], type(error).__name__) from error
+                raise
+            if outcome is None and progress:
+                raise RecoveryAbandoned(*progress[-1], "recovery_abandoned")
+            return outcome
+
+        def _recover(
+            value: CoordinatorPlan,
+            reports: tuple[AgentReport, ...],
+            progress: list[tuple[CoordinatorPlan, tuple[AgentReport, ...]]],
+        ) -> tuple[CoordinatorPlan, tuple[AgentReport, ...]] | None:
             current_plan, current_reports = value, reports
             available = remaining_after(budget, current_plan)
             while True:
@@ -146,6 +172,7 @@ class CoordinatorRuntime:
                     unresolved_conflicts=bound.unresolved_conflicts,
                 )
                 current_reports = surviving_reports + recovery_reports
+                progress.append((current_plan, current_reports))
                 available = remaining_after(available, bound)
 
         return WorkflowServices(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
@@ -8,6 +9,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from market_agent.exchange import HyperliquidExecutor, HyperliquidRestReader
+from market_agent.risk_engine.origin_trace import bound_order_context
+from market_agent.security.environment import is_strict
 from market_agent.symbols import canonicalize_execution_symbol, split_execution_symbol
 
 from web_trade.backend.web_trade.ledger import (
@@ -19,6 +22,9 @@ from web_trade.backend.web_trade.margin import calculate_margin_limits
 
 
 ExecutorFactory = Callable[[Any, str], Any]
+
+_logger = logging.getLogger("web_trade.service")
+PROTECTIVE_STOP_LEG = "web_protective_stop"
 
 
 RESOLUTION_TO_INTERVAL = {
@@ -88,6 +94,41 @@ def _result_accepted(result: Any) -> bool:
     if status == "err":
         return False
     return True
+
+
+def _manual_stop_price(stop_price: Any, *, side: str, reference_price: float) -> Optional[float]:
+    """The stop a risk-increasing manual order carries to the pre-trade guard (SAFE-01).
+
+    In strict mode a risk-increasing manual order without a stop is refused
+    (send ``reduce_only`` to only reduce a position). A stop on the wrong side
+    of the entry is refused everywhere.
+    """
+    stop = _as_float(stop_price, 0.0)
+    if stop <= 0.0:
+        if is_strict():
+            raise ValueError(
+                "stop_price is required for a risk-increasing manual order in strict mode "
+                "(send reduce_only to only reduce a position)"
+            )
+        return None
+    if reference_price > 0.0 and (
+        (side == "long" and stop >= reference_price) or (side == "short" and stop <= reference_price)
+    ):
+        raise ValueError("stop_price must be below the entry for a long and above it for a short")
+    return stop
+
+
+def _journal_note(payload: Dict[str, Any]) -> None:
+    """A ``note`` in the order journal on the current trace (the manual order's request)."""
+    try:
+        from market_agent.execution import order_journal
+        from market_agent.ops import structured_logging
+
+        journal = order_journal.default_journal()
+        if journal is not None:
+            journal.append("note", payload, trace_id=structured_logging.get_trace_id())
+    except Exception as exc:  # the flatten already happened; the log line keeps the record
+        _logger.error("web_trade journal note failed: %s", type(exc).__name__)
 
 
 def _configured_min_trade_notional_usd() -> float:
@@ -592,6 +633,7 @@ class WebTradeService:
         reduce_only: bool = False,
         close_all: bool = False,
         position_action: str = "open",
+        stop_price: float = 0.0,
     ) -> Dict[str, Any]:
         symbol = self._symbol(symbol)
         raw_type = str(order_type or "").strip().lower()
@@ -686,7 +728,144 @@ class WebTradeService:
                         f"minimum {min_trade_notional:.6f} USDC."
                     ),
                 }
+        stop: Optional[float] = None
+        entry_reference = (
+            _as_float(limit_price, 0.0)
+            if raw_type == "limit" and _as_float(limit_price, 0.0) > 0.0
+            else _as_float(snapshot.get("mid_price"), 0.0)
+        )
+        if not reduce_only:
+            stop = _manual_stop_price(stop_price, side=target_side, reference_price=entry_reference)
         executor = self._executor(symbol)
+        with bound_order_context(stop_price=stop, entry_price=entry_reference if stop else None):
+            result = self._send_manual_order(
+                executor, symbol=symbol, raw_type=raw_type, target_side=target_side, snapshot=snapshot,
+                requested_notional=requested_notional, requested_leverage=requested_leverage,
+                limit_price=limit_price, reduce_only=reduce_only, close_all=close_all,
+                is_reverse_action=is_reverse_action,
+            )
+        response = {
+            "accepted": _result_accepted(result),
+            "symbol": symbol,
+            "order_type": raw_type,
+            "side": target_side,
+            "margin_usd": requested_margin,
+            "target_notional_usd": requested_notional,
+            "leverage": requested_leverage,
+            "close_all": bool(close_all),
+            "position_action": raw_position_action,
+            "result": result,
+        }
+        if stop is not None:
+            response["stop_price"] = stop
+            protection = self._protect_new_position(executor, symbol=symbol, side=target_side, stop=stop,
+                                                    entry_result=result, action=raw_position_action)
+            response["protective_stop"] = protection
+            if protection.get("status") == "failed_flattened":
+                response["accepted"] = False
+                response["stage"] = "stop_placement_failed"
+        if is_reverse_action and _result_accepted(result):
+            after_snapshot = self._position_snapshot(symbol)
+            if snapshot_has_open_position(after_snapshot):
+                response["position"] = self.ledger.overlay_position(after_snapshot)
+        if isinstance(result, dict):
+            message = str(result.get("message", "") or "").strip()
+            if message:
+                response["message"] = message
+            for key in ("partial_fill", "requested_qty", "filled_qty", "filled_notional_usd"):
+                if key in result:
+                    response[key] = result[key]
+        if response.get("stage") == "stop_placement_failed":
+            response["message"] = str(response["protective_stop"].get("message") or "")
+        return response
+
+    def _protect_new_position(
+        self,
+        executor: Any,
+        *,
+        symbol: str,
+        side: str,
+        stop: float,
+        entry_result: Any,
+        action: str,
+    ) -> Dict[str, Any]:
+        """Place the reduce-only stop-loss at ``stop`` for the position a manual order opened (SAFE-01).
+
+        The stop the pre-trade guard checked is placed on the exchange through
+        the gateway (``place_reduce_only_tpsl_order``, ``tpsl="sl"``) for the
+        whole position on ``side`` as it stands after the fill. When it cannot
+        be placed (refused, an error, or an executor without TP/SL support) the
+        position is closed at market (``close_position``) and both are
+        journaled: a manual position never stays open without its stop.
+
+        Returns ``{"status": ...}``: ``placed``, ``failed_flattened``,
+        ``dry_run`` (live trading off), ``not_filled`` (the order was refused)
+        or ``pending_fill`` (a resting limit order: no position yet; set the
+        stop with TP/SL once it fills).
+        """
+        base: Dict[str, Any] = {"stop_price": stop, "symbol": symbol, "side": side}
+        if not _result_accepted(entry_result):
+            return {**base, "status": "not_filled"}
+        if not bool(getattr(executor, "enabled", False)):
+            return {**base, "status": "dry_run",
+                    "message": "ENABLE_LIVE_TRADING=false: the stop-loss is not placed in a dry run."}
+        snapshot = self._position_snapshot(symbol)
+        current_side = str(snapshot.get("side", "") or "").lower()
+        size = abs(_as_float(snapshot.get("size"), 0.0))
+        if not snapshot_has_open_position(snapshot) or current_side != side or size <= 0.0:
+            _journal_note({"event": "web_trade_protective_stop_pending_fill", "origin": "manual",
+                           "surface": "web_trade", "action": action, **base})
+            return {**base, "status": "pending_fill",
+                    "message": "No filled position yet: set the stop-loss with TP/SL once the order fills."}
+        placement: Dict[str, Any]
+        place = getattr(executor, "place_reduce_only_tpsl_order", None)
+        if not callable(place):
+            placement = {"accepted": False, "message": "this executor cannot place reduce-only stop orders"}
+        else:
+            try:
+                placement = place(side=side, close_size=size, trigger_price=stop, tpsl="sl",
+                                  plan_name="web_trade", leg_name=PROTECTIVE_STOP_LEG)
+            except Exception as exc:  # the close below must still happen
+                placement = {"accepted": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+        if _result_accepted(placement):
+            return {**base, "status": "placed", "close_size": size, "order": placement}
+        try:
+            close_result = executor.close_position(side, "web_stop_placement_failed_flatten", "web_trade",
+                                                   position_before=snapshot)
+        except Exception as exc:
+            close_result = {"accepted": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+        flattened = _result_accepted(close_result)
+        _journal_note({"event": "web_trade_stop_placement_failed_flattened", "origin": "manual",
+                       "surface": "web_trade", "action": action, **base, "close_size": size,
+                       "placement": placement, "close_result": close_result, "flattened": flattened})
+        _logger.error("web_trade: stop for %s %s could not be placed; position closed=%s", symbol, side, flattened)
+        return {
+            **base,
+            "status": "failed_flattened",
+            "placement": placement,
+            "close_result": close_result,
+            "flattened": flattened,
+            "message": (
+                f"The stop-loss at {stop} could not be placed, so the {symbol} position was closed"
+                + ("." if flattened else " - THE CLOSE FAILED: close it by hand now.")
+            ),
+        }
+
+    def _send_manual_order(
+        self,
+        executor: Any,
+        *,
+        symbol: str,
+        raw_type: str,
+        target_side: str,
+        snapshot: Dict[str, Any],
+        requested_notional: float,
+        requested_leverage: int,
+        limit_price: float,
+        reduce_only: bool,
+        close_all: bool,
+        is_reverse_action: bool,
+    ) -> Any:
         if reduce_only:
             current_side = str(snapshot.get("side", "") or "").lower()
             current_size = abs(_as_float(snapshot.get("size"), 0.0))
@@ -747,30 +926,7 @@ class WebTradeService:
                 position_before=snapshot,
                 execution_mid_price=_as_float(snapshot.get("mid_price"), 0.0),
             )
-        response = {
-            "accepted": _result_accepted(result),
-            "symbol": symbol,
-            "order_type": raw_type,
-            "side": target_side,
-            "margin_usd": requested_margin,
-            "target_notional_usd": requested_notional,
-            "leverage": requested_leverage,
-            "close_all": bool(close_all),
-            "position_action": raw_position_action,
-            "result": result,
-        }
-        if is_reverse_action and _result_accepted(result):
-            after_snapshot = self._position_snapshot(symbol)
-            if snapshot_has_open_position(after_snapshot):
-                response["position"] = self.ledger.overlay_position(after_snapshot)
-        if isinstance(result, dict):
-            message = str(result.get("message", "") or "").strip()
-            if message:
-                response["message"] = message
-            for key in ("partial_fill", "requested_qty", "filled_qty", "filled_notional_usd"):
-                if key in result:
-                    response[key] = result[key]
-        return response
+        return result
 
     def set_position_tpsl(
         self,
@@ -829,7 +985,7 @@ class WebTradeService:
             "orders": orders,
         }
 
-    def rebalance_leverage(self, symbol: str, target_leverage: int) -> Dict[str, Any]:
+    def rebalance_leverage(self, symbol: str, target_leverage: int, stop_price: float = 0.0) -> Dict[str, Any]:
         symbol = self._symbol(symbol)
         before = self._position_snapshot(symbol)
         if not snapshot_has_open_position(before):
@@ -837,6 +993,10 @@ class WebTradeService:
         before_view = self.ledger.overlay_position(before)
         target = max(1, min(int(target_leverage or 0), int(before.get("max_leverage", 0) or target_leverage or 1)))
         side = str(before.get("side", "") or "").lower()
+        # The reopen is a risk increase: its stop is checked before the close,
+        # so a strict-mode rebalance without one never leaves the position closed.
+        mid_price = _as_float(before.get("mid_price"), 0.0)
+        stop = _manual_stop_price(stop_price, side=side, reference_price=mid_price)
         target_notional, rebalance_margin = _leverage_rebalance_target_from_position(before, target)
         if target_notional <= 0.0:
             raise ValueError("Could not determine current position notional and leverage for leverage rebalance.")
@@ -879,15 +1039,16 @@ class WebTradeService:
 
         leverage_result = executor.apply_requested_leverage(target)
         flat_snapshot = _synthetic_flat_snapshot_after_close(before)
-        open_result = executor.execute_position_target(
-            target_side=side,
-            target_notional_usd=target_notional,
-            requested_leverage=target,
-            reason="web_leverage_rebalance_open",
-            plan_name="web_trade",
-            position_before=flat_snapshot,
-            execution_mid_price=_as_float(before.get("mid_price"), 0.0),
-        )
+        with bound_order_context(stop_price=stop, entry_price=mid_price if stop else None):
+            open_result = executor.execute_position_target(
+                target_side=side,
+                target_notional_usd=target_notional,
+                requested_leverage=target,
+                reason="web_leverage_rebalance_open",
+                plan_name="web_trade",
+                position_before=flat_snapshot,
+                execution_mid_price=mid_price,
+            )
         if not _result_accepted(open_result):
             self.ledger.record_hidden_rebalance(
                 symbol=symbol,
@@ -909,6 +1070,22 @@ class WebTradeService:
             target_leverage=target,
             target_notional_usd=target_notional,
         )
+        protection: Optional[Dict[str, Any]] = None
+        if stop is not None:
+            protection = self._protect_new_position(executor, symbol=symbol, side=side, stop=stop,
+                                                    entry_result=open_result, action="rebalance_leverage")
+            if protection.get("status") == "failed_flattened":
+                return {
+                    "accepted": False,
+                    "stage": "stop_placement_failed",
+                    "symbol": symbol,
+                    "target_leverage": target,
+                    "close_result": close_result,
+                    "leverage_result": leverage_result,
+                    "open_result": open_result,
+                    "protective_stop": protection,
+                    "message": protection.get("message", ""),
+                }
         expected_after = _expected_position_after_rebalance(
             before,
             open_result,
@@ -925,7 +1102,9 @@ class WebTradeService:
         if fresh_liquidation_price > 0.0:
             expected_after["liquidation_price"] = fresh_liquidation_price
         after = self.ledger.overlay_position(expected_after)
+        extra: Dict[str, Any] = {"protective_stop": protection} if protection is not None else {}
         return {
+            **extra,
             "accepted": True,
             "stage": "complete",
             "symbol": symbol,

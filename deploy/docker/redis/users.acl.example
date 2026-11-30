@@ -1,0 +1,27 @@
+# Redis ACL users for the agent-trader stack (review 7). Copy to
+# deploy/docker/secrets/redis_users.acl (git-ignored), owner 999 (the redis
+# image's user), mode 0600, and replace every <sha256 of ...> with
+#   printf '%s' "$password" | sha256sum | cut -d' ' -f1
+# Each password goes, raw, into its own owner-only secret file
+# (redis_trader_password, redis_backend_password, redis_healthcheck_password,
+# and the signer's URL in signer.secrets.env). See deploy/README.md, "Redis".
+#
+# No default user: an unauthenticated connection can do nothing.
+user default off
+
+# The trader: the lease, the fencing token, the shared halt and guard state.
+user trader on #<sha256 of the trader password> resetkeys ~agent-trader:* resetchannels +@all -@dangerous +info
+
+# The backend: its cache and rate-limit buckets (db 0), plus halts it writes
+# through to the shared halt key.
+user backend on #<sha256 of the backend password> resetkeys ~* resetchannels &* +@all -@dangerous +info
+
+# The signer: reads the lease and the fencing token, nothing else.
+user signer on #<sha256 of the signer password> resetkeys %R~agent-trader:lease:* resetchannels -@all +get +select +ping
+
+# The watchers parse untrusted web content: they may only append events to
+# the stream and set or read its publish-dedup markers.
+user watchers on #<sha256 of the watchers password> resetkeys ~agent-trader:events ~agent-trader:events:published:* resetchannels -@all +xadd +get +set +select +ping
+
+# The container healthcheck.
+user healthcheck on #<sha256 of the healthcheck password> resetkeys resetchannels -@all +ping

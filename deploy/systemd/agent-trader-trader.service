@@ -1,0 +1,96 @@
+# agent-trader trading process (unified_market_agent.py).
+# Install: see deploy/README.md. Paths assume a checkout at /opt/agent-trader
+# with a virtualenv at /opt/agent-trader/.venv and a system user agent-trader.
+#
+# Only ONE trader may be active per account and network. The trader takes an
+# flock in TRADER_LOCK_DIR (market_agent/execution/process_guard.py) and exits
+# if another instance holds it; do not enable this unit on the standby host.
+
+[Unit]
+Description=agent-trader trader (unified_market_agent.py)
+Documentation=file:///opt/agent-trader/deploy/README.md
+Wants=network-online.target agent-trader-watchers.service agent-trader-signer.service
+After=network-online.target agent-trader-watchers.service agent-trader-signer.service
+# Give up after 5 failed starts in 10 minutes; an operator must look.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+
+# Non-secret configuration only. Do not put HL_SECRET_KEY or
+# HL_SECRET_KEY_FILE in this file: EnvironmentFile= overrides Environment=.
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
+Environment=PYTHONUNBUFFERED=1
+# Strict mode for every production-only control (market_agent/security/environment.py).
+# Set here, not in the EnvironmentFile, so no service can run without it.
+Environment=MARKET_AGENT_ENVIRONMENT=production
+# JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
+Environment=LOG_FORMAT=json
+Environment=MPLCONFIGDIR=/tmp/matplotlib
+# SAFE-03: this process never holds the signing key. agent-trader-signer.service
+# holds it and signs over a Unix socket; strict live mode refuses to start if
+# this process can read the key file. The trader's uid must be listed in the
+# signer's HL_SIGNER_ALLOWED_UIDS.
+Environment=HL_SIGNER=remote
+Environment=HL_SIGNER_SOCKET=/run/agent-trader-signer/signer.sock
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE
+SupplementaryGroups=agent-trader-sign
+
+ExecStart=/opt/agent-trader/.venv/bin/python -u unified_market_agent.py
+# ENG-09: `systemctl reload` re-reads the configuration-version pointer
+# (MARKET_AGENT_CONFIG_VERSION_FILE) and switches policy preset, prompt pin and
+# model policy to that release without a restart; docs/release-process.md.
+# unified_market_agent.py installs the SIGHUP handler at startup; without a
+# pointer configured, SIGHUP is logged and ignored.
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Restart a crashed or killed trader with exponential backoff (5s .. 2min).
+Restart=on-failure
+RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=120s
+
+# SIGTERM asks the trader to stop at its next loop boundary, after the current
+# iteration (which can include a model call). A second SIGTERM forces exit.
+# KillMode=mixed sends SIGTERM to the main process only, then SIGKILL to the
+# whole group if it has not exited after TimeoutStopSec.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=300
+SendSIGKILL=yes
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+# /opt/agent-trader/safety holds the halt file and guard state
+# (TRADING_HALT_PATH, RISK_GUARD_STATE_PATH): owner agent-trader, group
+# agent-trader-sign, mode 2750, so the signer can read them and nothing else
+# of runtime/.
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data /opt/agent-trader/safety
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

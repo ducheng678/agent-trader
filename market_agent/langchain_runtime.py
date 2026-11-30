@@ -2,7 +2,47 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections.abc import Mapping
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
+
+from market_agent.providers.policy import model_policy
+
+
+class ProviderResponseError(RuntimeError):
+    """The provider answered with a failed response (``response.error``), typed by its code.
+
+    ``langchain_openai`` turns a failed Responses-API response into
+    ``ValueError(response.error)`` (``_construct_lc_result_from_responses_api``),
+    which a retry policy cannot tell apart from a local validation error. The
+    runtime re-raises it as this error so ``classify_provider_error`` can retry
+    ``server_error``/``rate_limit_exceeded``/timeouts and feed them to the breaker.
+    """
+
+    def __init__(self, code: str, message: str = "") -> None:
+        self.provider_error_code = str(code or "").strip()
+        self.code = self.provider_error_code
+        self.provider_message = str(message or "")
+        super().__init__(f"provider response error {self.provider_error_code or '<no code>'}: {self.provider_message}")
+
+
+def provider_error_fields(value: Any) -> Optional[Tuple[str, str]]:
+    """``(code, message)`` of a provider error object (``ResponseError`` or its dict form), else None."""
+    if isinstance(value, Mapping):
+        code, message = value.get("code"), value.get("message")
+    else:
+        code, message = getattr(value, "code", None), getattr(value, "message", None)
+    if not isinstance(code, str) or not code.strip() or message is None:
+        return None
+    return code.strip(), str(message)
+
+
+def translate_provider_value_error(exc: BaseException) -> Optional[ProviderResponseError]:
+    """The typed error for a ``ValueError`` that wraps a provider error object, else None."""
+    if not isinstance(exc, ValueError) or isinstance(exc, ProviderResponseError) or len(exc.args) != 1:
+        return None
+    fields = provider_error_fields(exc.args[0])
+    if fields is None:
+        return None
+    return ProviderResponseError(*fields)
 
 
 @dataclass
@@ -183,10 +223,19 @@ class LangChainResponsesRuntime:
     def __init__(self, *, api_key: str):
         self.api_key = api_key
 
-    def create(self, *, timeout: float, **create_kwargs: Any) -> LangChainResponse:
+    def _init_chat_model(self, model: str, **options: Any) -> Any:
         from langchain.chat_models import init_chat_model
 
+        return init_chat_model(model, **options)
+
+    def create(self, *, timeout: float, **create_kwargs: Any) -> LangChainResponse:
         model_name = str(create_kwargs["model"])
+        # AGT-10: this runtime speaks the OpenAI Responses API only. A model the
+        # policy assigns to another provider goes through market_agent.providers.
+        entry = model_policy().models.get(model_name)
+        if entry is not None and entry.provider != "openai":
+            raise ValueError(f"model {model_name} belongs to provider {entry.provider}; "
+                             "the live Responses runtime serves OpenAI models only")
         model_options: Dict[str, Any] = {
             "api_key": self.api_key,
             "use_responses_api": True,
@@ -196,7 +245,7 @@ class LangChainResponsesRuntime:
         }
         if "temperature" in create_kwargs:
             model_options["temperature"] = float(create_kwargs["temperature"])
-        model = init_chat_model(f"openai:{model_name}", **model_options)
+        model = self._init_chat_model(f"openai:{model_name}", **model_options)
         invoke_kwargs: Dict[str, Any] = {}
         reasoning = dict(create_kwargs.get("reasoning") or {})
         text = dict(create_kwargs.get("text") or {})
@@ -219,8 +268,14 @@ class LangChainResponsesRuntime:
         prompt_cache_key = str(create_kwargs.get("prompt_cache_key") or "").strip()
         if prompt_cache_key:
             invoke_kwargs["prompt_cache_key"] = prompt_cache_key
-        message = model.invoke(
-            _to_langchain_messages(list(create_kwargs.get("input") or [])),
-            **invoke_kwargs,
-        )
+        try:
+            message = model.invoke(
+                _to_langchain_messages(list(create_kwargs.get("input") or [])),
+                **invoke_kwargs,
+            )
+        except ValueError as exc:
+            typed = translate_provider_value_error(exc)
+            if typed is None:
+                raise
+            raise typed from exc
         return _normalize_response(message)

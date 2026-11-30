@@ -32,18 +32,30 @@ fi
 HOST="${WEB_TRADE_HOST:-127.0.0.1}"
 PORT="${WEB_TRADE_PORT:-8787}"
 
+# A quick tunnel publishes this app, which can place real orders, on a
+# public URL with no access control in front of it. Require an explicit
+# opt-in; prefer a Cloudflare Access (or similar) protected tunnel.
+if [[ "${WEB_TRADE_ALLOW_PUBLIC_TUNNEL:-false}" != "true" ]]; then
+  echo "Refusing to open a public quick tunnel to a trading app." >&2
+  echo "Set WEB_TRADE_ALLOW_PUBLIC_TUNNEL=true to accept the risk, or use an access-protected tunnel." >&2
+  exit 1
+fi
+
 if [[ -z "${WEB_ADMIN_TOKEN:-}" ]]; then
   WEB_ADMIN_TOKEN="$(python - <<'PY'
 import secrets
-print(secrets.token_urlsafe(24))
+print(secrets.token_urlsafe(32))
 PY
 )"
   export WEB_ADMIN_TOKEN
-  echo "Generated WEB_ADMIN_TOKEN for this run: ${WEB_ADMIN_TOKEN}"
+  token_file="${WEB_TRADE_ROOT}/runtime/admin_token"
+  mkdir -p "$(dirname "${token_file}")"
+  (umask 077 && printf '%s\n' "${WEB_ADMIN_TOKEN}" > "${token_file}")
+  echo "Generated WEB_ADMIN_TOKEN for this run; it is in ${token_file} (owner-only)."
 fi
 
 if [[ ! -d "${WEB_TRADE_ROOT}/frontend/node_modules" ]]; then
-  (cd "${WEB_TRADE_ROOT}/frontend" && npm install)
+  (cd "${WEB_TRADE_ROOT}/frontend" && npm ci --no-audit --no-fund)
 fi
 
 (cd "${WEB_TRADE_ROOT}/frontend" && npm run build)
@@ -54,25 +66,36 @@ if [[ -z "${cloudflared_bin}" ]]; then
 fi
 
 if [[ -z "${cloudflared_bin}" ]]; then
+  # Pinned release; its SHA-256 per architecture is in security/checksums.txt
+  # under "cloudflared-<version>-linux-<arch>". Bump both together.
+  cloudflared_version="2026.11.2"
+  verify_sha256="${PROJECT_ROOT}/scripts/security/verify_sha256.sh"
+  machine="$(uname -m)"
+  case "${machine}" in
+    x86_64|amd64) cloudflared_arch="amd64" ;;
+    aarch64|arm64) cloudflared_arch="arm64" ;;
+    *)
+      echo "Unsupported machine architecture for auto-download: ${machine}" >&2
+      exit 1
+      ;;
+  esac
+  cloudflared_asset="cloudflared-${cloudflared_version}-linux-${cloudflared_arch}"
+  cloudflared_url="https://github.com/cloudflare/cloudflared/releases/download/${cloudflared_version}/cloudflared-linux-${cloudflared_arch}"
   mkdir -p "${WEB_TRADE_ROOT}/runtime/bin"
   cloudflared_bin="${WEB_TRADE_ROOT}/runtime/bin/cloudflared"
-  if [[ ! -x "${cloudflared_bin}" ]]; then
-    machine="$(uname -m)"
-    case "${machine}" in
-      x86_64|amd64)
-        cloudflared_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-        ;;
-      aarch64|arm64)
-        cloudflared_url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
-        ;;
-      *)
-        echo "Unsupported machine architecture for auto-download: ${machine}" >&2
-        exit 1
-        ;;
-    esac
-    echo "Downloading cloudflared to ${cloudflared_bin}"
-    curl -fsSL "${cloudflared_url}" -o "${cloudflared_bin}"
-    chmod +x "${cloudflared_bin}"
+  # A cached binary is reused only if it is the pinned, verified release.
+  if [[ ! -x "${cloudflared_bin}" ]] || ! "${verify_sha256}" "${cloudflared_bin}" "${cloudflared_asset}" 2>/dev/null; then
+    echo "Downloading cloudflared ${cloudflared_version} to ${cloudflared_bin}"
+    cloudflared_tmp="$(mktemp "${WEB_TRADE_ROOT}/runtime/bin/.cloudflared.XXXXXX")"
+    trap 'rm -f "${cloudflared_tmp}"' EXIT
+    curl -fsSL "${cloudflared_url}" -o "${cloudflared_tmp}"
+    if ! "${verify_sha256}" "${cloudflared_tmp}" "${cloudflared_asset}"; then
+      echo "Refusing to install cloudflared: checksum verification failed for ${cloudflared_asset}" >&2
+      exit 1
+    fi
+    chmod +x "${cloudflared_tmp}"
+    mv -f "${cloudflared_tmp}" "${cloudflared_bin}"
+    trap - EXIT
   fi
 fi
 

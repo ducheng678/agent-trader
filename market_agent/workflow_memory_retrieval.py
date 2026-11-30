@@ -7,13 +7,20 @@ Conflicts are explicit provenance links, not guessed semantic contradictions.
 from __future__ import annotations
 
 import math
+import os
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
+from market_agent.knowledge.text import (
+    LOCAL_EMBEDDING_MODEL_VERSION,
+    LOCAL_EMBEDDING_VECTOR_VERSION,
+    local_embedding,
+)
 from market_agent.workflow_contracts import Digest, FiniteUnit, NonNegativeInt, PositiveInt, ShortText, Text
 from market_agent.workflow_long_term_memory import (
     DecisionLesson, DecisionRecord, Embedding, EventRecord, Ids, KnowledgeRevision,
@@ -33,6 +40,11 @@ class MemoryQuery(MemoryContract):
     vector_version: ShortText = "none"
     embedding: Embedding = ()
     max_age_seconds: PositiveInt = 86400
+    # AGT-07: per-kind retrieval windows, ``(("lesson", 2592000), ...)``. A
+    # kind without an entry uses ``max_age_seconds``. The window applies to the
+    # record and its whole support chain (evidence, decision, outcome).
+    max_age_seconds_by_kind: Annotated[tuple[tuple[Literal["market_note", "lesson", "playbook_rule"],
+                                                   PositiveInt], ...], Field(max_length=8)] = ()
     top_k: Annotated[PositiveInt, Field(le=50)] = 5
     max_candidates_scanned: Annotated[PositiveInt, Field(le=10000)] = 1024
     min_confidence: FiniteUnit = 0.6
@@ -47,7 +59,43 @@ class MemoryQuery(MemoryContract):
     def embedding_versions_are_known(self):
         if self.embedding and (self.model_version == "none" or self.vector_version == "none"):
             raise ValueError("query embeddings require explicit model and vector versions")
+        kinds = [kind for kind, _ in self.max_age_seconds_by_kind]
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("retrieval windows must name each memory kind once")
         return self
+
+    def window_for(self, kind: str) -> int:
+        return next((seconds for name, seconds in self.max_age_seconds_by_kind if name == kind),
+                    self.max_age_seconds)
+
+    def longest_window(self) -> int:
+        return max((self.max_age_seconds, *(seconds for _, seconds in self.max_age_seconds_by_kind)))
+
+
+DEFAULT_MEMORY_WINDOWS: dict[str, int] = {
+    "market_note": 86400,          # 24 hours: market notes go stale quickly
+    "lesson": 30 * 86400,          # 30 days: market-verified trade lessons
+    "playbook_rule": 90 * 86400,   # 90 days: durable rules
+}
+
+
+def memory_retrieval_windows(env: Mapping[str, str] | None = None) -> tuple[tuple[str, int], ...]:
+    """Per-kind retrieval windows, overridable with ``WORKFLOW_MEMORY_MAX_AGE_SECONDS_<KIND>``."""
+    source = os.environ if env is None else env
+    configured = {
+        "market_note": source.get("WORKFLOW_MEMORY_MAX_AGE_SECONDS_MARKET_NOTE", ""),
+        "lesson": source.get("WORKFLOW_MEMORY_MAX_AGE_SECONDS_LESSON", ""),
+        "playbook_rule": source.get("WORKFLOW_MEMORY_MAX_AGE_SECONDS_PLAYBOOK_RULE", ""),
+    }
+    windows = []
+    for kind, default in DEFAULT_MEMORY_WINDOWS.items():
+        raw = str(configured[kind] or "").strip()
+        try:
+            value = int(raw) if raw else default
+        except ValueError:
+            value = default
+        windows.append((kind, value if 0 < value <= 366 * 86400 else default))
+    return tuple(windows)
 
 
 class VectorCandidatePage(MemoryContract):
@@ -157,9 +205,23 @@ def _fresh(record: Record, query: MemoryQuery) -> bool:
             and (record.expires_at is None or record.expires_at > query.now))
 
 
+def _memory_kind(record: KnowledgeRevision | DecisionLesson) -> str:
+    return record.memory_kind if isinstance(record, KnowledgeRevision) else "lesson"
+
+
+def _local_embedding_record(record: Record, query: MemoryQuery) -> bool:
+    """A record embedded with the deterministic local embedding matches an
+    unversioned text query: the query embedding is recomputed locally, which
+    is exactly what a versioned query would have carried."""
+    return (not query.embedding and query.model_version == "none" and query.vector_version == "none"
+            and record.model_version == LOCAL_EMBEDDING_MODEL_VERSION
+            and record.vector_version == LOCAL_EMBEDDING_VECTOR_VERSION and bool(record.embedding))
+
+
 def _eligible_memory(record: KnowledgeRevision | DecisionLesson, query: MemoryQuery) -> bool:
-    return (_fresh(record, query) and record.model_version == query.model_version
-            and record.vector_version == query.vector_version
+    versions = ((record.model_version == query.model_version and record.vector_version == query.vector_version)
+                or _local_embedding_record(record, query))
+    return (_fresh(record, query) and versions
             and (not isinstance(record, KnowledgeRevision) or record.effective_at <= query.now)
             and {tag.casefold() for tag in record.applicability}.issubset(
                 {tag.casefold() for tag in query.applicability}))
@@ -368,18 +430,23 @@ def _text_similarity(left: str, right: str) -> float:
 
 
 def _similarity(query: MemoryQuery, record: KnowledgeRevision | DecisionLesson, text: str) -> float | None:
+    if _local_embedding_record(record, query):
+        return _cosine(local_embedding(query.task), record.embedding)
     if not query.embedding:
         if query.model_version != "none" or query.vector_version != "none":
             return None
         return _text_similarity(query.task, text)
-    if len(query.embedding) != len(record.embedding):
+    return _cosine(query.embedding, record.embedding)
+
+
+def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float | None:
+    if len(left) != len(right):
         return None
     # Normalize before multiplying to avoid overflowing finite large embeddings.
-    norm_a, norm_b = math.hypot(*query.embedding), math.hypot(*record.embedding)
+    norm_a, norm_b = math.hypot(*left), math.hypot(*right)
     if not norm_a or not norm_b or not math.isfinite(norm_a) or not math.isfinite(norm_b):
         return None
-    return max(0.0, min(1.0, math.fsum((a / norm_a) * (b / norm_b)
-                                       for a, b in zip(query.embedding, record.embedding))))
+    return max(0.0, min(1.0, math.fsum((a / norm_a) * (b / norm_b) for a, b in zip(left, right))))
 
 
 def retrieve_memory(query: MemoryQuery, repository: MemoryRepository) -> RetrievalResult:
@@ -395,10 +462,16 @@ def retrieve_memory(query: MemoryQuery, repository: MemoryRepository) -> Retriev
     matches = []
     omissions: set[str] = set()
     omitted_count = 0
+    windows: dict[int, MemoryQuery] = {}
     for record in candidates:
         if not isinstance(record, (KnowledgeRevision, DecisionLesson)):
             continue
-        if not _eligible_memory(record, query):
+        window = query.window_for(_memory_kind(record))
+        if window not in windows:
+            windows[window] = query if window == query.max_age_seconds else query.model_copy(
+                update={"max_age_seconds": window})
+        kind_query = windows[window]
+        if not _eligible_memory(record, kind_query):
             omissions.add("ineligible")
             omitted_count += 1
             continue
@@ -409,8 +482,8 @@ def retrieve_memory(query: MemoryQuery, repository: MemoryRepository) -> Retriev
             omitted_count += 1
             continue
         try:
-            evidence_ids, authority, verified = _support(record, records, query)
-            contradicting = _contradicting_evidence(record, records, query)
+            evidence_ids, authority, verified = _support(record, records, kind_query)
+            contradicting = _contradicting_evidence(record, records, kind_query)
         except MemoryIntegrityError:
             omissions.add("evidence_gap")
             omitted_count += 1
@@ -421,13 +494,13 @@ def retrieve_memory(query: MemoryQuery, repository: MemoryRepository) -> Retriev
         dependencies.extend(records[item.decision_id] for item in tuple(dependencies)
                             if isinstance(item, OutcomeRecord))
         oldest = min(item.observed_at for item in dependencies)
-        expires_at = min(min(item.observed_at + timedelta(seconds=query.max_age_seconds),
+        expires_at = min(min(item.observed_at + timedelta(seconds=kind_query.max_age_seconds),
                              item.expires_at or datetime.max.replace(tzinfo=query.now.tzinfo))
                          for item in dependencies)
         age = int((query.now - oldest).total_seconds())
         exact = query.task == " ".join(text.split()).casefold()
         score = (0.45 * similarity + 0.15 * exact + 0.1 * authority + 0.1 * record.confidence
-                 + 0.1 * (1 - age / query.max_age_seconds) + 0.05 * verified
+                 + 0.1 * (1 - age / kind_query.max_age_seconds) + 0.05 * verified
                  + 0.05 * bool(record.applicability) - 0.3 * bool(contradicting))
         matches.append(MemoryMatch(record_id=record.record_id,
                                     kind="rule" if isinstance(record, KnowledgeRevision) else "lesson",

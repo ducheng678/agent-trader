@@ -1,0 +1,21 @@
+{
+  "schema_version": "harness-confidence-parameters-v1",
+  "artifact_id": "reference-confidence-uncalibrated",
+  "calibration_basis": "uncalibrated-reference",
+  "policy_version": "reference-host-policy-v1",
+  "applicability_domains": ["passive-event", "active-refresh"],
+  "intercept": "0",
+  "coefficients": {
+    "required_evidence_coverage": "0.40",
+    "required_source_coverage": "0.30",
+    "conflict_resolution": "0.15"
+  },
+  "validity_days": 30,
+  "documentation": [
+    "This is NOT a calibration. No outcome data was fitted; calibration_basis says so and is signed into dataset_hash.",
+    "The kernel's ConfidenceGate only scores an observation whose every required evidence slot, source, conflict, output field and risk invariant is satisfied; each feature is then 1, so the score is intercept + sum(coefficients).",
+    "The coefficients sum to 0.85, the gate's existing SUCCESS threshold (RECOVERY stays 0.45). A complete, host-verified observation therefore reaches success exactly at the threshold; anything incomplete never reaches scoring and fails closed to no-trade.",
+    "Thresholds are unchanged. EVAL-10 (blueprint Phase 5) replaces this file with outcome-based calibration and a non-reference calibration_basis.",
+    "validity_days bounds the artifact's issued..expires epoch window; re-issue it with make_confidence_artifact before it expires."
+  ]
+}

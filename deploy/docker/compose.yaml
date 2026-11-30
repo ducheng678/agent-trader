@@ -1,0 +1,197 @@
+# Development stack for agent-trader. From the repository root:
+#
+#   install -d -m 700 deploy/docker/secrets                              # once; ignored by git
+#   install -m 600 /dev/null deploy/docker/secrets/hl_api_wallet.key   # empty is fine for dry runs
+#   docker compose -f deploy/docker/compose.yaml up -d --build
+#   docker compose -f deploy/docker/compose.yaml ps
+#
+# Orders are dry runs: ENABLE_LIVE_TRADING is forced to false unless the shell
+# that runs compose sets it (ENABLE_LIVE_TRADING=true docker compose ...).
+# A value in the repository .env does NOT turn live trading on here.
+#
+# The signing key is never an environment variable. It is mounted as a secret
+# file and the trader reads it through HL_SECRET_KEY_FILE. See deploy/README.md.
+
+name: agent-trader
+
+x-app: &app
+  image: agent-trader:dev
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=256m,mode=1777
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  # Non-secret settings: watcher sources, symbols, model names, risk limits.
+  env_file:
+    - path: ../../.env
+      required: false
+  volumes:
+    - runtime:/app/runtime
+    - logs:/app/logs
+    - data:/app/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+x-app-env: &app-env
+  # Values here override .env. Keep the safety switches pinned.
+  ENABLE_LIVE_TRADING: "${ENABLE_LIVE_TRADING:-false}"
+  HYPERLIQUID_NETWORK: "${HYPERLIQUID_NETWORK:-testnet}"
+  # Every service names its environment (market_agent/security/environment.py).
+  # Unset is strict; so is ENABLE_LIVE_TRADING=true whatever this says.
+  MARKET_AGENT_ENVIRONMENT: "${MARKET_AGENT_ENVIRONMENT:-development}"
+  SECURITY_POLICY_PRESET: "${SECURITY_POLICY_PRESET:-dev}"
+  ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
+  HL_SECRET_KEY: ""
+  HL_REQUIRE_KEY_FILE: "true"
+  TRADING_HALT_PATH: /app/runtime/trading_halt.json
+  RISK_GUARD_STATE_PATH: /app/runtime/risk_guard_state.json
+  RISK_SESSION_STATE_PATH: /app/runtime/risk_session_state.json
+  TRADER_LOCK_DIR: /app/runtime/locks
+  EVENTS_JSONL_PATH: /app/data/free_sources_watch/events.jsonl
+  TRADER_STATUS_PORT: "9310"
+  WATCHER_STATUS_PORT: "9311"
+  # Listen on all interfaces inside the container; the ports below are
+  # published on the host's loopback only.
+  STATUS_BIND_HOST: 0.0.0.0
+  # One JSON object per line (market_agent/ops/structured_logging.py) for
+  # every process, so logs can be shipped and queried by trace_id.
+  LOG_FORMAT: json
+
+services:
+  watchers:
+    <<: *app
+    command: ["python", "-u", "watch_free_sources_modular.py"]
+    environment:
+      <<: *app-env
+    # Not on the internal network: the watchers parse untrusted web content.
+    networks: [default]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:9311:9311"
+    healthcheck:
+      test: ["CMD", "python", "deploy/docker/healthcheck.py", "--port-env", "WATCHER_STATUS_PORT", "--default-port", "9311"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  trader:
+    <<: *app
+    command: ["python", "-u", "unified_market_agent.py"]
+    environment:
+      <<: *app-env
+      HL_SECRET_KEY_FILE: /run/secrets/hl_api_wallet_key
+    secrets:
+      - hl_api_wallet_key
+    networks: [default, internal]
+    depends_on:
+      watchers:
+        condition: service_started
+    # on-failure: a crash or kill restarts it (Docker backs off between
+    # attempts); a clean stop after SIGTERM does not.
+    restart: on-failure
+    # The trader finishes the current loop iteration (which can include a
+    # model call) before exiting on SIGTERM. A second signal forces exit.
+    stop_signal: SIGTERM
+    stop_grace_period: 300s
+    ports:
+      - "127.0.0.1:9310:9310"
+    healthcheck:
+      test: ["CMD", "python", "deploy/docker/healthcheck.py", "--port-env", "TRADER_STATUS_PORT", "--default-port", "9310"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+  backend:
+    <<: *app
+    command: ["python", "-m", "market_agent.backend"]
+    environment:
+      <<: *app-env
+      MARKET_AGENT_API_HOST: 0.0.0.0
+      MARKET_AGENT_API_PORT: "8080"
+      MARKET_AGENT_DATABASE_PATH: /app/runtime/market_agent_backend.sqlite3
+      MARKET_AGENT_PROMPT_REGISTRY_PATH: /app/runtime/prompt_releases.sqlite3
+      MARKET_AGENT_AUDIT_DATABASE_PATH: /app/runtime/workflow_audit.sqlite3
+      MARKET_AGENT_MEMORY_DATABASE_PATH: /app/runtime/workflow_memory.sqlite3
+      MARKET_AGENT_REDIS_URL: redis://redis:6379/0
+      # Development-only credentials for the local postgres container below.
+      MARKET_AGENT_POSTGRES_DSN: postgresql://agent_trader:agent_trader_dev@postgres:5432/agent_trader
+    networks: [default, internal]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "deploy/docker/healthcheck.py", "--port-env", "MARKET_AGENT_API_PORT", "--default-port", "8080", "--path", "/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    # Development: no password, but only on the internal network (redis,
+    # signer, trader, backend). The staging and production overlays require
+    # ACL users with passwords (and TLS in production).
+    command: ["redis-server", "--appendonly", "yes"]
+    networks: [internal]
+    restart: unless-stopped
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agent_trader
+      POSTGRES_PASSWORD: agent_trader_dev
+      POSTGRES_DB: agent_trader
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_trader -d agent_trader"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+secrets:
+  hl_api_wallet_key:
+    # Owner-only file (chmod 600) owned by the container user (uid 10001 by
+    # default), because the trader refuses a key file it does not own.
+    file: ${HL_SECRET_KEY_HOST_FILE:-./secrets/hl_api_wallet.key}
+
+networks:
+  default:
+  # Redis (the lease, the shared halt and guard state, the event stream) and
+  # the services that need it. internal: no route out; caddy and oauth2-proxy
+  # are not attached. The watchers join it in the staging and production
+  # overlays with an ACL user that can only append to the event stream.
+  internal:
+    internal: true
+
+volumes:
+  runtime:
+  logs:
+  data:
+  redis:
+  postgres:

@@ -13,6 +13,7 @@ from typing import Callable, Iterable, Literal, Mapping, Protocol
 from pydantic import BaseModel
 
 from market_agent.openai_usage import UsageTokens as PricedUsageTokens, estimate_workflow_usage_cost
+from market_agent.ops import tracing
 from market_agent.workflow_model_budget import pricing_band_for_cost_admission
 from market_agent.workflow_agent_contracts import AgentFailure, AgentInvocation, AgentResult, AgentUsage, ModelTier
 from market_agent.workflow_audit import AuditEvent, AuditObserver, AuditPayload
@@ -49,6 +50,52 @@ _OUTPUT_INSTRUCTIONS = (
 _MEMORY_MAX_BYTES = 8192
 _MEMORY_MAX_AGE_SECONDS = 86400
 _MEMORY_MIN_CONFIDENCE = 0.6
+# AGT-05: one schema-repair retry per invocation. The validation error (never
+# the rejected text) is fed back so the model can correct its own output; the
+# retry spends the same attempt, deadline and cost budget as any other call.
+_MAX_SCHEMA_REPAIRS = 1
+_REPAIR_FEEDBACK_LIMIT = 600
+_REPAIR_INSTRUCTIONS = (
+    "Your previous response was rejected by the output-schema validator. "
+    "Return one corrected JSON object that satisfies the declared schema, without prose. "
+    "Do not change facts to pass validation; if the evidence is insufficient, return the exact unknown conclusion. "
+    "Validation errors: "
+)
+# AGT-05 failure taxonomy. Retryable failures are transient: the provider or
+# transport failed, or the output was malformed before any repair could run.
+# Every other code is terminal (budget, policy, cancellation, configuration,
+# audit), and the coordinator must not spend more budget on it.
+RETRYABLE_FAILURE_CODES = frozenset({"provider_unavailable", "provider_timeout", "malformed_output"})
+TERMINAL_FAILURE_CODES = frozenset({
+    "budget_exhausted", "cancelled", "prompt_release_unavailable", "invalid_invocation",
+    "invalid_memory_context", "invalid_fallback", "memory_context_expired", "verification_unavailable",
+    "audit_unavailable", "usage_observation_unavailable", "provider_error", "malformed_output_repeated",
+})
+
+
+def is_retryable_failure(code: str) -> bool:
+    """True only for transient failure codes; unknown codes are terminal."""
+
+    return code in RETRYABLE_FAILURE_CODES
+
+
+def validation_feedback(error: BaseException) -> str:
+    """A bounded description of why output failed validation, without its text."""
+
+    errors = getattr(error, "errors", None)
+    parts: list[str] = []
+    if callable(errors):
+        try:
+            for item in errors(include_input=False, include_url=False)[:5]:
+                location = "/".join(str(part) for part in item.get("loc", ())) or "(root)"
+                parts.append(f"{location}: {item.get('type', 'invalid')} ({item.get('msg', '')})")
+        except Exception:
+            parts = []
+    if not parts and isinstance(error, json.JSONDecodeError):
+        parts.append(f"invalid JSON: {error.msg} at character {error.pos}")
+    if not parts:
+        parts.append(f"{type(error).__name__}: output is not one schema-valid JSON object")
+    return "; ".join(parts)[:_REPAIR_FEEDBACK_LIMIT]
 def rendered_request_token_upper_bound(
     messages: tuple[tuple[str, str], ...], output_schema_json: str,
 ) -> int:
@@ -206,6 +253,10 @@ class _Run:
     # expiry must not invalidate an independent, memory-free answer.
     model_result_used_memory: bool = False
     cancellation_check: Callable[[], bool] = lambda: False
+    # AGT-05 schema repair: how many repair retries ran and the bounded
+    # validation feedback for the next request (``None`` when not repairing).
+    repair_attempts: int = 0
+    repair_feedback: str | None = None
     prompt_releases: PromptReleaseRegistry | None = None
     prompt_system_prefix: str | None = None
     prompt_bundle_digest: str | None = None
@@ -259,6 +310,10 @@ class AgentDriver:
         if attempt_observer is not None and not callable(attempt_observer):
             raise ValueError("attempt observer must be host-owned and callable")
         self._attempt_observer = attempt_observer
+        # Host-only hook (set on parallel-dispatch clones): told of each
+        # provider call before it is sent, with the reservation it would be
+        # settled at if no usage ever comes back (review L2).
+        self._in_flight_observer: Callable[[AttemptUsage], object] | None = None
         self._event_number = 0
 
     def execute(self, invocation: AgentInvocation, *, prompt_pin: PromptPin | WorkflowPromptPin | None = None,
@@ -470,7 +525,9 @@ class AgentDriver:
             result = self._model(run, schema)
             if result is not None:
                 return result
-            decision = self._fallback.next(run.tier, "unavailable")
+            decision = self._fallback.next(
+                run.tier, "unavailable",
+                prompt_digest=run.prompt_bundle_digest or run.invocation.prompt_release_digest)
             if isinstance(decision, Downgrade):
                 if _TIERS.index(decision.tier) >= _TIERS.index(run.tier):
                     return self._fail(run, "invalid_fallback")
@@ -596,11 +653,14 @@ class AgentDriver:
             try:
                 if circuit.kind == "probe":
                     self._emit(run, "circuit_probe", "accepted")
+                repair = ((("user", _REPAIR_INSTRUCTIONS + run.repair_feedback),)
+                          if run.repair_feedback is not None else ())
+                memory_message = ((("user", run.memory_context),) if run.memory_context
+                                  and run.memory_issued_at <= self._clock.now() < run.memory_expires_at else ())
                 request = ModelRequest(
                     trace_id=invocation.trace_id, model_tier=run.tier,
                     messages=(("system", system + _OUTPUT_INSTRUCTIONS), ("user", user))
-                             + ((("user", run.memory_context),) if run.memory_context
-                                and run.memory_issued_at <= self._clock.now() < run.memory_expires_at else ()),
+                             + memory_message + repair,
                     temperature=release.temperature_for(run.tier), output_schema_id=schema.schema_id,
                     output_schema_digest=schema.digest, output_schema_json=schema.json_schema,
                     deadline_epoch=invocation.deadline_epoch, attempt=run.attempts, cost_limit_usd=float(reservation),
@@ -624,7 +684,8 @@ class AgentDriver:
                 return None
             try:
                 if run.memory_context and not run.memory_issued_at <= self._clock.now() < run.memory_expires_at:
-                    messages = request.messages[:2]
+                    messages = request.messages[:2] + repair
+                    memory_message = ()
                     request = replace(
                         request,
                         messages=messages,
@@ -647,9 +708,15 @@ class AgentDriver:
                 run.attempts += 1
                 per_tier_attempts += 1
                 run.spent += reservation
-                memory_injected = len(request.messages) > 2
+                memory_injected = bool(memory_message)
                 invoked_at = dispatch_now
-                response = self._client.invoke(request)
+                self._note_in_flight(run, request)
+                # OBS-02: one model.call span per provider attempt, in the run's trace.
+                with tracing.model_call_span(provider="openai", model=f"tier:{request.model_tier.value}",
+                                             phase=request.output_schema_id, trace_id=request.trace_id,
+                                             attempt=request.attempt) as model_span:
+                    response = self._client.invoke(request)
+                    model_span.record_usage(getattr(response, "usage", None))
             except Exception as error:
                 latency_ms = max(0, int((self._clock.now() - locals().get("invoked_at", self._clock.now())) * 1000))
                 try:
@@ -662,6 +729,8 @@ class AgentDriver:
                     )
                 except Exception:
                     return self._fail(run, "usage_observation_unavailable")
+                # REL-03: transient errors (including the OpenAI SDK's timeout,
+                # connection, rate-limit and server errors) are breaker failures.
                 retryable = self._retry.is_retryable(error)
                 self._record_circuit(run, success=not retryable, probe=circuit.kind == "probe")
                 if not retryable:
@@ -717,8 +786,20 @@ class AgentDriver:
             try:
                 run.spent += exact_cost - reservation
                 output = schema.validate(_strict_object(response.content))
-            except (ValueError, TypeError, RecursionError):
-                return self._fail(run, "malformed_output")
+            except (ValueError, TypeError, RecursionError) as error:
+                if (run.repair_attempts < _MAX_SCHEMA_REPAIRS and not self._cancelled(run)
+                        and self._can_call(run, reservation)):
+                    # One repair retry inside the node budget, with the
+                    # validation error (not the rejected text) fed back.
+                    run.repair_attempts += 1
+                    run.repair_feedback = validation_feedback(error)
+                    self._emit(run, "retry_scheduled", "rescheduled", reason="validation_error")
+                    continue
+                # Malformed once with no budget left for a repair stays
+                # retryable for the coordinator; malformed after a repair is
+                # terminal (the model could not correct it).
+                return self._fail(run, "malformed_output" if run.repair_attempts == 0
+                                  else "malformed_output_repeated")
             if self._clock.now() >= invocation.deadline_epoch:
                 return None
             if memory_injected and self._memory_expired(run):
@@ -801,6 +882,14 @@ class AgentDriver:
             )
         )[:48]
 
+    def _note_in_flight(self, run: _Run, request: ModelRequest) -> None:
+        """Tell the in-flight hook the reservation this call settles at without usage."""
+
+        hook = self._in_flight_observer
+        if hook is None or self._attempt_observer is None:
+            return
+        hook(self._attempt_usage(run, request, usage=None, latency_ms=0, source="provider_usage_unavailable"))
+
     def _observe_attempt(
         self,
         run: _Run,
@@ -812,6 +901,17 @@ class AgentDriver:
     ) -> None:
         if self._attempt_observer is None:
             return
+        self._attempt_observer(self._attempt_usage(run, request, usage=usage, latency_ms=latency_ms, source=source))
+
+    def _attempt_usage(
+        self,
+        run: _Run,
+        request: ModelRequest,
+        *,
+        usage: AgentUsage | None,
+        latency_ms: int,
+        source: str,
+    ) -> AttemptUsage:
         model_id = (
             usage.model_id if usage is not None and usage.model_id is not None
             else f"gpt-5.6-{request.model_tier.value}"
@@ -826,7 +926,7 @@ class AgentDriver:
             if usage is not None
             else self._costs[run.tier]
         )
-        self._attempt_observer(AttemptUsage(
+        return AttemptUsage(
             workflow_id=run.invocation.run_id,
             trace_id=run.invocation.trace_id,
             task_id=run.invocation.task_id,
@@ -851,7 +951,7 @@ class AgentDriver:
             estimated_cost_usd=float(exact_cost),
             latency_ms=latency_ms,
             source=source,
-        ))
+        )
 
     @staticmethod
     def _exact_attempt_cost(request: ModelRequest, usage: AgentUsage) -> Decimal:
@@ -902,7 +1002,8 @@ class AgentDriver:
     @staticmethod
     def _failure(trace_id: str, code: str) -> AgentResult:
         return AgentResult(trace_id=trace_id, failure=AgentFailure(
-            trace_id=trace_id, code=code, message="The bounded invocation did not produce a valid result.", retryable=False))
+            trace_id=trace_id, code=code, message="The bounded invocation did not produce a valid result.",
+            retryable=is_retryable_failure(code)))
 
     def _fail(self, run: _Run, code: str, *, reason: str = "validation_error") -> AgentResult:
         self._emit(run, "task_failed", "failed", reason=reason, outcome="failed")

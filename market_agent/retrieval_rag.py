@@ -65,6 +65,83 @@ from market_agent.symbols import (
 from market_agent.utils import safe_float
 
 from market_agent.model_routing import bump_reasoning_effort_one_level
+from market_agent.security.framing import frame_untrusted
+from market_agent.security import memory_warden
+from market_agent.security.ingest_sentinel import default_sentinel
+from market_agent.support_prompts import news_context_prompt
+
+# Blueprint 6.4: citations of web-search output are kept only from these
+# domains (and their subdomains). The active policy's
+# ``web_search.allowed_domains`` replaces this list when it is set.
+DEFAULT_WEB_SEARCH_ALLOWED_DOMAINS: Tuple[str, ...] = (
+    # Wires and major newsrooms
+    "reuters.com", "bloomberg.com", "wsj.com", "ft.com", "nytimes.com", "apnews.com", "afp.com", "axios.com",
+    "cnbc.com", "bbc.co.uk", "bbc.com", "economist.com", "marketwatch.com", "barrons.com", "washingtonpost.com",
+    "nikkei.com", "scmp.com", "mnimarkets.com", "politico.com", "theguardian.com",
+    # Crypto trade press
+    "coindesk.com", "theblock.co", "decrypt.co", "cointelegraph.com",
+    # Official sources
+    "federalreserve.gov", "treasury.gov", "whitehouse.gov", "sec.gov", "cftc.gov", "bls.gov", "bea.gov",
+    "census.gov", "dol.gov", "ecb.europa.eu", "boj.or.jp", "bankofengland.co.uk", "pbc.gov.cn", "imf.org",
+    "worldbank.org", "congress.gov", "federalregister.gov", "eia.gov",
+    # Market data and exchanges
+    "cmegroup.com", "hyperliquid.xyz", "conference-board.org", "spglobal.com", "adpemploymentreport.com",
+)
+
+
+def web_search_allowed_domains(env: Optional[Dict[str, str]] = None) -> Tuple[str, ...]:
+    """The citation allowlist: the policy's ``web_search.allowed_domains``, else the code default."""
+    try:
+        from market_agent.security.policy import active_policy
+
+        section = active_policy(env).data.get("web_search")
+        domains = section.get("allowed_domains") if hasattr(section, "get") else None
+        if domains:
+            return tuple(str(item).strip().lower() for item in domains if str(item).strip())
+    except Exception:  # noqa: BLE001 - the default list still applies
+        pass
+    return DEFAULT_WEB_SEARCH_ALLOWED_DOMAINS
+
+
+def domain_allowed(domain: str, allowed: Tuple[str, ...]) -> bool:
+    name = str(domain or "").strip().lower().rstrip(".")
+    if name.startswith("www."):
+        name = name[4:]
+    return bool(name) and any(name == item or name.endswith("." + item) for item in allowed)
+
+
+def filter_citations_to_allowlist(record: Dict[str, Any], allowed: Optional[Tuple[str, ...]] = None) -> Tuple[Dict[str, Any], int]:
+    """(record with only allowlisted citations, number dropped)."""
+    domains = allowed if allowed is not None else web_search_allowed_domains()
+    citations = list(record.get("citations") or []) if isinstance(record, dict) else []
+    kept = [item for item in citations if isinstance(item, dict) and domain_allowed(str(item.get("domain", "")), domains)]
+    dropped = len(citations) - len(kept)
+    if not dropped:
+        return record, 0
+    print_line(f"[security] web search citations dropped (domain not allowlisted): {dropped}")
+    return {**record, "citations": kept}, dropped
+
+
+def screen_web_search_output(mainline: str, events: List[Dict[str, Any]], *, sentinel: Any = None) -> Dict[str, Any]:
+    """Screen web-search output (mainline text and helper events) through the Ingest Sentinel.
+
+    Returns ``{"mainline_proceeds", "mainline_action", "events", "events_dropped"}``;
+    sanitized text is not reused (the mainline is either kept or dropped).
+    """
+    guard = sentinel or default_sentinel()
+    mainline_action = ""
+    proceeds = True
+    if str(mainline or "").strip():
+        result = guard.screen_item({"source": "web_search", "item_id": "helper-market-mainline", "text": str(mainline)})
+        mainline_action = result.verdict.action
+        proceeds = result.proceeds
+    kept: List[Dict[str, Any]] = []
+    for index, event in enumerate(events or []):
+        probe = {"source": "web_search", "item_id": f"helper-event-{index}", "title": str(event.get("title", "") or "")}
+        if guard.screen_item(probe).proceeds:
+            kept.append(event)
+    return {"mainline_proceeds": proceeds, "mainline_action": mainline_action, "events": kept,
+            "events_dropped": len(list(events or [])) - len(kept)}
 
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)\s]+(?:\s+\"[^\"]*\")?\)")
 BARE_URL_RE = re.compile(r"https?://\S+")
@@ -346,24 +423,8 @@ class RetrievalRAGMixin:
             getattr(self, "diagnostic_instrument_universe", DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE)
             or DEFAULT_DIAGNOSTIC_INSTRUMENT_UNIVERSE
         )
-        prompt = (
-            "You are the market-news helper for a trading system. "
-            "Use recent_events as the event tape. trade_symbol is the only trading instrument this helper serves. Use diagnostic_instrument_universe only for diagnostic_instruments. "
-            "Use prior_materially_new_events only as background for already-known facts. "
-            "From recent_events, keep only thoroughly materially new first fact-level events after comparing within recent_events and against prior_materially_new_events, discarding follow-ups, lagged confirmations, recaps, commentary, explainers, opinions, interview-only items, and market-wrap items. "
-            "Keep first-hand factual developments relevant to trade_symbol in the retained event set. "
-            "Combine materially_new_first_events with web_search to produce current_move_logic_mainline for trade_symbol. "
-            "Then choose diagnostic_instruments only from diagnostic_instrument_universe to help diagnose, confirm, contradict, or conditionally reframe that mainline. "
-            "If web_search conflicts with materially_new_first_events, use web_search as the controlling source for current_move_logic_mainline and explicitly reconcile the mainline to the current verifiable facts, but do not add web_search-only events to materially_new_first_events. "
-            "Do not let recent_events that are not materially new for trade_symbol override trade_symbol's mainline. "
-            "diagnostic_instruments are instruments whose reaction to the same news flow or regime change helps diagnose how the market interprets trade_symbol's move; they are not close substitutes, same-complex defaults, or high-correlation peers. "
-            "Pick diagnostic_instruments only from diagnostic_instrument_universe, ranking by interpretive value rather than raw correlation, with diverse and orthogonal information about risk sentiment, growth, inflation/rates, USD/liquidity, safe-haven demand, or sector cost pressure. "
-            "Same-direction, opposite-direction, and conditional relationships are all useful, but return only symbols, not explanations. "
-            "Return 3 diagnostic_instruments when possible, using fewer only if distinct cross-asset signals are unavailable. "
-            "Avoid redundant selections that express the same signal, and do not select same-complex instruments unless they are essential for interpreting a sector cost-pressure or beneficiary/loser dynamic. "
-            "Do not return trade_symbol, its base asset, obvious aliases or equivalents of trade_symbol, futures codes, free-text drivers, logistics phrases, commentary, or citations as diagnostic_instruments. "
-            "Return only market_mainline_context and materially_new_first_events."
-        )
+        # Text: prompts/support/<release>.json (news_context.system), byte-identical to the former inline prompt.
+        prompt = news_context_prompt()
         prior_materially_new_events: List[Dict[str, Any]] = []
         prior_trigger_threshold = max(0, int(getattr(self, "helper_prior_materially_new_trigger_threshold", 30) or 0))
         prior_max_items = max(0, int(getattr(self, "helper_prior_materially_new_max_items", 5) or 0))
@@ -373,23 +434,33 @@ class RetrievalRAGMixin:
                 for item in self._load_helper_prior_materially_new_events(max_items=prior_max_items)
                 if isinstance(item, dict)
             ]
-        request_payload = {
-            "recent_events": [
-                strip_item_id_for_llm(dict(item))
-                for item in list(recent_events or [])
-                if isinstance(item, dict)
-            ],
-            "prior_materially_new_events": prior_materially_new_events,
+        # Ingest Sentinel in front of the helper prompt (SEC-02): quarantined or
+        # blocked items never reach it; sanitized items are sent cleaned.
+        sentinel = default_sentinel()
+        tape_results = sentinel.screen_items([dict(item) for item in list(recent_events or []) if isinstance(item, dict)])
+        screened_recent_events = [result.item for result in tape_results if result.proceeds and result.item is not None]
+        # Kept for corroborating low-trust passive triggers (source and time intact).
+        self.security_corroboration_events = [dict(item) for item in screened_recent_events]
+        prior_results = sentinel.screen_items(prior_materially_new_events)
+        prior_materially_new_events = [result.item for result in prior_results if result.proceeds and result.item is not None]
+        trusted_payload = {
             "trade_symbol": trade_symbol,
             "diagnostic_instrument_universe": diagnostic_instrument_universe,
         }
+        untrusted_payload = {
+            "recent_events": [strip_item_id_for_llm(dict(item)) for item in screened_recent_events],
+            "prior_materially_new_events": prior_materially_new_events,
+        }
+        user_text = json.dumps(trusted_payload, ensure_ascii=False, indent=2) + "\n\n" + frame_untrusted(
+            untrusted_payload, label="watcher_events"
+        )
         response = self._responses_create_with_retry(
             phase="market_news_context",
             timeout_seconds=self._resolve_request_timeout_seconds(trigger_reason),
             model=self.active_model,
             input=[
                 {"role": "system", "content": [{"type": "input_text", "text": prompt}]},
-                {"role": "user", "content": [{"type": "input_text", "text": json.dumps(request_payload, ensure_ascii=False, indent=2)}]},
+                {"role": "user", "content": [{"type": "input_text", "text": user_text}]},
             ],
             tools=[{"type": "web_search"}],
             parallel_tool_calls=False,
@@ -424,7 +495,41 @@ class RetrievalRAGMixin:
             trade_symbol=trade_symbol,
         )
         materially_new_first_events = self._normalize_helper_materiality_events(raw_output.get("materially_new_first_events") or [])
-        self.latest_helper_market_mainline_context = dict(parsed_output)
+        # Blueprint 6.4: web-search output is untrusted. Screen the mainline text
+        # and the helper's event list through the Ingest Sentinel before they
+        # are used or persisted; quarantined or blocked text is dropped.
+        web_screen = screen_web_search_output(
+            str(raw_market_mainline_context.get("current_move_logic_mainline", "") or ""),
+            materially_new_first_events, sentinel=sentinel,
+        )
+        materially_new_first_events = web_screen["events"]
+        if not web_screen["mainline_proceeds"]:
+            parsed_output["current_move_logic_mainline"] = ""
+        # SEC-05: the mainline becomes a structured, expiring record with its
+        # citations kept, screened by the Memory Warden before it is cached or
+        # persisted. Instruction-like text is dropped from this call as well.
+        mainline_record, mainline_verdict = self._build_market_mainline_memory_record(
+            raw_mainline=str(raw_market_mainline_context.get("current_move_logic_mainline", "") or ""),
+            trade_symbol=trade_symbol,
+            response=response,
+            web_search_calls=web_search_calls,
+        )
+        mainline_record, citations_dropped = filter_citations_to_allowlist(mainline_record)
+        if citations_dropped:
+            mainline_verdict = memory_warden.screen_web_search_memory(mainline_record)
+        if not web_screen["mainline_proceeds"] and mainline_verdict.proceeds:
+            # The sentinel refused the text: nothing of it is cached or persisted.
+            from market_agent.security.verdicts import SecurityVerdict
+
+            mainline_verdict = SecurityVerdict(
+                subject_id=mainline_verdict.subject_id, stage="memory", action="quarantine", risk_score=0.9,
+                labels=("instruction_like_content", "ingest_sentinel:" + web_screen["mainline_action"]),
+                detector_versions=tuple(mainline_verdict.detector_versions), policy_version=mainline_verdict.policy_version,
+                reason="web search output refused by the Ingest Sentinel",
+            )
+        if "instruction_like_content" in mainline_verdict.labels:
+            parsed_output["current_move_logic_mainline"] = ""
+        self.latest_helper_market_mainline_context = dict(parsed_output) if mainline_verdict.proceeds else {}
         self.latest_helper_materially_new_first_events = list(materially_new_first_events)
         self.latest_helper_market_mainline_debug = {
             "response_id": str(_response_attr(response, "id", "") or ""),
@@ -448,6 +553,19 @@ class RetrievalRAGMixin:
             "phase": "market_news_context",
             "trigger_reason": trigger_reason,
             "active_symbol": active_symbol,
+            "market_mainline_record": mainline_record,
+            "market_mainline_memory_verdict": mainline_verdict.as_dict(),
+            "security_ingest": {
+                "recent_events_screened": len(tape_results),
+                "recent_events_dropped": len(tape_results) - len(screened_recent_events),
+                "prior_events_dropped": len(prior_results) - len(prior_materially_new_events),
+                "actions": [result.verdict.action for result in tape_results],
+                "web_search_output": {
+                    "mainline_action": web_screen["mainline_action"],
+                    "events_dropped": web_screen["events_dropped"],
+                    "citations_dropped": citations_dropped,
+                },
+            },
         }
         self._persist_helper_market_mainline_snapshot(self.latest_helper_market_mainline_context, self.latest_helper_market_mainline_debug)
         self._persist_helper_materiality_events(self.latest_helper_materially_new_first_events)

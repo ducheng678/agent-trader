@@ -1,0 +1,125 @@
+{
+  "releases": [
+    {
+      "preset": "dev",
+      "hash": "2a5ae70c37662118380fb5414d5eb84643faf59083bf758aaaf39acbda2e58e8",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28",
+      "direction": "initial"
+    },
+    {
+      "preset": "testnet",
+      "hash": "15ada602e9682632529d53519095cc72a0e88c6eec7cc21d42dd4daa837d4681",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28",
+      "direction": "initial"
+    },
+    {
+      "preset": "shadow",
+      "hash": "2e1e8ddedc454ac6a2afc70151bcb304475e9db495c56e07e9b0bdbf50973ea9",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28",
+      "direction": "initial"
+    },
+    {
+      "preset": "live",
+      "hash": "e8341f6c9914f6127df5206b0b7ff1f5d0ce344917f2a60222330131b014d0b4",
+      "author": "trading-security (SEC-13 initial import)",
+      "reason": "Initial policy: risk limits moved from RISK_* environment defaults unchanged; security sections recorded as data",
+      "approved_at": "2026-11-28",
+      "direction": "initial"
+    },
+    {
+      "preset": "dev",
+      "hash": "56b196af6908ef252ae2a5f777aeafe163c7b14e7113697e3f81c89a43caf052",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "testnet",
+      "hash": "fcc02a6dbc59f009de7ccf94daa270860a7b051fca4f770fe470fbb67f1f26da",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "shadow",
+      "hash": "fa4987c8d88ea80c94878a8f674e04e62ff68744f8a7bbed420e376f8ec523be",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "live",
+      "hash": "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3",
+      "author": "trading-security (review3 policy fixes)",
+      "reason": "Single tier file: security/policy/source-trust.yaml reconciled with the sentinel tiers (truth_social: only truth_social:realDonaldTrump high, other handles low; adp/census/bls high as official statistics); guardian.mode in base off -> shadow (the previous runtime default). Second approver pending: the policy diff fails until a reviewer other than the author records second_approver here.",
+      "direction": "looser",
+      "approved_at": "2026-11-28"
+    },
+    {
+      "preset": "dev",
+      "hash": "22b0ec61fc66a2cd14ef3a5a0452fdd1d854c75a92d19ce1e072d15b07858087",
+      "author": "trading-security (P7 SAFE-01 guard limits)",
+      "reason": "P7 SAFE-01: new pre-trade guard checks (total notional across symbols, entry band against mark, mark-price age, event age, planned loss to the stop). Added at 0 (off) in dev: the test suite's mocked executors provide no positions, mark or stop; nothing else changes.",
+      "direction": "neutral",
+      "approved_at": "2026-11-29"
+    },
+    {
+      "preset": "shadow",
+      "hash": "26b70dfa57adc5e2d581417814d2db050f182046366aa6aa217985771a29b2f3",
+      "author": "trading-security (P7 SAFE-01 guard limits)",
+      "reason": "P7 SAFE-01: new pre-trade guard checks (total notional across symbols, entry band against mark, mark-price age, event age, planned loss to the stop), inherited on from base, and the live caps mirrored (order 500 USD, position 1000 USD, total 2000 USD, allowlist BTC/ETH/SOL) so shadow measures what live would refuse. Shadow does not execute orders.",
+      "direction": "tighter",
+      "approved_at": "2026-11-29"
+    },
+    {
+      "preset": "testnet",
+      "hash": "cb9efb6f2f6c38a2bef3512cc94f20b4a213a0e20ea78eef5635a7a24b932e0b",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "P7 SAFE-01: new pre-trade guard checks (total notional across symbols, entry band against mark, mark-price age, event age, planned loss to the stop); first real caps: order 500 USD, position 1000 USD, total 2000 USD, allowlist BTC/ETH/SOL. Proposed values: the guard refuses risk increases in a strict process until the author field is signed.",
+      "direction": "tighter",
+      "approved_at": "2026-11-29"
+    },
+    {
+      "preset": "live",
+      "hash": "7c006416cc4a2b12e5a120befe84d83bb19c49419bb69765f2be096cd0da5a19",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "P7 SAFE-01: new pre-trade guard checks (total notional across symbols, entry band against mark, mark-price age, event age, planned loss to the stop); first real caps: order 500 USD, position 1000 USD, total 2000 USD, allowlist BTC/ETH/SOL. Proposed values: the guard refuses every risk increase under this preset until author and second_approver are signed. This hash still contains the review3 change (ada660493abf) whose second approver is pending; this entry lists it in approves, so signing this entry (author and a distinct second_approver) also approves that loosening (docs/release-process.md).",
+      "approves": [
+        "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3"
+      ],
+      "direction": "tighter",
+      "approved_at": "2026-11-29",
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: live needs two approvers); replace with your name to sign"
+    },
+    {
+      "preset": "testnet",
+      "hash": "13fbf357380e00abfad0d07804d03dbf6f4f850c4ab9385fcddd25095118c0cd",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed.",
+      "direction": "looser",
+      "approved_at": "2026-11-30",
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign"
+    },
+    {
+      "preset": "live",
+      "hash": "8da98189d4837e7a4f530972e741a3194c98ea4a31e346e097a48ec8a2af9778",
+      "author": "UNSIGNED: the account owner, who decides the risk limits (blueprint section 4); replace with your name to sign",
+      "reason": "review7 H1: funding_hedge section, the funding bot's hedge account limits (they replace the risk section's for hedge opens only): allowlist xyz:SKHX, leverage 2, order 1000 USD, position 1000 USD, total 1000 USD, total 1.5x equity. Looser: hedges of xyz:SKHX, outside the trader's BTC/ETH/SOL allowlist, become possible (before, every hedge open was refused). Proposed values: the guard refuses every risk increase under this preset in a strict process until author and second_approver are signed. Signing this entry (author plus a distinct second_approver) also approves the earlier review3 loosening listed in approves.",
+      "direction": "looser",
+      "approved_at": "2026-11-30",
+      "second_approver": "UNSIGNED: a second reviewer other than the author (docs/release-process.md: a loosening needs two approvers); replace with your name to sign",
+      "approves": [
+        "ada660493abf08693bb8726abb9b5a1389a0cd9787dcef201f98e6e78d6ccfe3"
+      ]
+    }
+  ]
+}

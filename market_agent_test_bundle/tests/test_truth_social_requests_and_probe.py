@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from watchers.common import StateStore
-from probe_protected_sources import ProbeResult, ProbeSpec, main as probe_main, probe_source
+from tools.probe_protected_sources import ProbeResult, ProbeSpec, main as probe_main, probe_source
 from watchers.truth_social_requests_watcher import TruthSocialAuthError, TruthSocialRequestsClient, TruthSocialRequestsWatcher
 
 
@@ -146,7 +146,7 @@ def test_probe_source_reports_skip_success_and_failure():
 
 def test_probe_main_outputs_json(monkeypatch, capsys):
     monkeypatch.setattr(
-        "probe_protected_sources.run_selected_probes",
+        "tools.probe_protected_sources.run_selected_probes",
         lambda names: [
             ProbeResult(
                 source="dol",

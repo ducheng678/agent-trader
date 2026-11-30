@@ -1,0 +1,32 @@
+# Secrets and local configuration: never sent to the build context.
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+*.key
+*.pem
+deploy/docker/secrets/
+
+# Runtime state, logs and data are volumes, not image content.
+runtime/
+**/runtime/
+logs/
+data/
+
+# Tooling and VCS
+.git/
+.github/
+.claude/
+.superpowers/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.venv/
+venv/
+**/node_modules/
+
+# Tests and docs are not needed to run the processes.
+market_agent_test_bundle/
+**/tests/
+docs/

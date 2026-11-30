@@ -702,6 +702,7 @@ describe('App', () => {
     render(<App />);
 
     const accountPanel = await screen.findByRole('region', { name: /account/i });
+    await waitFor(() => expect(accountPanel.querySelector('.positions-table-scroll td[data-label="Market"]')).toBeTruthy());
     const positionsTable = accountPanel.querySelector('.positions-table-scroll');
 
     expect(positionsTable).toBeTruthy();
@@ -940,6 +941,48 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reverse completed'));
   });
 
+  test('position reverse sends the stop-loss typed for the reversed position', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /positions 1/i })).toBeInTheDocument());
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '103500');
+    await userEvent.click(within(row).getByRole('button', { name: /^reverse$/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/orders') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.position_action === 'reverse' && body.side === 'short' && body.stop_price === 103500;
+        })
+      ).toBe(true)
+    );
+  });
+
+  test('position market close never sends a stop', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /positions 1/i })).toBeInTheDocument());
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '103500');
+    await userEvent.click(within(row).getByRole('button', { name: /^market$/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/orders') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.reduce_only === true && body.close_all === true && body.stop_price === 0;
+        })
+      ).toBe(true)
+    );
+  });
+
   test('shows available balance, current position, and a percent slider in the order ticket', async () => {
     sessionStorage.setItem('webTradeAdminToken', 'secret-token');
     render(<App />);
@@ -1046,6 +1089,7 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
     await userEvent.type(screen.getByLabelText(/^margin$/i), '250');
+    await userEvent.type(screen.getByLabelText(/^stop price$/i), '95000');
     expect(screen.queryByRole('spinbutton', { name: /^leverage$/i })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /leverage 1x max 40x/i }));
     await userEvent.click(screen.getByRole('button', { name: /^20x$/i }));
@@ -1060,8 +1104,28 @@ describe('App', () => {
       order_type: 'market',
       side: 'long',
       margin_usd: 250,
-      leverage: 20
+      leverage: 20,
+      stop_price: 95000
     });
+  });
+
+  test('a reduce-only order hides the stop price and sends no stop', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
+    expect(screen.getByLabelText(/^stop price$/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText(/reduce only/i));
+    expect(screen.queryByLabelText(/^stop price$/i)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/^margin$/i), '250');
+    await userEvent.click(screen.getByRole('button', { name: /place long/i }));
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/orders'))).toBe(true)
+    );
+    const orderCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/orders'));
+    expect(JSON.parse(String(orderCall?.[1]?.body))).toMatchObject({ reduce_only: true, stop_price: 0 });
   });
 
   test('shows the exchange partial fill message for a market order', async () => {
@@ -1799,7 +1863,7 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    expect(within(favorites).getByText('$2,050.0')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$2,050.0')).toBeInTheDocument();
     await userEvent.click(within(favorites).getByRole('button', { name: /ETH-USDC/i }));
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: /market/i })).toHaveValue('ETH-USDC'));
@@ -1811,12 +1875,13 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    const labels = within(favorites)
-      .getAllByRole('button')
-      .map((button) => button.textContent || '')
-      .filter((text) => text.includes('-USDC'));
-
-    expect(labels).toEqual(['BTC-USDC$101,000', 'ETH-USDC$2,050.0']);
+    await waitFor(() => {
+      const labels = within(favorites)
+        .getAllByRole('button')
+        .map((button) => button.textContent || '')
+        .filter((text) => text.includes('-USDC'));
+      expect(labels).toEqual(['BTC-USDC$101,000', 'ETH-USDC$2,050.0']);
+    });
   });
 
   test('updates the selected favorite market price from realtime order book mid price', async () => {
@@ -1825,7 +1890,7 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    expect(within(favorites).getByText('$101,000')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$101,000')).toBeInTheDocument();
     await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0));
     MockWebSocket.instances[0].emit({
       channel: 'l2Book',
@@ -1848,7 +1913,7 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    expect(within(favorites).getByText('$2,050.0')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$2,050.0')).toBeInTheDocument();
     await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0));
     MockWebSocket.instances[0].emit({
       channel: 'allMids',
@@ -1864,8 +1929,8 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    expect(within(favorites).getByText('$332.50')).toBeInTheDocument();
-    expect(within(favorites).getByText('$72.200')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$332.50')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$72.200')).toBeInTheDocument();
     await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0));
     const socket = MockWebSocket.instances[0];
 
@@ -1888,7 +1953,7 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    expect(within(favorites).getByText('$2,050.0')).toBeInTheDocument();
+    expect(await within(favorites).findByText('$2,050.0')).toBeInTheDocument();
 
     await userEvent.click(within(favorites).getByRole('button', { name: /24h%/i }));
 
@@ -1905,7 +1970,7 @@ describe('App', () => {
     chartMocks.timeScaleSetVisibleLogicalRange.mockClear();
     chartMocks.timeScaleScrollToRealTime.mockClear();
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    await userEvent.click(within(favorites).getByRole('button', { name: /ETH-USDC/i }));
+    await userEvent.click(await within(favorites).findByRole('button', { name: /ETH-USDC/i }));
 
     await waitFor(() =>
       expect(chartMocks.setData).toHaveBeenCalledWith([{ time: 1700000000, open: 2000, high: 2100, low: 1980, close: 2050 }])
@@ -1923,7 +1988,7 @@ describe('App', () => {
     render(<App />);
 
     const favorites = await screen.findByRole('region', { name: /favorite markets/i });
-    await userEvent.click(within(favorites).getByRole('button', { name: /favorite BTC-USDC/i }));
+    await userEvent.click(await within(favorites).findByRole('button', { name: /favorite BTC-USDC/i }));
 
     await waitFor(() =>
       expect(
@@ -2009,6 +2074,29 @@ describe('App', () => {
             init?.method === 'POST' &&
             JSON.parse(String(init.body)).leverage === 5
         )
+      ).toBe(true)
+    );
+  });
+
+  test('a leverage change sends the stop-loss for the reopened position', async () => {
+    const fetchMock = vi.mocked(fetch);
+    sessionStorage.setItem('webTradeAdminToken', 'secret-token');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getAllByText('BTC-USDC').length).toBeGreaterThan(0));
+    const row = screen.getByRole('row', { name: /BTC-USDC/i });
+    await userEvent.type(within(row).getByLabelText(/BTC stop price/i), '95000');
+    await userEvent.click(screen.getByRole('button', { name: /BTC leverage 10x max 40x/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^5x$/i }));
+    await userEvent.click(screen.getByRole('button', { name: /apply leverage/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url, init]) => {
+          if (!String(url).endsWith('/api/positions/BTC/leverage') || init?.method !== 'POST') return false;
+          const body = JSON.parse(String(init.body));
+          return body.leverage === 5 && body.stop_price === 95000;
+        })
       ).toBe(true)
     );
   });
@@ -2185,7 +2273,7 @@ describe('App', () => {
     });
 
     const book = await screen.findByRole('region', { name: /order book/i });
-    expect(within(book).getByText('100.00')).toBeInTheDocument();
+    expect(await within(book).findByText('100.00')).toBeInTheDocument();
     expect(within(book).getByText('101.00')).toBeInTheDocument();
     expect(within(book).getAllByText('2.0000').length).toBeGreaterThan(0);
     expect(within(book).getAllByText('1.5000').length).toBeGreaterThan(0);
@@ -2199,7 +2287,7 @@ describe('App', () => {
     render(<App />);
 
     const accountPanel = await screen.findByRole('region', { name: /account/i });
-    const row = within(accountPanel).getByRole('row', { name: /BTC-USDC/i });
+    const row = await within(accountPanel).findByRole('row', { name: /BTC-USDC/i });
     expect(within(row).getByText('101,000')).toBeInTheDocument();
     await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0));
 
@@ -2238,7 +2326,7 @@ describe('App', () => {
     });
 
     const trades = await screen.findByRole('region', { name: /^trades$/i });
-    expect(within(trades).getByText('100.50')).toBeInTheDocument();
+    expect(await within(trades).findByText('100.50')).toBeInTheDocument();
     expect(within(trades).getByText('0.25')).toBeInTheDocument();
     const tradeTime = trades.querySelector('.trade-row span:nth-child(3)')?.textContent || '';
     expect(tradeTime).toMatch(/\d{1,2}:\d{2}/);
@@ -2398,7 +2486,7 @@ describe('App', () => {
     });
 
     const book = await screen.findByRole('region', { name: /order book/i });
-    expect(within(book).getByText('100.00')).toBeInTheDocument();
+    expect(await within(book).findByText('100.00')).toBeInTheDocument();
     expect(within(book).getByText('97.000')).toBeInTheDocument();
     expect(within(book).queryByText('96.000')).not.toBeInTheDocument();
     expect(within(book).getByText('101.00')).toBeInTheDocument();

@@ -1,3 +1,14 @@
+"""Per-run budgets of the governed workflow, joined to the shared OBS-05 ledger.
+
+:class:`WorkflowBudgetLedger` keeps the per-run and per-node caps (cost,
+attempts, deadlines). It also consults the shared tenant/daily/global budget
+of :mod:`market_agent.ops.budget_ledger` (the same durable ledger the live
+engine charges): a reservation is refused while a shared scope is exhausted,
+a snapshot then reports ``exhausted`` (the harness degrades to no-trade), and
+every settlement is recorded in the ledger. With no shared ledger configured
+(the default outside production) behaviour is unchanged.
+"""
+
 from __future__ import annotations
 
 import math
@@ -6,7 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Callable
+from typing import Any, Callable
 
 from market_agent.openai_usage import (
     PricingBand,
@@ -101,10 +112,22 @@ _WORKFLOW_CAPS: dict[WorkflowMode, tuple[float, int, Decimal]] = {
 }
 
 
+_SHARED_FROM_ENVIRONMENT: Any = object()
+_SHARED_CHECK_SECONDS = 1.0
+
+
 class WorkflowBudgetLedger:
     timeout_charge_policy = "full_reservation"
 
-    def __init__(self, mode: WorkflowMode | str, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        mode: WorkflowMode | str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        shared: Any = _SHARED_FROM_ENVIRONMENT,
+        tenant: str | None = None,
+        trace_id: str = "",
+    ) -> None:
         try:
             self._mode = mode if isinstance(mode, WorkflowMode) else WorkflowMode(mode)
         except (TypeError, ValueError) as exc:
@@ -125,10 +148,56 @@ class WorkflowBudgetLedger:
         self._completed: set[str] = set()
         self._exhausted = False
         self._overdrawn = False
+        # OBS-05: the shared tenant/daily/global budget (None = not configured).
+        from market_agent.ops import budget_ledger
+
+        self._shared = budget_ledger.default_budget() if shared is _SHARED_FROM_ENVIRONMENT else shared
+        self._tenant = tenant
+        self._trace_id = str(trace_id or "")
+        self._shared_checked_at: float | None = None
+        self._shared_reason = ""
 
     @property
     def mode(self) -> WorkflowMode:
         return self._mode
+
+    def _tenant_name(self) -> str:
+        from market_agent.ops import budget_ledger
+
+        return self._tenant or budget_ledger.current_tenant()
+
+    def _shared_block_reason(self, *, refresh: bool = False) -> str:
+        """``""`` while the shared scopes allow new spend, else why not (cached briefly)."""
+        if self._shared is None:
+            return ""
+        now = time.monotonic()
+        if refresh or self._shared_checked_at is None or now - self._shared_checked_at >= _SHARED_CHECK_SECONDS:
+            try:
+                verdict = self._shared.check(self._tenant_name())
+                self._shared_reason = "" if verdict.allowed else f"{verdict.scope} budget exhausted"
+            except Exception as exc:  # fail closed: a configured ledger that cannot answer stops spend
+                self._shared_reason = f"shared budget unavailable ({type(exc).__name__})"
+            self._shared_checked_at = now
+        return self._shared_reason
+
+    def _record_shared(self, reservation: BudgetReservation, charged_cost: Decimal, usage: UsageTokens) -> None:
+        if self._shared is None:
+            return
+        from market_agent.ops import budget_ledger, structured_logging
+
+        try:
+            self._shared.record(budget_ledger.SpendEntry(
+                cost_usd=float(charged_cost), model=reservation.model, tenant=self._tenant_name(),
+                path="governed", agent=reservation.node_name,
+                trace_id=self._trace_id or structured_logging.get_trace_id(),
+                request_id=reservation.reservation_id, input_tokens=usage.input_tokens,
+                cached_input_tokens=usage.cached_input_tokens, output_tokens=usage.output_tokens,
+                web_search_calls=usage.web_search_tool_calls,
+            ))
+        except Exception:
+            # The ledger is an account of spend, not a gate on settling it.
+            pass
+        self._shared_checked_at = None
 
     def _read_clock(self) -> float:
         value = self._clock()
@@ -196,6 +265,12 @@ class WorkflowBudgetLedger:
             now = self._now()
             if self._exhausted:
                 raise BudgetExceededError("workflow budget exhausted")
+            shared_reason = self._shared_block_reason(refresh=True)
+            if shared_reason:
+                from market_agent.ops import trader_metrics
+
+                trader_metrics.record_llm_budget_exhausted(shared_reason.split(" ", 1)[0])
+                raise BudgetExceededError(shared_reason)
             node = self._nodes.get(node_name)
             node_deadline = now + policy.node_timeout_seconds if node is None else node.deadline_monotonic
             node_reserved_cost = Decimal("0") if node is None else node.reserved_cost
@@ -299,6 +374,7 @@ class WorkflowBudgetLedger:
                 web_search_tool_price_usd_per_1k=current._web_search_tool_price_usd_per_1k,
             )
             settlement, overflowed = self._close(current, charged_cost, False, overflowed=usage_overflowed)
+            self._record_shared(current, charged_cost, usage)
             if overflowed:
                 raise BudgetOverflowError("actual usage exceeds reservation", settlement)
             return settlement
@@ -309,6 +385,7 @@ class WorkflowBudgetLedger:
         with self._lock:
             current = self._active_reservation(reservation)
             settlement, _ = self._close(current, current.reserved_cost, True)
+            self._record_shared(current, current.reserved_cost, usage or current._reserved_usage)
             return settlement
 
     def snapshot(self) -> BudgetSnapshot:
@@ -344,6 +421,6 @@ class WorkflowBudgetLedger:
                 remaining_seconds=max(0.0, self._deadline_monotonic - now),
                 deadline_monotonic=self._deadline_monotonic,
                 nodes=node_snapshots,
-                exhausted=self._exhausted,
+                exhausted=self._exhausted or bool(self._shared_block_reason()),
                 overdrawn=self._overdrawn,
             )

@@ -7,10 +7,9 @@ from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from market_agent.constants import (
     DEFAULT_CHART_IMAGE_DETAIL,
-    DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M,
-    DEFAULT_OPENAI_WEB_SEARCH_TOOL_PRICE_USD_PER_1K,
     SEARCH_QUERY_NOISE_TOKENS,
 )
+from market_agent.providers.policy import model_policy
 
 PricingBand = Literal["short", "long"]
 
@@ -45,20 +44,26 @@ class UsageTokens:
             raise ValueError("cached input tokens cannot exceed input tokens")
 
 
-WORKFLOW_MODEL_PRICING_USD_PER_1M: Mapping[str, Mapping[PricingBand, ModelPricing]] = MappingProxyType({
-    "gpt-5.6-sol": MappingProxyType({
-        "short": ModelPricing(Decimal("4.00"), Decimal("0.40"), Decimal("5.00"), Decimal("20.00")),
-        "long": ModelPricing(Decimal("8.00"), Decimal("0.80"), Decimal("10.00"), Decimal("30.00")),
-    }),
-    "gpt-5.6-terra": MappingProxyType({
-        "short": ModelPricing(Decimal("2.00"), Decimal("0.20"), Decimal("2.50"), Decimal("12.00")),
-        "long": ModelPricing(Decimal("4.00"), Decimal("0.40"), Decimal("5.00"), Decimal("18.00")),
-    }),
-    "gpt-5.6-luna": MappingProxyType({
-        "short": ModelPricing(Decimal("0.20"), Decimal("0.02"), Decimal("0.25"), Decimal("1.20")),
-        "long": ModelPricing(Decimal("0.40"), Decimal("0.04"), Decimal("0.50"), Decimal("1.80")),
-    }),
-})
+def _workflow_pricing_table() -> Mapping[str, Mapping[PricingBand, ModelPricing]]:
+    """AGT-10: workflow tier prices come from config/model_policy.json."""
+
+    policy = model_policy()
+    table: Dict[str, Mapping[PricingBand, ModelPricing]] = {}
+    for model_id in policy.workflow_tiers.values():
+        bands: Dict[PricingBand, ModelPricing] = {}
+        for band in ("short", "long"):
+            price = policy.model(model_id).price(band)
+            bands[band] = ModelPricing(price["input"], price["cached_input"], price["cache_write"], price["output"])
+        table[model_id] = MappingProxyType(bands)
+    return MappingProxyType(table)
+
+
+WORKFLOW_MODEL_PRICING_USD_PER_1M: Mapping[str, Mapping[PricingBand, ModelPricing]] = _workflow_pricing_table()
+
+
+def _legacy_price(model_id: str) -> Dict[str, float]:
+    price = model_policy().model(model_id).price("standard")
+    return {name: float(price[name]) for name in ("input", "cached_input", "output")}
 
 
 def workflow_model_pricing(model: str, band: PricingBand) -> ModelPricing:
@@ -112,19 +117,66 @@ def get_openai_model_pricing(model: str) -> Optional[Dict[str, float]]:
             "cached_input": float(override_cached),
             "output": float(override_output),
         }
-    if model_key in DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M:
-        return dict(DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M[model_key])
+    policy = model_policy()
+    entry = policy.models.get(model_key)
+    if (entry is not None and entry.provider == "openai" and "standard" in entry.pricing
+            and {"input", "cached_input", "output"} <= set(entry.pricing["standard"])):
+        return _legacy_price(model_key)
     if model_key.startswith("gpt-5.4-mini"):
-        return dict(DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M["gpt-5.4-mini"])
+        return _legacy_price("gpt-5.4-mini")
     if model_key.startswith("gpt-5-mini") or ("mini" in model_key and model_key.startswith("gpt-5")):
-        return dict(DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M["gpt-5-mini"])
+        return _legacy_price("gpt-5-mini")
     if model_key.startswith("gpt-5.4"):
-        return dict(DEFAULT_OPENAI_MODEL_PRICING_USD_PER_1M["gpt-5.4"])
+        return _legacy_price("gpt-5.4")
     return None
 
 
+def _usage_int(usage: Mapping[str, Any], key: str) -> int:
+    try:
+        return max(0, int(usage.get(key, 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def estimate_policy_usage_cost(model: str, usage: Mapping[str, Any]) -> Optional[float]:
+    """USD for one call of any provider's model, from its ``config/model_policy.json`` entry.
+
+    ``usage``: ``input_tokens`` (every input token, cached and cache-written
+    ones included), ``cached_input_tokens`` (cache reads),
+    ``cache_write_tokens`` (5-minute cache writes), ``cache_write_1h_tokens``
+    and ``output_tokens``. A model with ``short``/``long`` bands is priced at
+    ``long`` above its ``long_context_threshold_tokens``. ``None`` when the
+    model is not in the policy.
+    """
+    entry = model_policy().models.get(str(model or "").strip())
+    if entry is None or not entry.pricing:
+        return None
+    input_tokens = _usage_int(usage, "input_tokens")
+    if "standard" in entry.pricing:
+        band = "standard"
+    elif {"short", "long"} <= set(entry.pricing):
+        threshold = int(entry.raw.get("long_context_threshold_tokens", 0) or 0)
+        band = "long" if threshold and input_tokens > threshold else "short"
+    else:
+        band = sorted(entry.pricing)[0]
+    prices = entry.pricing[band]
+    cached = min(input_tokens, _usage_int(usage, "cached_input_tokens"))
+    write_5m = min(input_tokens - cached, _usage_int(usage, "cache_write_tokens"))
+    write_1h = min(input_tokens - cached - write_5m, _usage_int(usage, "cache_write_1h_tokens"))
+    uncached = input_tokens - cached - write_5m - write_1h
+    base = prices.get("input", Decimal("0"))
+    total = (
+        Decimal(uncached) * base
+        + Decimal(cached) * prices.get("cached_input", base)
+        + Decimal(write_5m) * prices.get("cache_write", base)
+        + Decimal(write_1h) * prices.get("cache_write_1h", prices.get("cache_write", base))
+        + Decimal(_usage_int(usage, "output_tokens")) * prices.get("output", Decimal("0"))
+    ) / Decimal(1_000_000)
+    return float(total)
+
+
 def get_openai_web_search_tool_price_usd_per_1k_decimal() -> Decimal:
-    raw_price = os.getenv("OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD", str(DEFAULT_OPENAI_WEB_SEARCH_TOOL_PRICE_USD_PER_1K)).strip()
+    raw_price = os.getenv("OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD", str(model_policy().web_search_price_per_1k)).strip()
     try:
         price = Decimal(raw_price)
     except (InvalidOperation, ValueError) as exc:

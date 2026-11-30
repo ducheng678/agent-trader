@@ -119,6 +119,13 @@ class AgentContextMixin:
             return None
         if not bool(prefetched_passive_event_judge.get("passive_realtime_allowed", True)):
             return False
+        # SEC-03: a trigger the Ingest Sentinel blocked or downgraded to context-only never prices.
+        judge_debug = prefetched_passive_event_judge.get("judge_debug")
+        security_gate = judge_debug.get("passive_event_judge_security_gate") if isinstance(judge_debug, dict) else None
+        if isinstance(security_gate, dict) and (
+            security_gate.get("trigger_eligible") is False or security_gate.get("reason") == "security_blocked"
+        ):
+            return False
         judge_output = prefetched_passive_event_judge.get("judge_output")
         if not isinstance(judge_output, dict):
             return None

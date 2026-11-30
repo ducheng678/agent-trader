@@ -50,6 +50,9 @@ from market_agent.runtime_views import (
     build_empty_strategy_decision,
     build_playbook_execution_view,
 )
+from market_agent.ops.structured_logging import get_trace_id
+from market_agent.prompt_bundles import LivePromptBundle, live_bundle
+from market_agent.security.framing import DATA_ONLY_RULE
 from market_agent.schemas import (
     HELPER_MARKET_NEWS_CONTEXT_SCHEMA,
     PASSIVE_EVENT_JUDGE_SCHEMA,
@@ -119,101 +122,29 @@ class PromptContextMixin:
             model=str(create_kwargs.get("model", "") or ""),
             input_messages=list(create_kwargs.get("input") or []),
         )
+    # AGT-09: the live engine's prompt text is the versioned release in
+    # prompts/live/ (market_agent.prompt_bundles); only the data-only rule, a
+    # security control, is filled in from code. ``live_prompt_selector`` (set
+    # by the engine at startup) picks the active or canary release per trace.
+    def _live_prompts(self) -> LivePromptBundle:
+        selector = getattr(self, "live_prompt_selector", None)
+        if selector is not None:
+            return selector.bundle_for(get_trace_id())
+        return live_bundle()
+
     def _build_passive_event_judge_prompt(self, phase: str) -> str:
-        verify = self._phase_verify_guidance(phase)
-        return (
-            "When recent_events is not empty, use it as the canonical materially-new fact tape for trade_symbol. "
-            "If trigger_event has no direct effect on trade_symbol, fill trigger_confidence as 0, set trigger_event_relevance as unrelated, and set action as no_trade. "
-            "If trigger_event only repeats a development in recent_events that is relevant to trade_symbol, or adds no materially new fact for trade_symbol beyond that development, fill trigger_confidence as 0, set trigger_event_relevance as duplicate, and set action as no_trade. "
-            "Before scoring trigger_confidence, treat trigger_event as duplicate if it mainly describes pre-action threats, warnings, preparations, intelligence, deliberations, or anything else that occurred before an already-known event in recent_events, unless it adds an explicit new post-action development. "
-            "Otherwise, fill trigger_event_relevance as relevant and set trigger_confidence to a raw 0-to-1 direct, first-order, tradeable event-impact score for trade_symbol, using trigger_event together with market_mainline_context. "
-            "If market_mainline_context is supplied, treat it as background on trade_symbol's current move logic and cross-asset diagnostic instruments, and judge trigger_confidence by whether trigger_event reinforces, weakens, or materially changes that mainline for trade_symbol. "
-            "The score of trigger_confidence directs tradeable impact rather than general importance, narrative salience, broad macro significance, or vague thematic relevance. "
-            "For single-site local facility, terminal, port, depot, refinery, or loading disruptions, keep trigger_confidence below 0.55 when the facility is outside the named country, chokepoint, conflict, or export route driving market_mainline_context. "
-            "Do not apply this cap to core export infrastructure inside that mainline geography, especially shipment halts, empty jetties, pipeline hits, or confirmed export curtailment. "
-            "Commentary, interviews, lawsuits, opinionated remarks, person-focused news, and second-order industry discussion from trigger_event should usually receive low trigger_confidence unless they contain a clear new fact that directly changes the tradeable outlook for trade_symbol. "
-            "Market-wrap or price-action recap items are no_trade unless they add a new first-order non-price fact for trade_symbol. "
-            "Use trigger_event together with market_mainline_context as the passive directional context. "
-            "Before assigning long or short, first identify the single marginal change that trigger_event makes to the expected future price path of trade_symbol relative to recent_events and market_mainline_context. "
-            "If different parts of trigger_event imply opposite directions and the net marginal update cannot be resolved without emphasizing one cue over another, set the event-implied direction as genuinely unclear and use no_trade rather than choosing the side with higher standalone salience. "
-            "First determine the event-implied net direction for trade_symbol from trigger_event together with market_mainline_context: bullish, bearish, or genuinely unclear. "
-            "If the event-implied net direction is bullish, set action to long. If the event-implied net direction is bearish, set action to short. "
-            "Use no_trade only when the event-implied direction for trade_symbol is genuinely unclear, neutral, or too weak to justify a trade. "
-            "When trigger_event is directionally relevant, action should normally align with the net direction implied by trigger_event together with market_mainline_context. "
-            f"{verify}"
-        )
+        return self._live_prompts().passive_event_judge_prompt(data_only_rule=DATA_ONLY_RULE, phase=phase)
+
     def _build_passive_technical_pricing_prompt(self, phase: str) -> str:
-        verify = self._phase_verify_guidance(phase)
-        return (
-            "Foremost, do not chase strength or weakness! "
-            "Focus on entry, stop-loss, and execution logic for the action. "
-            "Use chart_summaries only to judge entry quality, whether immediate execution is still coherent at current price, and to keep entry_price and stop_loss_price realistic. "
-            "chart_summaries may include local candle-derived summaries aligned with supplied chart screenshots. Treat chart_summaries as the source of truth for price/technical analysis. "
-            "If chart screenshots are supplied, use those images only for visual structure interpretation such as shape, congestion, breakout quality, and pullback texture. "
-            "Do not infer exact numeric values from chart pixels when chart_summaries or other text fields provide them. "
-            "entry_price must stay logically coherent with the action and current chart context. "
-            f"{verify}"
-        )
-    @staticmethod
-    def _phase_verify_guidance(phase: str) -> str:
-        if phase == "verified":
-            return (
-                "Do not use web search for price, K-line, candlestick, technical-indicator, or historical market data lookup; local Hyperliquid market context is the source of truth for those. "
-            )
-        if phase == "context_only":
-            return (
-                "Treat trigger_event as the source-of-truth event tape for the passive trigger. "
-                "Do NOT use web search to verify whether the trigger event itself happened. "
-                "Do not use web search for price, K-line, candlestick, technical-indicator, or historical market data lookup."
-            )
-        return "Do not assume facts beyond the supplied context."
+        return self._live_prompts().passive_technical_pricing_prompt(phase=phase)
+
+    def _phase_verify_guidance(self, phase: str) -> str:
+        return self._live_prompts().verify_guidance(phase)
+
     def _build_system_prompt(self, phase: str, trigger_reason: str = "") -> str:
-        verify = self._phase_verify_guidance(phase)
         execute_now_confidence_pct = max(0, min(100, int(round(self.execute_now_confidence_threshold * 100.0))))
-        trigger_guidance = (
-            "When recent_events is not empty, use it as the canonical materially-new fact tape for trade_symbol. "
-            "If trigger_event adds no materially new fact beyond recent_events and only repeats an already known development, fill trigger_confidence as 0, trigger_event_relevance as duplicate and set the whole playbook to null. "
-            "Otherwise, set root-level trigger_confidence to a raw 0-to-1 direct, first-order, tradeable event-impact score for trade_symbol, using trigger_event together with market_mainline_context. "
-            "If market_mainline_context is supplied, treat it as background on trade_symbol's current move logic and cross-asset diagnostic instruments, and judge trigger_confidence by whether trigger_event reinforces, weakens, or materially changes that mainline for trade_symbol. "
-            "The score of trigger_confidence directs tradeable impact rather than general importance, narrative salience, broad macro significance, or vague thematic relevance. "
-            "Commentary, interviews, lawsuits, opinionated remarks, person-focused news, and second-order industry discussion from trigger_event should usually receive low trigger_confidence unless they contain a clear new fact that directly changes the tradeable outlook for trade_symbol. "
-            "If trigger_confidence is below 0.20, fill trigger_event_relevance as unrelated and set the whole playbook to null. "
-            "If trigger_confidence is 0.20 or above, fill trigger_event_relevance as relevant, set execute_now to true, and set scenario to null. "
-            "And fill entry_plan.action_decision with that action under the following instruction:\n "
-            "Use trigger_event together with market_mainline_context as the passive directional context. "
-            "First determine the event-implied net direction for trade_symbol from trigger_event together with market_mainline_context: bullish, bearish, or genuinely unclear. "
-            "If the event-implied net direction is bullish, set entry_plan.action_decision to long. If the event-implied net direction is bearish, set entry_plan.action_decision to short. "
-            "Use no_trade only when the event-implied direction for trade_symbol is genuinely unclear, neutral, or too weak to justify a trade. "
-            "When trigger_event is directionally relevant, entry_plan.action_decision should normally align with the net direction implied by trigger_event together with market_mainline_context. "
-            "Do not use no_trade merely because the move already looks extended, and do not flip to the opposite side merely because the move looks extended, overbought, oversold, or technically stretched. "
-            "Use chart_summaries only to judge entry quality, whether immediate execution is still coherent at current price, and to keep entry_price and stop_loss_price realistic. "
-            "Do not let chart_summaries reverse a clear event-implied direction. "
-            if trigger_reason == "passive_event_trigger"
-            else (
-                "Think the probability of a positive return for an entry here. "
-                f"Only set execute_now to true and set scenario to null when you estimate that probability is at least {execute_now_confidence_pct}%. "
-                f"If you think that probability is below {execute_now_confidence_pct}%, set execute_now to false, still fill entry_plan.action_decision with the eventual action, and fill scenario with the trigger conditions that determine when that same action_decision should execute. "
-                "Set root-level trigger_confidence to null. "
-                "Fill trigger_event_relevance as not_applicable and fill playbook with entry_plan. "
-            )
-        )
-        chart_image_guidance = (
-            "If chart screenshots are supplied, use those images only for visual structure interpretation such as shape, congestion, breakout quality, and pullback texture. "
-            "Do not infer exact numeric values from chart pixels when chart_summaries or other text fields provide them. "
-        )
-        return (
-            "Foremost, do not chase strength or weakness! Avoid buying after an already extended rise or shorting after an already extended drop unless the entry and execution logic are still clearly coherent. "
-            "entry_plan is the only market-intent plan you should design from a flat baseline. Focus on market direction, entry, stop-loss, and execution logic. "
-            "Use only long, short, or no_trade in entry_plan.action_decision. Every entry_decision long/short action must include entry_price and stop_loss_price. "
-            "chart_summaries may include local candle-derived summaries aligned with supplied chart screenshots. Treat chart_summaries as the source of truth for price/technical analysis. "
-            f"{chart_image_guidance}"
-            "Set scenario.observe_when_all.low and scenario.observe_when_all.high as a single observation zone. Observation starts only when price trades inside that low-high range. "
-            "Use execute_when_all.condition for the post-observation execution gate. When execute_when_all.condition is satisfied after observation has started, the system executes entry_plan.action_decision immediately. Put the abandonment timer in execute_when_all.timeout_seconds, and keep execute_when_all.timeout_seconds around 900 seconds. "
-            "For execute_when_all.condition, level means the single trigger price point for the execution rule, not a range. "
-            "Use level for price_ge, price_le, cross_above, cross_below, sustained_ge, and sustained_le; use low and high for price_between and sustained_between; use timer_seconds only when the condition needs a time window; use tolerance_bps and min_ratio only when they meaningfully refine the rule. "
-            "entry_price and execute_when_all.condition.level must stay logically coherent when level is used: for example, do not place a long entry_price materially below an upward execution trigger, and do not place a short entry_price materially above a downward execution trigger. "
-            "For price_between or sustained_between, keep entry_price logically coherent with the low/high band instead of level. "
-            "For practical market semantics such as holding above a level, losing a level, or failing on a retest, use sustained_* / cross_* with optional min_ratio and tolerance_bps when useful; do not interpret these ideas as requiring every sampled tick to be perfectly on one side unless you explicitly want a very strict rule. "
-            f"{trigger_guidance}"
-            f"{verify}"
+        # Same data-only rule for every variant, so the shared cacheable prefix stays intact.
+        return self._live_prompts().system_prompt(
+            data_only_rule=DATA_ONLY_RULE, phase=phase, trigger_reason=trigger_reason,
+            execute_now_confidence_pct=execute_now_confidence_pct,
         )

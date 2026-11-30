@@ -68,11 +68,11 @@ class FakeService:
 
 
 def test_api_requires_bearer_token(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
 
     unauthenticated = client.get("/api/session")
-    authenticated = client.get("/api/session", headers={"Authorization": "Bearer secret-token"})
+    authenticated = client.get("/api/session", headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"})
 
     assert unauthenticated.status_code == 401
     assert authenticated.status_code == 200
@@ -81,9 +81,9 @@ def test_api_requires_bearer_token(monkeypatch):
 
 
 def test_api_exposes_margin_limits_and_order_route(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
-    headers = {"Authorization": "Bearer secret-token"}
+    headers = {"Authorization": "Bearer test-admin-token-0123456789abcdef"}
 
     limits = client.get("/api/positions/BTC/margin-limits", headers=headers)
     order = client.post(
@@ -107,13 +107,13 @@ def test_api_exposes_margin_limits_and_order_route(monkeypatch):
 
 
 def test_api_exposes_position_tpsl_route(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     service = FakeService()
     client = TestClient(create_app(service=service))
 
     response = client.post(
         "/api/positions/BTC/tpsl",
-        headers={"Authorization": "Bearer secret-token"},
+        headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"},
         json={"take_profit_price": 105000, "stop_loss_price": 99000},
     )
 
@@ -125,10 +125,10 @@ def test_api_exposes_position_tpsl_route(monkeypatch):
 
 
 def test_api_exposes_market_book_route(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
 
-    response = client.get("/api/market/BTC/book", headers={"Authorization": "Bearer secret-token"})
+    response = client.get("/api/market/BTC/book", headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"})
 
     assert response.status_code == 200
     assert response.json()["mid_price"] == 100.5
@@ -136,10 +136,10 @@ def test_api_exposes_market_book_route(monkeypatch):
 
 
 def test_api_exposes_account_history_without_real_address(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
 
-    response = client.get("/api/account/history?window_days=30", headers={"Authorization": "Bearer secret-token"})
+    response = client.get("/api/account/history?window_days=30", headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"})
 
     assert response.status_code == 200
     payload = response.json()
@@ -149,12 +149,12 @@ def test_api_exposes_account_history_without_real_address(monkeypatch):
 
 
 def test_api_exposes_tradingview_bars_route(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
 
     response = client.get(
         "/api/market/BTC/bars?resolution=60&from=1700000000&to=1700003600&count_back=100",
-        headers={"Authorization": "Bearer secret-token"},
+        headers={"Authorization": "Bearer test-admin-token-0123456789abcdef"},
     )
 
     assert response.status_code == 200
@@ -164,9 +164,9 @@ def test_api_exposes_tradingview_bars_route(monkeypatch):
 
 
 def test_api_exposes_file_backed_favorites_routes(monkeypatch):
-    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token")
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "test-admin-token-0123456789abcdef")
     client = TestClient(create_app(service=FakeService()))
-    headers = {"Authorization": "Bearer secret-token"}
+    headers = {"Authorization": "Bearer test-admin-token-0123456789abcdef"}
 
     before = client.get("/api/favorites/markets", headers=headers)
     after = client.put("/api/favorites/markets", headers=headers, json={"symbols": ["BTC", "DOGE"]})
@@ -191,3 +191,68 @@ def test_create_app_defers_default_service_initialization(monkeypatch):
     application = api_module.create_app()
     assert application.title == "Private Hyperliquid Trade Web"
     assert calls["count"] == 0
+
+
+TOKEN = "test-admin-token-0123456789abcdef"
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_weak_or_short_token_refuses_to_serve(monkeypatch):
+    client = TestClient(create_app(service=FakeService()))
+    for weak in ("change-this-token", "short-token"):
+        monkeypatch.setenv("WEB_ADMIN_TOKEN", weak)
+        response = client.get("/api/session", headers={"Authorization": f"Bearer {weak}"})
+        assert response.status_code == 500
+        assert "at least" in response.json()["detail"]
+
+
+def test_repeated_failures_lock_the_client_out(monkeypatch):
+    from web_trade.backend.web_trade.api import TokenAuth
+
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", TOKEN)
+    clock = Clock()
+    client = TestClient(create_app(service=FakeService(), token_auth=TokenAuth(max_failures=3, clock=clock)))
+    for _ in range(3):
+        assert client.get("/api/session", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    locked = client.get("/api/session", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert locked.status_code == 429
+    assert int(locked.headers["Retry-After"]) > 0
+    clock.now += 901
+    assert client.get("/api/session", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+
+
+def test_lockout_is_per_tunnel_client(monkeypatch):
+    from web_trade.backend.web_trade.api import TokenAuth
+
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", TOKEN)
+    client = TestClient(create_app(service=FakeService(), token_auth=TokenAuth(max_failures=2)))
+    attacker = {"Authorization": "Bearer wrong", "CF-Connecting-IP": "203.0.113.9"}
+    owner = {"Authorization": f"Bearer {TOKEN}", "CF-Connecting-IP": "198.51.100.7"}
+    # TestClient connects from "testclient", so treat it as the tunnel's loopback peer.
+    monkeypatch.setattr(TokenAuth, "client_key", staticmethod(lambda request: request.headers.get("cf-connecting-ip", "")))
+    client.get("/api/session", headers=attacker)
+    client.get("/api/session", headers=attacker)
+    assert client.get("/api/session", headers={**attacker, "Authorization": f"Bearer {TOKEN}"}).status_code == 429
+    assert client.get("/api/session", headers=owner).status_code == 200
+
+
+def test_api_docs_are_off_by_default(monkeypatch):
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", TOKEN)
+    monkeypatch.delenv("WEB_TRADE_ENABLE_DOCS", raising=False)
+    client = TestClient(create_app(service=FakeService()))
+    # With a built frontend, the SPA catch-all answers unknown paths with
+    # index.html, so check content rather than only the status code.
+    docs = client.get("/docs")
+    assert docs.status_code == 404 or "swagger" not in docs.text.lower()
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 404 or '"openapi"' not in schema.text
+    monkeypatch.setenv("WEB_TRADE_ENABLE_DOCS", "true")
+    enabled = TestClient(create_app(service=FakeService())).get("/openapi.json")
+    assert enabled.status_code == 200 and enabled.json()["openapi"]

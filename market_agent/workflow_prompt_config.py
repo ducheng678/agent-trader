@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 from threading import RLock
@@ -15,7 +16,6 @@ from typing import Callable, Iterable, Iterator, Protocol
 
 from pydantic import Field, model_validator
 
-from market_agent.workflow_agent_contracts import ModelTier
 from market_agent.backend.prompt_activation_store import (
     PendingPromptActivationAudit,
     PromptActivationState,
@@ -23,6 +23,14 @@ from market_agent.backend.prompt_activation_store import (
     PromptReleasePointer,
 )
 from market_agent.workflow_contracts import ContractModel, Digest, ShortText
+from market_agent.prompt_bundles import (
+    AgentPromptBundle,
+    PromptBundleError,
+    default_agent_bundle,
+    load_agent_bundle,
+    release_from_json,
+)
+from market_agent.prompt_rollout import PromptRollout, RolloutError, RolloutRecord, Stage
 from market_agent.workflow_prompt_release import PromptRelease, PromptReleaseRegistry, canonical_json
 
 
@@ -157,42 +165,100 @@ class ReleaseHook(Protocol):
     def __call__(self, activation: PromptActivation, pin: PromptPin) -> object: ...
 
 
+MANIFEST_DIGEST_FILENAME = "MANIFEST.sha256"
+_DIGEST_LINE = re.compile(r"^([0-9a-f]{64})  (\S(?:.*\S)?)$")
+
+
+def _git_available(repository: Path) -> bool:
+    return shutil.which("git") is not None and (repository / ".git").exists()
+
+
+def render_manifest_digest(*, prompts_root: Path, git_root: Path) -> str:
+    """Return the canonical ``MANIFEST.sha256`` text for every prompt manifest."""
+
+    root = prompts_root.resolve(strict=True)
+    repository = git_root.resolve(strict=True)
+    lines = []
+    for path in sorted(root.rglob("*.json")):
+        relative = path.resolve(strict=True).relative_to(repository).as_posix()
+        lines.append(f"{sha256(path.read_bytes()).hexdigest()}  {relative}")
+    return "".join(line + "\n" for line in lines)
+
+
+def _read_manifest_digest(root: Path) -> dict[str, str]:
+    digest_path = root / MANIFEST_DIGEST_FILENAME
+    if digest_path.is_symlink() or not digest_path.is_file():
+        raise PromptConfigurationError(
+            "git is unavailable and the committed prompt manifest digest file is missing; "
+            "refusing to load unverified prompt manifests")
+    entries: dict[str, str] = {}
+    for line in digest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = _DIGEST_LINE.fullmatch(line)
+        if match is None or match.group(2) in entries:
+            raise PromptConfigurationError("prompt manifest digest file is malformed")
+        entries[match.group(2)] = match.group(1)
+    if not entries:
+        raise PromptConfigurationError("prompt manifest digest file lists no manifests")
+    return entries
+
+
 def load_git_tracked_releases(*, prompts_root: Path, git_root: Path) -> tuple[PromptReleaseManifest, ...]:
+    """Load prompt manifests whose integrity is proven by git or the committed digest.
+
+    In a checkout, every manifest must be tracked by git. In an exported tree
+    without ``.git`` or without a git binary (for example the Docker image),
+    every manifest must instead match ``prompts/MANIFEST.sha256`` exactly: same
+    file set and the same SHA-256 content digests. CI checks that this file
+    matches ``git ls-files`` and the tracked content. If neither check can pass
+    the loader refuses to start.
+    """
+
     root = prompts_root.resolve(strict=True)
     repository = git_root.resolve(strict=True)
     if root != repository and repository not in root.parents:
         raise PromptConfigurationError("prompts root must be inside the git root")
+    use_git = _git_available(repository)
+    expected_digests = None if use_git else _read_manifest_digest(root)
+    seen: set[str] = set()
     manifests: list[PromptReleaseManifest] = []
     for path in sorted(root.rglob("*.json")):
         if path.is_symlink() or not path.is_file():
             raise PromptConfigurationError("prompt manifest must be a regular tracked file")
         relative = path.resolve(strict=True).relative_to(repository).as_posix()
-        completed = subprocess.run(
-            ("git", "-C", str(repository), "ls-files", "--error-unmatch", "--", relative),
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        if completed.returncode != 0:
-            raise PromptConfigurationError(f"prompt manifest is not git tracked: {relative}")
+        if expected_digests is None:
+            completed = subprocess.run(
+                ("git", "-C", str(repository), "ls-files", "--error-unmatch", "--", relative),
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            if completed.returncode != 0:
+                raise PromptConfigurationError(f"prompt manifest is not git tracked: {relative}")
+        else:
+            expected = expected_digests.get(relative)
+            if expected is None:
+                raise PromptConfigurationError(f"prompt manifest is not listed in the committed digest: {relative}")
+            if sha256(path.read_bytes()).hexdigest() != expected:
+                raise PromptConfigurationError(f"prompt manifest does not match the committed digest: {relative}")
+            seen.add(relative)
+        if path.parent != root:
+            # Agent and live prompt bundles (AGT-09) share the integrity check
+            # above; their content is parsed by market_agent.prompt_bundles.
+            continue
         try:
             decoded = json.loads(path.read_text(encoding="utf-8"))
             release = decoded.get("release") if isinstance(decoded, dict) else None
             if isinstance(release, dict):
-                for field_name in ("supported_task_kinds", "supported_model_tiers", "temperature_profile"):
-                    if isinstance(release.get(field_name), list):
-                        release[field_name] = tuple(
-                            tuple(item) if field_name == "temperature_profile" and isinstance(item, list) else item
-                            for item in release[field_name]
-                        )
-                if isinstance(release.get("supported_model_tiers"), tuple):
-                    release["supported_model_tiers"] = tuple(ModelTier(item) for item in release["supported_model_tiers"])
-                if isinstance(release.get("temperature_profile"), tuple):
-                    release["temperature_profile"] = tuple((ModelTier(item[0]), item[1]) for item in release["temperature_profile"])
+                release = release_from_json(release).model_dump(mode="python")
+                decoded = dict(decoded, release=release)
             manifests.append(PromptReleaseManifest.model_validate(decoded))
         except Exception as error:
             raise PromptConfigurationError(f"invalid prompt manifest: {relative}") from error
+    if expected_digests is not None and seen != set(expected_digests):
+        raise PromptConfigurationError("prompt manifests listed in the committed digest are missing")
     if not manifests:
         raise PromptConfigurationError("no git-tracked prompt manifests were found")
     identifiers = tuple(item.release.release_id for item in manifests)
@@ -213,6 +279,9 @@ class PromptReleaseManager:
         audit_hook: ReleaseHook | None = None,
         metric_hook: ReleaseHook | None = None,
         activation_store: PromptActivationStore | None = None,
+        agent_bundles: dict[str, AgentPromptBundle] | None = None,
+        rollout_path: Path | None = None,
+        strict: bool | None = None,
     ) -> None:
         if not manifests:
             raise ValueError("at least one prompt manifest is required")
@@ -226,9 +295,22 @@ class PromptReleaseManager:
         self._audit_hook = audit_hook
         self._metric_hook = metric_hook
         self._activation_store = activation_store
+        self._agent_bundles = dict(agent_bundles or {})
+        unknown = set(self._agent_bundles) - set(self._manifests)
+        if unknown:
+            raise ValueError(f"agent prompt bundles name unknown base releases: {sorted(unknown)}")
+        if strict is None:
+            from market_agent.security.environment import is_strict
+
+            strict = is_strict()
+        self._strict = bool(strict)
         self._lock = RLock()
         self._registry_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_registry()
+        self._rollout = PromptRollout(
+            rollout_path or self._registry_path.with_name(self._registry_path.stem + ".rollout.sqlite3"),
+            track="workflow",
+        )
 
     @classmethod
     def from_git(
@@ -241,27 +323,62 @@ class PromptReleaseManager:
         audit_hook: ReleaseHook | None = None,
         metric_hook: ReleaseHook | None = None,
         activation_store: PromptActivationStore | None = None,
+        strict: bool | None = None,
     ) -> PromptReleaseManager:
+        manifests = load_git_tracked_releases(prompts_root=prompts_root, git_root=git_root)
+        if strict is None:
+            from market_agent.security.environment import is_strict
+
+            strict = is_strict()
+        bundles: dict[str, AgentPromptBundle] = {}
+        for manifest in manifests:
+            # AGT-09: every base release ships its agent prompts. In strict
+            # mode a bundle that does not match prompts/MANIFEST.sha256 is
+            # refused (the process does not start); relaxed mode warns.
+            try:
+                bundles[manifest.release.release_id] = load_agent_bundle(
+                    manifest.release.release_id, prompts_root=prompts_root, strict=strict)
+            except PromptBundleError as error:
+                raise PromptConfigurationError(
+                    f"prompt release {manifest.release.release_id} has no valid agent prompt bundle: {error}"
+                ) from error
         return cls(
-            manifests=load_git_tracked_releases(prompts_root=prompts_root, git_root=git_root),
+            manifests=manifests,
             registry_path=registry_path,
             release_gate=release_gate,
             audit_hook=audit_hook,
             metric_hook=metric_hook,
             activation_store=activation_store,
+            agent_bundles=bundles,
+            strict=strict,
         )
 
     def current(self) -> PromptPin:
+        """The active release, after checking this host's prompt text against the recorded digest.
+
+        The activation (shared store or registry) records the text digest of
+        the base prefix and every agent prompt. A host whose prompt files give
+        another digest is refused in strict mode, whether or not it has a
+        local rollout record of the release.
+        """
+
+        return self._current(verify=True)
+
+    def _current(self, *, verify: bool) -> PromptPin:
         if self._activation_store is not None:
             state = self._read_shared_state()
             if state is None:
                 raise PromptConfigurationError("no active prompt release")
-            return self._pin_shared_pointer(state.active)
+            return self._pin_shared_pointer(state.active, verify_text=verify)
         with self._lock, self._connection() as connection:
             active, _ = self._state(connection)
+            recorded = self._recorded_text(connection)[0]
         if active is None:
             raise PromptConfigurationError("no active prompt release")
-        return self._pin(active)
+        pin = self._pin(active)
+        if verify:
+            self._verify_recorded_text(active, recorded)
+        return pin
 
     def pin(self, release_id: str | None = None) -> PromptPin:
         if release_id is None:
@@ -289,25 +406,37 @@ class PromptReleaseManager:
     def activate(self, release_id: str) -> PromptActivation:
         pin = self._pin(release_id)
         self._require_gate(pin, "activate")
+        active_before = self._active_release_id()
+        if active_before is not None and active_before != pin.release_id:
+            self._require_canary(pin.release_id)
         if self._activation_store is not None:
-            return self._activate_shared(pin)
+            activation = self._activate_shared(pin)
+            self._record_rollout_activation(activation, active_before)
+            return activation
         with self._lock, self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active, _ = self._state(connection)
             if active == pin.release_id:
                 connection.commit()
                 return PromptActivation(active_release_id=pin.release_id, previous_release_id=active, action="activate_noop")
-            connection.execute("UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = ? WHERE registry_id = 1", (pin.release_id, active))
+            active_text, _ = self._recorded_text(connection)
+            connection.execute(
+                "UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = ?, "
+                "active_text_digest = ?, previous_text_digest = ? WHERE registry_id = 1",
+                (pin.release_id, active, self.text_digest(pin.release_id), active_text))
             self._record_activation(connection, PromptActivation(
                 active_release_id=pin.release_id, previous_release_id=active, action="activate"), pin)
             connection.commit()
         activation = PromptActivation(active_release_id=pin.release_id, previous_release_id=active, action="activate")
+        self._record_rollout_activation(activation, active_before)
         self._emit(activation, pin)
         return activation
 
     def rollback_previous(self) -> PromptActivation:
         if self._activation_store is not None:
-            return self._rollback_shared()
+            activation = self._rollback_shared()
+            self._rollout.sync_rollback(activation.active_release_id, self.text_digest(activation.active_release_id))
+            return activation
         with self._lock, self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active, previous = self._state(connection)
@@ -315,14 +444,194 @@ class PromptReleaseManager:
                 connection.rollback()
                 raise PromptConfigurationError("no previous prompt release is available for rollback")
             pin = self._pin(previous)
+            _, previous_text = self._recorded_text(connection)
+            try:
+                self._verify_recorded_text(previous, previous_text)
+            except PromptConfigurationError:
+                connection.rollback()
+                raise
             self._require_gate(pin, "rollback")
-            connection.execute("UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = NULL WHERE registry_id = 1", (previous,))
+            connection.execute(
+                "UPDATE prompt_release_registry SET active_release_id = ?, previous_release_id = NULL, "
+                "active_text_digest = ?, previous_text_digest = NULL WHERE registry_id = 1",
+                (previous, self.text_digest(previous)))
             self._record_activation(connection, PromptActivation(
                 active_release_id=previous, previous_release_id=active, action="rollback"), pin)
             connection.commit()
         activation = PromptActivation(active_release_id=previous, previous_release_id=active, action="rollback")
+        self._rollout.sync_rollback(previous, self.text_digest(previous))
         self._emit(activation, pin)
         return activation
+
+    # -- AGT-09: agent prompts, text digests and the rollout state machine ----
+
+    def components(self, release_id: str) -> AgentPromptBundle:
+        """The agent prompt bundle that ships with base release ``release_id``.
+
+        A manager built directly from manifests (tests, embedded hosts) without
+        bundles uses the bootstrap release's bundle for every base release.
+        """
+
+        if release_id not in self._manifests:
+            raise PromptConfigurationError("unknown prompt release")
+        bundle = self._agent_bundles.get(release_id)
+        return bundle if bundle is not None else default_agent_bundle()
+
+    def text_digest(self, release_id: str) -> str:
+        """Digest of every prompt text a run on ``release_id`` sends (base prefix and agent prompts)."""
+
+        pin = self._pin(release_id)
+        bundle = self.components(release_id)
+        return sha256(canonical_json({
+            "base_release_id": pin.release_id,
+            "base_release_digest": pin.release_digest,
+            "base_manifest_hash": pin.manifest_hash,
+            "agents": sorted((item.release_id, item.digest) for item in bundle.releases),
+        }).encode("utf-8")).hexdigest()
+
+    @property
+    def rollout(self) -> PromptRollout:
+        return self._rollout
+
+    @property
+    def strict(self) -> bool:
+        return self._strict
+
+    def begin_shadow(self, release_id: str) -> RolloutRecord:
+        """Register a release and put it in shadow (no traffic; evaluate it offline and on replay)."""
+
+        self._pin(release_id)
+        return self._rollout_transition(release_id, "shadow")
+
+    def begin_canary(self, release_id: str, fraction: float) -> RolloutRecord:
+        """Route ``fraction`` of runs to a shadowed release; needs a passing evaluation report."""
+
+        pin = self._pin(release_id)
+        self._require_gate(pin, "canary")
+        return self._rollout_transition(release_id, "canary", fraction=fraction)
+
+    def abort_rollout(self, release_id: str) -> RolloutRecord:
+        self._pin(release_id)
+        return self._rollout_transition(release_id, "abort")
+
+    def select(self, routing_key: str | None = None) -> PromptPin:
+        """The pin for one run: the canary for its share of routing keys, otherwise the active release."""
+
+        active = self.current()
+        self._verify_text(active.release_id)
+        state = self._rollout.state()
+        if state.active != active.release_id or state.canary is None:
+            return active
+        chosen = self._rollout.select(routing_key)
+        if chosen is None or chosen == active.release_id or chosen not in self._manifests:
+            return active
+        self._verify_text(chosen)
+        return self._pin(chosen)
+
+    def shadow_pin(self) -> PromptPin | None:
+        shadow = self._rollout.state().shadow
+        if shadow is None or shadow not in self._manifests:
+            return None
+        self._verify_text(shadow)
+        return self._pin(shadow)
+
+    def verify_runtime_text(self) -> str:
+        """Check the active release's prompt text against the digest recorded when it went live.
+
+        A release with no record (a store created before AGT-09) is adopted
+        with a warning. A mismatch means the prompt files changed under an
+        active release: strict mode refuses to start, otherwise it warns.
+        """
+
+        active = self.current()
+        record = self._rollout.record(active.release_id)
+        digest = self.text_digest(active.release_id)
+        if record is None:
+            _warn_prompt(f"prompt release {active.release_id}: no rollout record; adopting text digest {digest[:12]}")
+            try:
+                self._rollout.mark_active(active.release_id, digest, action="adopt")
+            except RolloutError as error:
+                raise PromptConfigurationError(str(error)) from error
+            return digest
+        self._verify_text(active.release_id)
+        return digest
+
+    def _verify_recorded_text(self, release_id: str, recorded: str | None) -> None:
+        """Compare this host's prompt text digest with the one the activation recorded.
+
+        ``recorded`` is ``None`` for an activation written before the digest
+        was stored; the local rollout record stands in, and strict mode
+        refuses when there is none.
+        """
+
+        if recorded is None:
+            record = self._rollout.record(release_id)
+            if record is None:
+                message = (f"prompt release {release_id}: the activation records no prompt text digest "
+                           "and this host has no rollout record of it; re-activate it to record one")
+                if self._strict:
+                    raise PromptConfigurationError(message + " (refused in strict mode)")
+                _warn_prompt(message)
+                return
+            recorded = record.text_digest
+        digest = self.text_digest(release_id)
+        if digest != recorded:
+            message = (f"prompt release {release_id} text digest {digest[:12]} on this host does not match "
+                       f"the activated digest {recorded[:12]}; ship changed prompts as a new release")
+            if self._strict:
+                raise PromptConfigurationError(message + " (refused in strict mode)")
+            _warn_prompt(message)
+
+    def _verify_text(self, release_id: str) -> None:
+        record = self._rollout.record(release_id)
+        if record is None:
+            return
+        digest = self.text_digest(release_id)
+        if record.text_digest != digest:
+            message = (f"prompt release {release_id} text digest {digest[:12]} does not match the digest "
+                       f"{record.text_digest[:12]} recorded when it entered {record.stage.value}; "
+                       "ship changed prompts as a new release")
+            if self._strict:
+                raise PromptConfigurationError(message + " (refused in strict mode)")
+            _warn_prompt(message)
+
+    def _rollout_transition(self, release_id: str, action: str, *, fraction: float = 0.0) -> RolloutRecord:
+        try:
+            return self._rollout.transition(release_id, self.text_digest(release_id), action, fraction=fraction)
+        except RolloutError as error:
+            raise PromptConfigurationError(str(error)) from error
+
+    def _active_release_id(self) -> str | None:
+        try:
+            return self._current(verify=False).release_id
+        except PromptConfigurationError as error:
+            if str(error) == "no active prompt release":
+                return None
+            raise
+
+    def _require_canary(self, release_id: str) -> None:
+        record = self._rollout.record(release_id)
+        if record is not None and record.stage is Stage.CANARY:
+            return
+        if self._strict:
+            stage = "unregistered" if record is None else record.stage.value
+            raise PromptConfigurationError(
+                f"prompt release {release_id} is {stage}; strict mode activates only through shadow and canary")
+
+    def _record_rollout_activation(self, activation: PromptActivation, active_before: str | None) -> None:
+        if activation.action != "activate":
+            return
+        release_id = activation.active_release_id
+        digest = self.text_digest(release_id)
+        record = self._rollout.record(release_id)
+        try:
+            if record is not None and record.stage is Stage.CANARY:
+                self._rollout.transition(release_id, digest, "promote")
+            else:
+                self._rollout.mark_active(release_id, digest,
+                                          action="bootstrap" if active_before is None else "activate")
+        except RolloutError as error:
+            raise PromptConfigurationError(str(error)) from error
 
     def replay_pending_audit(self, *, limit: int = 100) -> int:
         if type(limit) is not int or not 1 <= limit <= 1000:
@@ -375,6 +684,11 @@ class PromptReleaseManager:
         with self._connection() as connection:
             connection.execute("CREATE TABLE IF NOT EXISTS prompt_release_registry (registry_id INTEGER PRIMARY KEY CHECK (registry_id = 1), active_release_id TEXT, previous_release_id TEXT)")
             connection.execute("INSERT OR IGNORE INTO prompt_release_registry (registry_id, active_release_id, previous_release_id) VALUES (1, NULL, NULL)")
+            # AGT-09: the prompt text digest of the active and previous release.
+            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(prompt_release_registry)")}
+            for column in ("active_text_digest", "previous_text_digest"):
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE prompt_release_registry ADD COLUMN {column} TEXT")
             connection.execute("CREATE TABLE IF NOT EXISTS prompt_release_audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, active_release_id TEXT NOT NULL, previous_release_id TEXT, action TEXT NOT NULL, release_digest TEXT NOT NULL, manifest_hash TEXT NOT NULL, external_audit_delivered INTEGER NOT NULL DEFAULT 0 CHECK (external_audit_delivered IN (0,1)))")
 
     @contextmanager
@@ -394,6 +708,15 @@ class PromptReleaseManager:
             raise PromptConfigurationError("prompt release registry is malformed")
         return row[0], row[1]
 
+    @staticmethod
+    def _recorded_text(connection: sqlite3.Connection) -> tuple[str | None, str | None]:
+        row = connection.execute(
+            "SELECT active_text_digest, previous_text_digest FROM prompt_release_registry WHERE registry_id = 1"
+        ).fetchone()
+        if row is None or any(value is not None and type(value) is not str for value in row):
+            raise PromptConfigurationError("prompt release registry is malformed")
+        return row[0], row[1]
+
     def _pin(self, release_id: str) -> PromptPin:
         if type(release_id) is not str or not release_id:
             raise PromptConfigurationError("prompt release ID is invalid")
@@ -409,15 +732,15 @@ class PromptReleaseManager:
             release=release,
         )
 
-    @staticmethod
-    def _pointer(pin: PromptPin) -> PromptReleasePointer:
+    def _pointer(self, pin: PromptPin) -> PromptReleasePointer:
         return PromptReleasePointer(
             release_id=pin.release_id,
             release_digest=pin.release_digest,
             manifest_hash=pin.manifest_hash,
+            text_digest=self.text_digest(pin.release_id),
         )
 
-    def _pin_shared_pointer(self, pointer: PromptReleasePointer) -> PromptPin:
+    def _pin_shared_pointer(self, pointer: PromptReleasePointer, *, verify_text: bool = False) -> PromptPin:
         if type(pointer) is not PromptReleasePointer:
             raise PromptConfigurationError("shared prompt activation state is malformed")
         manifest = self._manifests.get(pointer.release_id)
@@ -428,6 +751,8 @@ class PromptReleaseManager:
             raise PromptConfigurationError("shared prompt release digest does not match local manifest")
         if pin.manifest_hash != pointer.manifest_hash:
             raise PromptConfigurationError("shared prompt manifest hash does not match local manifest")
+        if verify_text:
+            self._verify_recorded_text(pointer.release_id, pointer.text_digest)
         return pin
 
     def _read_shared_state(self) -> PromptActivationState | None:
@@ -497,7 +822,7 @@ class PromptReleaseManager:
             if state is None or state.previous is None:
                 raise PromptConfigurationError("no previous prompt release is available for rollback")
             self._pin_shared_pointer(state.active)
-            pin = self._pin_shared_pointer(state.previous)
+            pin = self._pin_shared_pointer(state.previous, verify_text=True)
             self._require_gate(pin, "rollback")
             try:
                 changed = self._activation_store.compare_and_swap(
@@ -637,4 +962,11 @@ def default_prompt_manager(*, registry_path: Path, git_root: Path | None = None,
         if str(error) != "no active prompt release":
             raise
         manager.activate("default-v1")
+    manager.verify_runtime_text()
     return manager
+
+
+def _warn_prompt(message: str) -> None:
+    import logging
+
+    logging.getLogger(__name__).warning(message)

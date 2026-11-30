@@ -1,0 +1,49 @@
+# agent-trader online evaluation (EVAL-11): weekly shadow report, review
+# queue selection and drift metrics, from the convergence comparison store.
+# Started daily by agent-trader-online-eval.timer. Read-only on the store; it
+# places no order and needs no exchange or model key.
+#
+# Without systemd, from cron (daily, as the trader's user):
+#   17 3 * * * cd /opt/agent-trader && set -a && . /etc/agent-trader/agent-trader.env && set +a && \
+#     .venv/bin/python -m market_agent.evaluation.online run >> logs/online-eval.jsonl 2>&1
+
+[Unit]
+Description=agent-trader online evaluation (shadow report, review queue, drift)
+Documentation=file:///opt/agent-trader/ops/runbooks/online-evaluation.md
+
+[Service]
+Type=oneshot
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LOG_FORMAT=json
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY OPENAI_API_KEY ANTHROPIC_API_KEY
+ExecStart=/opt/agent-trader/.venv/bin/python -m market_agent.evaluation.online run
+TimeoutStartSec=600
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077

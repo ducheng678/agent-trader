@@ -1,0 +1,104 @@
+# Unit tests for budget.rules.yml:
+#   promtool test rules ops/alerts/budget.rules.test.yml
+rule_files:
+  - budget.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # Daily budget of $10: 50% left, then 15% (warning), then nothing (hard stop).
+  - interval: 1m
+    input_series:
+      - series: 'llm_budget_limit_usd{instance="trader:9310",job="agent-trader-trader",scope="daily"}'
+        values: "10 10 10 10"
+      - series: 'llm_budget_remaining_usd{instance="trader:9310",job="agent-trader-trader",scope="daily"}'
+        values: "5 5 1.5 0"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ModelBudgetAbove80Percent
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ModelBudgetHardStop
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ModelBudgetAbove80Percent
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310", scope: daily}
+            exp_annotations:
+              summary: "Model daily budget has 15% left on trader:9310"
+              description: "At 100% new decisions become no-trade. Check `python -m market_agent.ops.cost status`."
+              runbook_url: "ops/runbooks/model-cost.md"
+      - eval_time: 2m
+        alertname: ModelBudgetHardStop
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ModelBudgetHardStop
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310", scope: daily}
+            exp_annotations:
+              summary: "Model daily budget exhausted on trader:9310: new decisions are no-trade"
+              description: "No model call is issued and no new entry is made until the budget resets or is raised; exits keep running."
+              runbook_url: "ops/runbooks/model-cost.md"
+
+  # A scope with no limit exports no limit gauge: no warning. A tenant
+  # refusal counted by the trader fires the hard stop even before the gauge
+  # is scraped at zero.
+  - interval: 1m
+    input_series:
+      - series: 'llm_budget_remaining_usd{instance="backend:8080",job="agent-trader-backend",scope="global"}'
+        values: "0.5 0.5 0.5"
+      - series: 'llm_budget_exhausted_total{instance="backend:8080",job="agent-trader-backend",scope="tenant"}'
+        values: "0 0 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ModelBudgetAbove80Percent
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ModelBudgetHardStop
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ModelBudgetHardStop
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "backend:8080", scope: tenant}
+            exp_annotations:
+              summary: "Model tenant budget exhausted on backend:8080: new decisions are no-trade"
+              description: "No model call is issued and no new entry is made until the budget resets or is raised; exits keep running."
+              runbook_url: "ops/runbooks/model-cost.md"
+
+  # Per-request refusals: a few are noise, a run of them is a warning.
+  - interval: 5m
+    input_series:
+      - series: 'llm_budget_exhausted_total{instance="trader:9310",job="agent-trader-trader",scope="request"}'
+        values: "0 1 1 2 6 6"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ModelRequestBudgetRefusals
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ModelRequestBudgetRefusals
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "6 decisions were cut short by the per-request model budget in the last hour"
+              description: "Each one ended in no new entry. Raise LLM_REQUEST_BUDGET_USD / LLM_REQUEST_BUDGET_TOKENS only after checking why requests grew."
+              runbook_url: "ops/runbooks/model-cost.md"
+
+  # Ledger health: failed writes fire at once; the degraded gauge holds it.
+  - interval: 1m
+    input_series:
+      - series: 'llm_budget_ledger_errors_total{instance="trader:9310",job="agent-trader-trader",kind="write"}'
+        values: "0 0 3 3"
+      - series: 'llm_budget_ledger_degraded{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0 0 0 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ModelBudgetLedgerDegraded
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ModelBudgetLedgerDegraded
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Model spend ledger is failing on trader:9310"
+              description: "Unwritten spend is kept in memory and counted; while degraded new decisions are no-trade (exits keep running). Check the ledger database and `python -m market_agent.ops.cost status`."
+              runbook_url: "ops/runbooks/model-cost.md"

@@ -974,9 +974,14 @@ class TwelveDataClient:
             "outputsize": min(MAX_BASE_1M_BARS, max(1, int(bar_count))),
             "order": "asc",
             "timezone": "UTC",
-            "apikey": self._require_api_key(),
         }
-        response = self.session.get("https://api.twelvedata.com/time_series", params=params, timeout=TWELVEDATA_TIMEOUT_SECONDS)
+        # SEC-11: the key goes in a header, never the query string (URLs end up in logs and proxies).
+        response = self.session.get(
+            "https://api.twelvedata.com/time_series",
+            params=params,
+            headers={"Authorization": f"apikey {self._require_api_key()}"},
+            timeout=TWELVEDATA_TIMEOUT_SECONDS,
+        )
         response.raise_for_status()
         payload = response.json()
         status = str(payload.get("status", "ok") or "ok").strip().lower()
@@ -1016,7 +1021,8 @@ class FinnhubQuoteClient:
             raise ValueError("Missing Finnhub quote symbol")
         response = self.session.get(
             "https://finnhub.io/api/v1/quote",
-            params={"symbol": normalized_symbol, "token": self._require_api_key()},
+            params={"symbol": normalized_symbol},
+            headers={"X-Finnhub-Token": self._require_api_key()},
             timeout=FINNHUB_TIMEOUT_SECONDS,
         )
         response.raise_for_status()

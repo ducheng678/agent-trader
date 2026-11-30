@@ -1,0 +1,98 @@
+# Shared security and risk policy (blueprint SEC-13, automation design 4.5).
+#
+# Presets (dev, testnet, shadow, live) extend this file. A process picks one
+# with SECURITY_POLICY_PRESET (default dev). The loader validates the merged
+# result against schema.json and computes a canonical hash. The live preset,
+# and every preset in a strict process (production-like or unset
+# MARKET_AGENT_ENVIRONMENT, or ENABLE_LIVE_TRADING=true), refuses to start
+# unless that hash is listed in releases.json. Live trading refuses the dev
+# and shadow presets; the testnet preset refuses HYPERLIQUID_NETWORK=mainnet.
+#
+# Change this file only by pull request (CODEOWNERS review). CI labels each
+# change tighter or looser and fails on a loosening without a release entry
+# that records the direction and a second approver.
+#
+# Values here match the code defaults before the policy existed, so moving to
+# the policy changed no limit. Sections marked "data only" are read by later
+# work packages; nothing enforces them yet.
+schema_version: 1
+
+# Pre-trade guard (market_agent/execution/risk_guard.py). 0 disables a cap.
+risk:
+  max_leverage: 5
+  max_position_notional_to_equity: 3.0
+  max_order_notional_usd: 0
+  max_position_notional_usd: 0
+  daily_loss_limit_ratio: 0.03
+  max_drawdown_ratio: 0.10
+  max_risk_orders_per_minute: 6
+  # Empty means every symbol is allowed.
+  symbol_allowlist: []
+  # Planned loss per trade as a fraction of equity (stop-derived sizing).
+  max_planned_loss_ratio: 0.01
+  # SAFE-01 guard checks (P7). Each fails closed when its input is unknown.
+  # Total notional of every open position, all symbols, after the order
+  # (positions read from the exchange). The USD cap is set per preset.
+  max_total_notional_usd: 0
+  max_total_notional_to_equity: 3.0
+  # Entry price (mid for a market order, limit price for a limit order)
+  # within this fraction of a fresh mark price.
+  max_entry_deviation_from_mark: 0.02
+  # Age of that mark price read, and of the event behind an event-triggered
+  # decision (publish time, else the time a watcher first saw it).
+  max_mark_age_seconds: 10
+  max_event_age_seconds: 600
+  # Planned loss of the order to its stop, as a fraction of equity: the hard
+  # ceiling above the 0.01 sizing target (room for price drift between
+  # sizing and send). While it is on, a strict process refuses a risk
+  # increase with no known stop unless it is an explicit hedge leg.
+  max_planned_loss_to_equity: 0.015
+  # RISK_* / MAX_PLANNED_LOSS_RATIO environment overrides. Only the dev
+  # preset may set this to true; the loader refuses it anywhere else.
+  allow_env_overrides: false
+
+# Ingest Sentinel (SEC-02, SEC-03). Read through policy.sentinel_thresholds().
+sentinel:
+  mode: "off"
+  max_event_chars: 20000
+  classifier_block_threshold: 0.90
+  adjudicate_low: 0.50
+  adjudicate_high: 0.90
+  block_on_detector_error: true
+
+# Source trust and corroboration (SEC-03). The tier file is the only one the
+# sentinel reads (policy.trust_tiers()); its SHA-256 is part of the hash.
+source_trust:
+  tiers_path: security/policy/source-trust.yaml
+  min_independent_sources_low_trust: 2
+
+# Action Guardian (SEC-04). mode drives the live path (policy.guardian_mode());
+# SECURITY_GUARDIAN_MODE overrides it only in relaxed (dev/test) processes.
+guardian:
+  mode: shadow
+  veto_on_error: true
+
+# Rate limits and budgets (SEC-08). Data only; 0 means not limited, which is
+# the behaviour of the code today.
+rate_limits:
+  api_requests_per_minute_per_principal: 0
+  api_max_body_bytes: 0
+  watcher_events_per_minute: 0
+  llm_calls_per_minute: 0
+
+# Watcher fetches of URLs taken from source responses (SEC-09). Enforced by
+# watchers/safe_fetch.py.
+watcher_fetch:
+  media_max_bytes: 10485760
+  media_content_types:
+    - image/jpeg
+    - image/jpg
+    - image/png
+    - image/webp
+    - image/gif
+  max_redirects: 3
+  refuse_private_addresses: true
+  media_hosts:
+    truth_social:
+      - truthsocial.com
+      - "*.truthsocial.com"

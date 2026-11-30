@@ -9,7 +9,7 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Callable, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
 from pydantic import field_validator, model_validator
 
@@ -455,6 +455,64 @@ def fold_events(events: Iterable[HarnessEvent]) -> HarnessSessionView:
     return view
 
 
+def _validated_lease_proof(event: HarnessEvent, lease: LeaseToken | None) -> LeaseToken | None:
+    """The strict lease proof for ``event`` (``None`` when it needs none); raises on any mismatch."""
+    transition = event.transition
+    if transition is None:
+        if lease is not None:
+            raise LeaseConflictError("non-transition cannot carry lease proof")
+        return None
+    if transition.entity_kind == "run":
+        if lease is not None:
+            raise LeaseConflictError("run transition cannot carry lease proof")
+        return None
+    if lease is None:
+        raise LeaseConflictError("work transition requires out-of-band lease proof")
+    try:
+        lease = LeaseToken.model_validate(lease.model_dump(mode="python"))
+    except Exception as error:
+        raise LeaseConflictError("lease proof violates its strict contract") from error
+    if event.work_item_id is None or event.attempt_id is None:
+        raise LeaseConflictError("lease proof requires work and attempt identity")
+    if (
+        lease.run_id != event.run_id
+        or lease.work_item_id != event.work_item_id
+        or lease.attempt_id != event.attempt_id
+    ):
+        raise LeaseConflictError("lease proof identity does not match event")
+    if (
+        transition.lease_epoch != lease.lease_epoch
+        or transition.fencing_token_digest
+        != sha256(lease.fencing_token.encode("utf-8")).hexdigest()
+    ):
+        raise LeaseConflictError("lease proof does not match durable evidence")
+    return lease
+
+
+def _check_durable_lease(row: Any, lease: LeaseToken, now: object) -> None:
+    """Compare the stored lease row and the clock with the proof (shared by every store backend)."""
+    if (
+        row is None
+        or row[0] != lease.attempt_id
+        or row[1] != lease.lease_epoch
+        or not secrets.compare_digest(
+            str(row[2]), sha256(lease.fencing_token.encode("utf-8")).hexdigest()
+        )
+        or row[3] != lease.holder_id
+        or row[4] != lease.expires_at_monotonic
+    ):
+        raise LeaseConflictError("stale lease identity, epoch, or fencing token")
+    if (
+        isinstance(now, bool)
+        or not isinstance(now, (int, float))
+        or not math.isfinite(now)
+        or now < 0.0
+    ):
+        raise LeaseConflictError("monotonic clock returned an invalid point")
+    if now >= lease.expires_at_monotonic:
+        raise LeaseConflictError("lease proof is expired")
+
+
 class SQLiteHarnessEventStore:
     def __init__(
         self,
@@ -796,62 +854,16 @@ class SQLiteHarnessEventStore:
         event: HarnessEvent,
         lease: LeaseToken | None,
     ) -> None:
-        transition = event.transition
-        if transition is None:
-            if lease is not None:
-                raise LeaseConflictError("non-transition cannot carry lease proof")
+        proof = _validated_lease_proof(event, lease)
+        if proof is None:
             return
-        if transition.entity_kind == "run":
-            if lease is not None:
-                raise LeaseConflictError("run transition cannot carry lease proof")
-            return
-        if lease is None:
-            raise LeaseConflictError("work transition requires out-of-band lease proof")
-        try:
-            lease = LeaseToken.model_validate(lease.model_dump(mode="python"))
-        except Exception as error:
-            raise LeaseConflictError("lease proof violates its strict contract") from error
-        if event.work_item_id is None or event.attempt_id is None:
-            raise LeaseConflictError("lease proof requires work and attempt identity")
-        if (
-            lease.run_id != event.run_id
-            or lease.work_item_id != event.work_item_id
-            or lease.attempt_id != event.attempt_id
-        ):
-            raise LeaseConflictError("lease proof identity does not match event")
-        if (
-            transition.lease_epoch != lease.lease_epoch
-            or transition.fencing_token_digest
-            != sha256(lease.fencing_token.encode("utf-8")).hexdigest()
-        ):
-            raise LeaseConflictError("lease proof does not match durable evidence")
         row = connection.execute(
             "SELECT attempt_id, lease_epoch, fencing_token_digest, holder_id, "
             "expires_at_monotonic FROM harness_leases "
             "WHERE run_id = ? AND work_item_id = ?",
             (event.run_id, event.work_item_id),
         ).fetchone()
-        if (
-            row is None
-            or row[0] != lease.attempt_id
-            or row[1] != lease.lease_epoch
-            or not secrets.compare_digest(
-                str(row[2]), sha256(lease.fencing_token.encode("utf-8")).hexdigest()
-            )
-            or row[3] != lease.holder_id
-            or row[4] != lease.expires_at_monotonic
-        ):
-            raise LeaseConflictError("stale lease identity, epoch, or fencing token")
-        now = self._monotonic()
-        if (
-            isinstance(now, bool)
-            or not isinstance(now, (int, float))
-            or not math.isfinite(now)
-            or now < 0.0
-        ):
-            raise LeaseConflictError("monotonic clock returned an invalid point")
-        if now >= lease.expires_at_monotonic:
-            raise LeaseConflictError("lease proof is expired")
+        _check_durable_lease(row, proof, self._monotonic())
 
     def load(self, run_id: str) -> tuple[HarnessEvent, ...]:
         connection = self._connect()
@@ -932,3 +944,430 @@ class SQLiteHarnessEventStore:
             raise
         finally:
             connection.close()
+
+
+# ---------------------------------------------------------------------------
+# Shared Harness event store on PostgreSQL (REL-04)
+#
+# Same interface and the same guarantees as SQLiteHarnessEventStore: the store
+# assigns sequence, state revision and the hash link; every append re-folds
+# the run (fold_events) before it commits; events are append-only (a trigger
+# refuses UPDATE, DELETE and TRUNCATE); lease epochs are compare-and-set and
+# only the SHA-256 of a fencing token is stored.  Concurrency across processes
+# and hosts comes from a row lock on the run (SELECT ... FOR UPDATE) and the
+# UNIQUE (run_id, sequence) constraint; a lost race surfaces as
+# OptimisticConcurrencyError, exactly like the SQLite store.
+#
+# Leases carry ``expires_at_monotonic`` as given by the caller.  A store shared
+# by several hosts needs every worker to use one clock source for it (the
+# Harness kernel's HarnessClock); the store compares it with its own
+# ``monotonic`` callable, as the SQLite store does.
+#
+# Event JSON is kept as TEXT, not JSONB, so the bytes the hash covers are the
+# bytes read back.  The schema is versioned with the repo's migration runner
+# (market_agent.backend.database.apply_postgres_migrations, component
+# ``harness_events``); migrations/postgres/harness_events/ holds the same
+# statements as SQL for review and manual application.
+# ---------------------------------------------------------------------------
+
+HARNESS_EVENTS_COMPONENT = "harness_events"
+HARNESS_POSTGRES_MIGRATION_STATEMENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "0001_harness_event_store",
+        (
+            "CREATE TABLE IF NOT EXISTS market_agent_harness_runs ("
+            "run_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, "
+            "sequence BIGINT NOT NULL, state_revision BIGINT NOT NULL, "
+            "last_event_hash TEXT)",
+            "CREATE TABLE IF NOT EXISTS market_agent_harness_events ("
+            "event_id TEXT PRIMARY KEY, "
+            "run_id TEXT NOT NULL REFERENCES market_agent_harness_runs(run_id), "
+            "trace_id TEXT NOT NULL, sequence BIGINT NOT NULL, "
+            "state_revision BIGINT NOT NULL, event_hash TEXT NOT NULL, "
+            "previous_event_hash TEXT, event_json TEXT NOT NULL, "
+            "UNIQUE (run_id, sequence))",
+            "CREATE TABLE IF NOT EXISTS market_agent_harness_outbox ("
+            "event_id TEXT PRIMARY KEY REFERENCES market_agent_harness_events(event_id), "
+            "run_id TEXT NOT NULL, sequence BIGINT NOT NULL, event_json TEXT NOT NULL, "
+            "published BOOLEAN NOT NULL DEFAULT FALSE)",
+            "CREATE TABLE IF NOT EXISTS market_agent_harness_leases ("
+            "run_id TEXT NOT NULL REFERENCES market_agent_harness_runs(run_id), "
+            "work_item_id TEXT NOT NULL, attempt_id TEXT NOT NULL, "
+            "lease_epoch BIGINT NOT NULL, fencing_token_digest TEXT NOT NULL, "
+            "holder_id TEXT NOT NULL, expires_at_monotonic DOUBLE PRECISION NOT NULL, "
+            "PRIMARY KEY (run_id, work_item_id))",
+            "CREATE INDEX IF NOT EXISTS market_agent_harness_events_run_sequence_idx "
+            "ON market_agent_harness_events (run_id, sequence)",
+            "CREATE OR REPLACE FUNCTION market_agent_harness_events_append_only() "
+            "RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'harness events are append-only'; END $$",
+            "DROP TRIGGER IF EXISTS market_agent_harness_events_no_mutation "
+            "ON market_agent_harness_events",
+            "CREATE TRIGGER market_agent_harness_events_no_mutation "
+            "BEFORE UPDATE OR DELETE ON market_agent_harness_events "
+            "FOR EACH ROW EXECUTE FUNCTION market_agent_harness_events_append_only()",
+            "DROP TRIGGER IF EXISTS market_agent_harness_events_no_truncate "
+            "ON market_agent_harness_events",
+            "CREATE TRIGGER market_agent_harness_events_no_truncate "
+            "BEFORE TRUNCATE ON market_agent_harness_events "
+            "FOR EACH STATEMENT EXECUTE FUNCTION market_agent_harness_events_append_only()",
+        ),
+    ),
+)
+
+
+def harness_postgres_migrations() -> tuple[Any, ...]:
+    """The ``harness_events`` component's migrations in the repo's migration format."""
+    from market_agent.backend.database import Migration
+
+    return tuple(
+        Migration(version=index, name=name, statements=statements)
+        for index, (name, statements) in enumerate(HARNESS_POSTGRES_MIGRATION_STATEMENTS, start=1)
+    )
+
+
+def _is_unique_violation(error: BaseException) -> bool:
+    if getattr(error, "sqlstate", None) == "23505":
+        return True
+    name = type(error).__name__
+    return name in {"UniqueViolation", "IntegrityError"} and (
+        "unique" in str(error).lower() or "duplicate" in str(error).lower()
+    )
+
+
+class PostgresHarnessEventStore:
+    """The Harness event store on a shared PostgreSQL database (see the section comment above)."""
+
+    def __init__(
+        self,
+        connection_factory: Callable[[], Any],
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
+        migrate: bool = True,
+    ) -> None:
+        if not callable(connection_factory):
+            raise TypeError("a PostgreSQL connection factory is required")
+        self._factory = connection_factory
+        self._monotonic = monotonic
+        if migrate:
+            self.migrate()
+
+    def migrate(self) -> list[tuple[int, str]]:
+        from market_agent.backend.database import apply_postgres_migrations
+
+        with self._transaction() as cursor:
+            return apply_postgres_migrations(cursor, HARNESS_EVENTS_COMPONENT, harness_postgres_migrations())
+
+    def _transaction(self) -> Any:
+        from contextlib import contextmanager
+
+        @contextmanager
+        def transaction() -> Iterator[Any]:
+            connection = self._factory()
+            cursor = connection.cursor()
+            try:
+                yield cursor
+                connection.commit()
+            except BaseException:
+                try:
+                    connection.rollback()
+                except Exception:  # noqa: S110 - the original error is what matters
+                    pass
+                raise
+            finally:
+                try:
+                    cursor.close()
+                finally:
+                    connection.close()
+
+        return transaction()
+
+    @staticmethod
+    def _load_with_cursor(cursor: Any, run_id: str) -> tuple[HarnessEvent, ...]:
+        cursor.execute(
+            "SELECT event_id, run_id, trace_id, sequence, state_revision, "
+            "event_hash, previous_event_hash, event_json FROM market_agent_harness_events "
+            "WHERE run_id = %s ORDER BY sequence",
+            (run_id,),
+        )
+        rows = list(cursor.fetchall())
+        try:
+            events = tuple(HarnessEvent.model_validate_json(str(row[7])) for row in rows)
+        except Exception as error:
+            raise EventIntegrityError("persisted harness event is invalid") from error
+        for row, event in zip(rows, events, strict=True):
+            if (
+                row[1] != run_id
+                or event.event_id != row[0]
+                or event.run_id != row[1]
+                or event.trace_id != row[2]
+                or event.sequence != int(row[3])
+                or event.state_revision != int(row[4])
+                or event.event_hash != row[5]
+                or event.previous_event_hash != row[6]
+            ):
+                raise EventIntegrityError("persisted event JSON does not match row membership")
+        return events
+
+    def append(
+        self,
+        event: HarnessEvent,
+        *,
+        expected_sequence: int,
+        expected_state_revision: int,
+        lease: LeaseToken | None = None,
+    ) -> HarnessEvent:
+        event = _validated_event(event)
+        if (
+            event.sequence != 0
+            or event.state_revision != 0
+            or event.previous_event_hash is not None
+            or event.event_hash is not None
+        ):
+            raise ValueError("event counters and hashes are assigned by the store")
+        if (
+            isinstance(expected_sequence, bool)
+            or not isinstance(expected_sequence, int)
+            or expected_sequence < 0
+            or isinstance(expected_state_revision, bool)
+            or not isinstance(expected_state_revision, int)
+            or expected_state_revision < 0
+        ):
+            raise ValueError("expected counters must be nonnegative integers")
+        try:
+            with self._transaction() as cursor:
+                return self._append_in_transaction(
+                    cursor, event, expected_sequence, expected_state_revision, lease
+                )
+        except (EventIntegrityError, OptimisticConcurrencyError, LeaseConflictError, ValueError):
+            raise
+        except Exception as error:
+            if _is_unique_violation(error):
+                # Two writers passed the snapshot check; the database kept one.
+                raise OptimisticConcurrencyError(
+                    "append-only event commit raced with another writer"
+                ) from error
+            raise
+
+    def _append_in_transaction(
+        self,
+        cursor: Any,
+        event: HarnessEvent,
+        expected_sequence: int,
+        expected_state_revision: int,
+        lease: LeaseToken | None,
+    ) -> HarnessEvent:
+        cursor.execute(
+            "INSERT INTO market_agent_harness_runs "
+            "(run_id, trace_id, sequence, state_revision, last_event_hash) "
+            "VALUES (%s, %s, 0, 0, NULL) ON CONFLICT (run_id) DO NOTHING",
+            (event.run_id, event.trace_id),
+        )
+        cursor.execute(
+            "SELECT trace_id, sequence, state_revision, last_event_hash "
+            "FROM market_agent_harness_runs WHERE run_id = %s FOR UPDATE",
+            (event.run_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:  # pragma: no cover - inserted just above in this transaction
+            raise EventIntegrityError("run row vanished during append")
+        trace_id, sequence, state_revision, previous_hash = row[0], int(row[1]), int(row[2]), row[3]
+        if trace_id != event.trace_id:
+            raise EventIntegrityError("trace identity changed within run")
+        if sequence != expected_sequence or state_revision != expected_state_revision:
+            raise OptimisticConcurrencyError("run sequence or state revision changed")
+        transition = event.transition
+        if transition is not None:
+            if transition.expected_state_revision != state_revision:
+                raise OptimisticConcurrencyError("transition expected state revision changed")
+            next_revision = state_revision + 1
+        else:
+            next_revision = state_revision
+        proof = _validated_lease_proof(event, lease)
+        if proof is not None:
+            cursor.execute(
+                "SELECT attempt_id, lease_epoch, fencing_token_digest, holder_id, "
+                "expires_at_monotonic FROM market_agent_harness_leases "
+                "WHERE run_id = %s AND work_item_id = %s",
+                (event.run_id, event.work_item_id),
+            )
+            lease_row = cursor.fetchone()
+            if lease_row is not None:
+                lease_row = (lease_row[0], int(lease_row[1]), lease_row[2], lease_row[3], float(lease_row[4]))
+            _check_durable_lease(lease_row, proof, self._monotonic())
+        committed = event.model_copy(
+            update={
+                "sequence": sequence + 1,
+                "state_revision": next_revision,
+                "previous_event_hash": previous_hash,
+            }
+        )
+        committed = committed.model_copy(
+            update={"event_hash": canonical_event_hash(_event_hash_values(committed))}
+        )
+        committed = _validated_event(committed)
+        prior_events = self._load_with_cursor(cursor, event.run_id)
+        fold_events((*prior_events, committed))
+        rendered = json.dumps(
+            committed.model_dump(mode="json", exclude_unset=True),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        cursor.execute(
+            "INSERT INTO market_agent_harness_events "
+            "(event_id, run_id, trace_id, sequence, state_revision, event_hash, "
+            "previous_event_hash, event_json) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                committed.event_id,
+                committed.run_id,
+                committed.trace_id,
+                committed.sequence,
+                committed.state_revision,
+                committed.event_hash,
+                committed.previous_event_hash,
+                rendered,
+            ),
+        )
+        cursor.execute(
+            "INSERT INTO market_agent_harness_outbox (event_id, run_id, sequence, event_json) "
+            "VALUES (%s, %s, %s, %s)",
+            (committed.event_id, committed.run_id, committed.sequence, rendered),
+        )
+        cursor.execute(
+            "UPDATE market_agent_harness_runs SET sequence = %s, state_revision = %s, "
+            "last_event_hash = %s WHERE run_id = %s",
+            (committed.sequence, committed.state_revision, committed.event_hash, committed.run_id),
+        )
+        return committed
+
+    def load(self, run_id: str) -> tuple[HarnessEvent, ...]:
+        with self._transaction() as cursor:
+            return self._load_with_cursor(cursor, run_id)
+
+    def snapshot(self, run_id: str) -> HarnessSessionView:
+        return fold_events(self.load(run_id))
+
+    def acquire_lease(
+        self,
+        run_id: str,
+        work_item_id: str,
+        attempt_id: str,
+        holder_id: str,
+        *,
+        expires_at_monotonic: float,
+        expected_lease_epoch: int,
+    ) -> LeaseToken:
+        if (
+            isinstance(expected_lease_epoch, bool)
+            or not isinstance(expected_lease_epoch, int)
+            or expected_lease_epoch < 0
+        ):
+            raise ValueError("expected lease epoch must be a nonnegative integer")
+        with self._transaction() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM market_agent_harness_runs WHERE run_id = %s FOR UPDATE", (run_id,)
+            )
+            if cursor.fetchone() is None:
+                raise EventIntegrityError("cannot lease work for an unknown run")
+            cursor.execute(
+                "SELECT lease_epoch FROM market_agent_harness_leases "
+                "WHERE run_id = %s AND work_item_id = %s",
+                (run_id, work_item_id),
+            )
+            row = cursor.fetchone()
+            current_epoch = 0 if row is None else int(row[0])
+            if current_epoch != expected_lease_epoch:
+                raise LeaseConflictError("lease epoch changed")
+            next_epoch = current_epoch + 1
+            lease = LeaseToken(
+                run_id=run_id,
+                work_item_id=work_item_id,
+                attempt_id=attempt_id,
+                lease_epoch=next_epoch,
+                fencing_token=f"fence-{next_epoch}-{secrets.token_hex(16)}",
+                holder_id=holder_id,
+                expires_at_monotonic=expires_at_monotonic,
+            )
+            cursor.execute(
+                "INSERT INTO market_agent_harness_leases "
+                "(run_id, work_item_id, attempt_id, lease_epoch, fencing_token_digest, "
+                "holder_id, expires_at_monotonic) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (run_id, work_item_id) DO UPDATE SET "
+                "attempt_id = EXCLUDED.attempt_id, "
+                "lease_epoch = EXCLUDED.lease_epoch, "
+                "fencing_token_digest = EXCLUDED.fencing_token_digest, "
+                "holder_id = EXCLUDED.holder_id, "
+                "expires_at_monotonic = EXCLUDED.expires_at_monotonic",
+                (
+                    lease.run_id,
+                    lease.work_item_id,
+                    lease.attempt_id,
+                    lease.lease_epoch,
+                    sha256(lease.fencing_token.encode("utf-8")).hexdigest(),
+                    lease.holder_id,
+                    lease.expires_at_monotonic,
+                ),
+            )
+            return lease
+
+
+HARNESS_STORE_BACKEND_ENV = "MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND"
+# REL-04: strict processes keep the Harness event store in the shared Postgres
+# store. SQLite is a development store; a strict process opens it only with
+# this explicit override (a single-host test rig, never production).
+HARNESS_STORE_ALLOW_SQLITE_ENV = "MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT"
+
+
+class HarnessStoreConfigurationError(ValueError):
+    """The configured Harness event store may not be used by this process."""
+
+
+def harness_event_store_from_environment(
+    env: Mapping[str, str] | None = None,
+    *,
+    default_path: str | Path = "runtime/harness_events.sqlite3",
+    connection_factory: Callable[[], Any] | None = None,
+) -> HarnessEventStore:
+    """The configured Harness event store; never falls back silently.
+
+    ``MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND=sqlite`` (default) opens
+    ``MARKET_AGENT_HARNESS_EVENT_STORE_PATH``; ``postgres`` opens the shared
+    store on ``MARKET_AGENT_POSTGRES_DSN`` through the process connection pool
+    and fails when the DSN is missing or the database refuses.
+
+    A strict process (``market_agent.security.environment.is_strict``) refuses
+    SQLite (REL-04: SQLite only in development) unless
+    ``MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT=true`` is set explicitly.
+    """
+    import os
+
+    from market_agent.security.environment import is_strict
+
+    source = os.environ if env is None else env
+    backend = str(source.get("MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND", "") or "sqlite").strip().lower()
+    if backend == "postgres":
+        factory = connection_factory
+        if factory is None:
+            from market_agent.execution.key_custody import secret_from_environment
+
+            dsn = secret_from_environment(source, "MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE")
+            if not dsn:
+                raise ValueError(f"{HARNESS_STORE_BACKEND_ENV}=postgres requires MARKET_AGENT_POSTGRES_DSN(_FILE)")
+            from market_agent.postgres_pool import pooled_connection_factory
+
+            factory = pooled_connection_factory(dsn, env=source)
+        return PostgresHarnessEventStore(factory)
+    if backend != "sqlite":
+        raise ValueError(f"{HARNESS_STORE_BACKEND_ENV} must be sqlite or postgres")
+    override = str(source.get("MARKET_AGENT_HARNESS_ALLOW_SQLITE_IN_STRICT", "") or "").strip().lower() in {
+        "1", "true", "yes", "on"}
+    if is_strict(source) and not override:
+        raise HarnessStoreConfigurationError(
+            f"{HARNESS_STORE_BACKEND_ENV}=sqlite is refused in strict mode (REL-04: SQLite is a development "
+            f"store); set {HARNESS_STORE_BACKEND_ENV}=postgres, or {HARNESS_STORE_ALLOW_SQLITE_ENV}=true "
+            "for a single-host test rig"
+        )
+    path = Path(str(source.get("MARKET_AGENT_HARNESS_EVENT_STORE_PATH", "") or default_path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return SQLiteHarnessEventStore(path)

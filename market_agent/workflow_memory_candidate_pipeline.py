@@ -16,6 +16,7 @@ from market_agent.workflow_long_term_memory import (
     MemoryPromotionError, MemoryRepository, OutcomeRecord, Provenance, content_hash,
 )
 from market_agent.workflow_memory_result_writer import AcceptedOutcomeProof, MemoryResultWriter, RecordedOutcome
+from market_agent.security.memory_warden import MemoryWarden, QuarantineStore
 
 
 KnowledgeCandidateFactory = Callable[[RecordedOutcome], tuple[KnowledgeRevision, ...]]
@@ -48,7 +49,7 @@ class AcceptedResultMemoryPipeline:
     def __init__(self, *, writer: MemoryResultWriter, repository: MemoryRepository,
                  authority: object, tenant_id: str,
                  factory: KnowledgeCandidateFactory = accepted_outcome_candidates,
-                 max_candidates: int = 8) -> None:
+                 max_candidates: int = 8, warden: MemoryWarden | None = None) -> None:
         if writer is None or repository is None or authority is None or not tenant_id.strip():
             raise ValueError("candidate pipeline requires host-owned dependencies")
         if not callable(factory) or type(max_candidates) is not int or not 1 <= max_candidates <= 32:
@@ -56,6 +57,11 @@ class AcceptedResultMemoryPipeline:
         self._writer, self._repository = writer, repository
         self._authority, self._tenant_id = authority, tenant_id
         self._factory, self._max_candidates = factory, max_candidates
+        # SEC-05: candidates with instruction-like content or missing provenance
+        # are quarantined instead of proposed. Corroboration is checked later,
+        # at promotion.
+        self._warden = warden if warden is not None else MemoryWarden(
+            repository=repository, tenant_id=tenant_id, quarantine=QuarantineStore.from_env())
 
     def record(self, request: WorkflowRequest, result: WorkflowResult,
                proof: AcceptedOutcomeProof) -> CandidateExtractionResult:
@@ -116,6 +122,12 @@ class AcceptedResultMemoryPipeline:
                 identifiers.add(candidate.record_id)
             context = dict(tenant_id=self._tenant_id, authority=self._authority,
                            trace_id=recorded.event.provenance.independent_group.removeprefix("harness:"))
+            quarantined = tuple(
+                candidate.record_id for candidate in candidates
+                if not self._warden.screen_and_quarantine(
+                    candidate, now=recorded.outcome.observed_at, require_corroboration=False).proceeds
+            )
+            candidates = tuple(candidate for candidate in candidates if candidate.record_id not in quarantined)
             for candidate in candidates:
                 self._repository.propose_knowledge(candidate, idempotency_key=content_hash({
                     "service": "accepted_candidate_v1", "outcome_id": outcome_id,
@@ -125,7 +137,8 @@ class AcceptedResultMemoryPipeline:
                 record_id=completion_id, tenant_id=self._tenant_id,
                 observed_at=recorded.outcome.observed_at, source="candidate_extraction_completed",
                 payload={"outcome_id": outcome_id,
-                         "candidate_ids": [candidate.record_id for candidate in candidates]},
+                         "candidate_ids": [candidate.record_id for candidate in candidates],
+                         **({"quarantined_ids": list(quarantined)} if quarantined else {})},
                 provenance=Provenance(source_id="accepted_candidate_v1", source_kind="system",
                                       independent_group=recorded.event.provenance.independent_group,
                                       derived_from=(recorded.event.record_id,)),

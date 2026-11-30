@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from probe_protected_sources import ProbeResult
-from soak_protected_sources import build_summary, compute_rounds, run_soak
+from tools.probe_protected_sources import ProbeResult
+from tools.soak_protected_sources import build_summary, compute_rounds, run_soak
 
 
 def test_compute_rounds_defaults_to_two_hours_at_sixty_seconds():

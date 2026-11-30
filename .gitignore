@@ -35,12 +35,17 @@ htmlcov/
 # Runtime state, market data, and logs
 logs/
 data/
+!market_agent/data/
 downloads/
 runtime/
 web_trade/runtime/
 *.log
 *.jsonl
 !config/local_knowledge.jsonl
+# Evaluation datasets and fixtures are versioned; run bundles are not.
+!evals/datasets/**/*.jsonl
+!evals/fixtures/**/*.jsonl
+evals/reports/
 *.pid
 *.sock
 *.sqlite3
@@ -61,3 +66,4 @@ web_trade/runtime/
 .vscode/
 *.swp
 .worktrees/
+!knowledge/**/*.jsonl

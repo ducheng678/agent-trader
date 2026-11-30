@@ -1527,6 +1527,13 @@ th {
   font-size: var(--display-small-size);
 }
 
+.position-stop-input {
+  width: 100%;
+  min-width: 72px;
+  margin-bottom: 4px;
+  box-sizing: border-box;
+}
+
 .position-trade-actions {
   display: flex;
   align-items: center;

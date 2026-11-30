@@ -63,15 +63,46 @@ from market_agent.symbols import (
     parse_symbol_universe,
 )
 from market_agent.utils import safe_float
+from market_agent.ops.replay import capture as replay_capture
 
 from market_agent.agent_context import AgentContextMixin
 from market_agent.memory_state import MemoryStateMixin
 from market_agent.model_routing import ModelRoutingMixin, normalize_reasoning_effort
 from market_agent.passive_workflow import PassiveWorkflowMixin
 from market_agent.prompt_context import PromptContextMixin
+from market_agent.prompt_rollout import LivePromptSelector
+from market_agent.providers.fallback import FallbackGate
+from market_agent.providers.policy import model_policy
 from market_agent.retrieval_rag import RetrievalRAGMixin
 from market_agent.structured_outputs import StructuredOutputMixin, validate_playbook
 from market_agent.tool_calling import ToolCallingMixin
+
+def gate_live_fallback_model(model: str, prompt_digest: str) -> str:
+    """The fallback model if the evaluation gate allows it for this prompt release, else ``""``."""
+
+    if not model:
+        return ""
+    decision = FallbackGate().check(prompt_digest, model)
+    if not decision.allowed:
+        print_line(f"[openai_fallback_disabled] model={model} reason={decision.reason}")
+        return ""
+    return model
+
+
+def gate_live_model_overrides(prompt_digest: str) -> None:
+    """Review 7 M5: refuse an unevaluated ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override.
+
+    Outside explicit development/test, an override of the model policy's
+    live models must match a passing signed live-engine evaluation report for
+    this prompt release (:func:`market_agent.evaluation.gates.live_model_override_refusal`).
+    """
+
+    from market_agent.evaluation.gates import live_model_override_refusal
+
+    refusal = live_model_override_refusal(prompt_digest)
+    if refusal:
+        raise RuntimeError(refusal)
+
 
 class DiscretionaryLLMEngine(
     ModelRoutingMixin,
@@ -94,12 +125,35 @@ class DiscretionaryLLMEngine(
             raise RuntimeError("Missing LangChain dependencies. Install: pip install -r requirements.txt") from exc
         self.client = LangChainResponsesRuntime(api_key=api_key)
         self.llm_workflow = LLMWorkflow()
+        # AGT-09: the prompt release this engine serves (active, or canary per
+        # trace). Strict mode refuses to start when its text does not match
+        # prompts/MANIFEST.sha256 or the digest recorded at its rollout.
+        self.live_prompt_selector = LivePromptSelector.from_env()
+        policy = model_policy()
         self.active_openai_request_timeout_seconds = max(1.0, float(os.getenv("OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "180")) or 180.0))
         self.passive_openai_request_timeout_seconds = max(1.0, float(os.getenv("OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS", os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60")) or 60.0))
         self.openai_max_attempts = max(1, int(os.getenv("OPENAI_MAX_ATTEMPTS", "3") or 3))
         self.openai_retry_delay_seconds = max(0.0, float(os.getenv("OPENAI_RETRY_DELAY_SECONDS", "2") or 2.0))
-        self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", "gpt-5.4")
-        self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", "gpt-5.4")
+        # REL-03: full-jitter backoff cap, per-model breaker, and the cheaper
+        # model that may serve non-decision phases (never the playbook).
+        self.openai_retry_max_delay_seconds = max(0.0, float(os.getenv("OPENAI_RETRY_MAX_DELAY_SECONDS", "30") or 30.0))
+        self.openai_breaker_failure_threshold = max(1, int(os.getenv("OPENAI_BREAKER_FAILURE_THRESHOLD", "5") or 5))
+        self.openai_breaker_cooldown_seconds = max(0.0, float(os.getenv("OPENAI_BREAKER_COOLDOWN_SECONDS", "60") or 60.0))
+        # AGT-10: defaults come from config/model_policy.json; a fallback model
+        # serves only with an evaluation report for (prompt digest, model) in
+        # strict mode.
+        self.openai_fallback_model = gate_live_fallback_model(
+            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
+            self.live_prompt_selector.active.bundle_digest,
+        )
+        self.openai_fallback_phases = frozenset(
+            item.strip()
+            for item in str(os.getenv("OPENAI_FALLBACK_PHASES", "market_news_context") or "").split(",")
+            if item.strip()
+        )
+        gate_live_model_overrides(self.live_prompt_selector.active.bundle_digest)
+        self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
+        self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
         self.prompt_cache_enabled = str(os.getenv("OPENAI_PROMPT_CACHE_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
         self.prompt_cache_key_prefix = str(os.getenv("OPENAI_PROMPT_CACHE_KEY_PREFIX", "market-agent") or "market-agent").strip()
         self.symbol = ""
@@ -149,6 +203,29 @@ class DiscretionaryLLMEngine(
         self.latest_helper_market_mainline_debug: Dict[str, Any] = {}
         self.latest_helper_materially_new_first_events: List[Dict[str, Any]] = []
         self._hydrate_helper_context_from_disk()
+
+    def reload_live_release(self) -> None:
+        """ENG-09: rebuild the prompt release and model-policy defaults after a configuration switch.
+
+        Re-runs the construction-time checks (the live prompt pin verifies,
+        the fallback model gate) on the switched environment. Everything is
+        built before anything is assigned, so a failure leaves the engine as
+        it was and raises.
+        """
+        selector = LivePromptSelector.from_env()
+        policy = model_policy()
+        fallback = gate_live_fallback_model(
+            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
+            selector.active.bundle_digest,
+        )
+        gate_live_model_overrides(selector.active.bundle_digest)
+        active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
+        passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
+        self.live_prompt_selector = selector
+        self.openai_fallback_model = fallback
+        self.active_model = active_model
+        self.passive_model = passive_model
+
     def get_playbook(
 
         self,
@@ -162,6 +239,8 @@ class DiscretionaryLLMEngine(
         has_live_position: bool = False,
         prefetched_passive_event_judge: Optional[Dict[str, Any]] = None,
         ) -> Tuple[GenericPlaybook, str]:
+        # OBS-06: the decision's prompt inputs, for offline replay (no-op unless capture is on).
+        replay_capture.record_legacy_request(self, dict(locals()))
         search_mode = self._resolve_search_mode(trigger_reason)
         reasoning_effort = self._resolve_reasoning_effort(trigger_reason)
         phase = "fast"

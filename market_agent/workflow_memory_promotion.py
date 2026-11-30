@@ -15,6 +15,7 @@ from market_agent.workflow_long_term_memory import (
     WriteArguments, content_hash,
 )
 from market_agent.workflow_contracts import ContractModel, Digest, ShortText
+from market_agent.security.memory_warden import MemoryWarden, QuarantineStore
 
 
 class PromotionEvaluation(ContractModel):
@@ -38,7 +39,11 @@ class PromotionScheduler:
     """Bounded host scheduler; agent execution has no promotion capability.
 
     It deliberately evaluates candidates separately from accepted-result
-    persistence.  The repository remains the authority for provenance and
+    persistence. A candidate is eligible only with a verified outcome that is
+    market-verified (an external market observation in its evidence, see
+    ``market_agent.outcomes``) and at least two independent non-model
+    evidence groups; the distinct entry and exit (or decision and horizon
+    mark) observations of one outcome satisfy that.  The repository remains the authority for provenance and
     corroboration at activation time; this scheduler adds the workflow-specific
     verified-outcome and retention gates before making that host mutation.
     """
@@ -46,7 +51,8 @@ class PromotionScheduler:
     def __init__(self, *, repository: MemoryRepository, authority: object,
                  tenant_id: str, max_candidates_per_run: int = 10,
                  evaluation_observer: Callable[[PromotionEvaluation], object],
-                 cursor_store: PromotionCursorStore | None = None) -> None:
+                 cursor_store: PromotionCursorStore | None = None,
+                 warden: MemoryWarden | None = None) -> None:
         if repository is None or authority is None or not tenant_id.strip():
             raise ValueError("promotion scheduler requires host-owned dependencies")
         if type(max_candidates_per_run) is not int or not 1 <= max_candidates_per_run <= 100:
@@ -59,6 +65,10 @@ class PromotionScheduler:
         self._max_candidates = max_candidates_per_run
         self._observer = evaluation_observer
         self._cursor_store = cursor_store
+        # SEC-05: every eligible candidate is screened before promotion; a
+        # failing one is quarantined instead of promoted.
+        self._warden = warden if warden is not None else MemoryWarden(
+            repository=repository, tenant_id=tenant_id, quarantine=QuarantineStore.from_env())
         self._promoted: dict[str, KnowledgeRevision] = {}
 
     def evaluate(self, candidates: Iterable[KnowledgeRevision], *, now: datetime,
@@ -120,6 +130,10 @@ class PromotionScheduler:
             if self._cursor_store is not None and self._cancelled(cancellation_check):
                 self._emit(candidate, trace_id, now, evaluation_id, "rejected", "cancelled")
                 break
+            if reason is None and not self._warden.screen_and_quarantine(candidate, now=now).proceeds:
+                # Recorded with its labels in the quarantine store; the audit
+                # observer sees the existing registry code for gate failures.
+                reason = "repository_rejected"
             if reason is not None:
                 self._emit(candidate, trace_id, now, evaluation_id, "rejected", reason)
                 if not checkpoint(candidate):
@@ -169,6 +183,11 @@ class PromotionScheduler:
         outcome = self._repository.get_by_id(candidate.outcome_id, tenant_id=self._tenant_id)
         if not isinstance(outcome, OutcomeRecord) or not outcome.verified:
             return "verified_outcome_required"
+        # AGT-07: Harness acceptance alone (system provenance) is not market
+        # verification. The outcome must rest on an external market
+        # observation: a realised fill or a shadow intent's later mark.
+        if not self._market_verified(outcome):
+            return "verified_outcome_required"
         if (outcome.lifecycle is not Lifecycle.ACTIVE or outcome.observed_at > now
                 or (outcome.expires_at is not None and outcome.expires_at <= now)):
             return "expired_or_forgotten"
@@ -184,6 +203,23 @@ class PromotionScheduler:
         if len(self._independent_groups(candidate.evidence_ids)) < 2:
             return "repository_rejected"
         return None
+
+    def _market_verified(self, outcome: OutcomeRecord) -> bool:
+        """True when the outcome's evidence ancestry holds an external, non-model observation."""
+        pending = list(outcome.evidence_ids)
+        seen: set[str] = set()
+        while pending and len(seen) <= 128:
+            identifier = pending.pop()
+            if identifier in seen:
+                continue
+            seen.add(identifier)
+            record = self._repository.get_by_id(identifier, tenant_id=self._tenant_id)
+            if not isinstance(record, EventRecord) or record.lifecycle is not Lifecycle.ACTIVE:
+                continue
+            if record.provenance.source_kind == "external":
+                return True
+            pending.extend(record.provenance.derived_from)
+        return False
 
     def _independent_groups(self, identifiers: tuple[str, ...]) -> set[str]:
         groups: set[str] = set()

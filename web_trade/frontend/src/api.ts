@@ -146,11 +146,14 @@ export function postPositionTpsl(
 export function postLeverage(
   token: string,
   symbol: string,
-  leverage: number
+  leverage: number,
+  stopPrice = 0
 ): Promise<Record<string, unknown>> {
+  // The rebalance closes and reopens the position: the reopen is a risk
+  // increase, so strict mode needs its stop (SAFE-01).
   return requestJson<Record<string, unknown>>(`/api/positions/${encodeURIComponent(symbol)}/leverage`, token, {
     method: 'POST',
-    body: JSON.stringify({ leverage })
+    body: JSON.stringify({ leverage, stop_price: stopPrice })
   });
 }
 

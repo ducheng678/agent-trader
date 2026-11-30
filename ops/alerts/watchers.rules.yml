@@ -1,0 +1,80 @@
+# Prometheus alerting rules for the watcher fleet (blueprint REL-06).
+#
+# Scrape target: watcher /metrics on WATCHER_STATUS_PORT (default 9311),
+# job="agent-trader-watcher". Metrics come from market_agent/ops/watcher_metrics.py
+# (last success, poll interval, top tier) and watchers/heartbeat.py
+# (consecutive failures, poll worker restarts, last item).
+#
+# Exit criterion: a dead source raises an alert within three poll intervals.
+# The staleness rules therefore have no `for:` clause: the expression already
+# measures a duration (time since the last success), and it becomes true as
+# soon as three intervals have passed, so the alert fires on the first rule
+# evaluation after that (evaluation interval 15s here).
+#
+# Validate: promtool check rules ops/alerts/watchers.rules.yml
+# Test:     promtool test rules ops/alerts/watchers.rules.test.yml
+groups:
+  - name: agent-trader-watchers
+    interval: 15s
+    rules:
+      - alert: WatcherSourceStale
+        expr: |
+          (
+            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
+          )
+            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
+          and on (instance, source) max by (instance, source) (watcher_top_tier) == 0
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} has had no successful poll for three intervals"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherTopTierSourceStale
+        expr: |
+          (
+            time() - max by (instance, source) (watcher_last_success_timestamp_seconds)
+          )
+            > on (instance, source) 3 * max by (instance, source) (watcher_poll_interval_seconds)
+          and on (instance, source) max by (instance, source) (watcher_top_tier) == 1
+        labels:
+          severity: critical
+          team: trading
+        annotations:
+          summary: "Top-tier source {{ $labels.source }} has had no successful poll for three intervals"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherSourceNeverSucceeded
+        expr: |
+          (
+            3 * max by (instance, source) (watcher_poll_interval_seconds)
+              < on (instance) group_left () (time() - max by (instance) (process_start_time_seconds{job="agent-trader-watcher"}))
+          )
+          unless on (instance, source) watcher_last_success_timestamp_seconds
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} has not succeeded once since the watcher started"
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherSourceFailing
+        expr: max by (instance, source) (watcher_consecutive_failures) >= 3
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} has failed {{ $value }} polls in a row"
+          description: "Each failure doubles the source's restart backoff (WATCH_RESTART_BACKOFF_*). Staleness follows if it does not recover."
+          runbook_url: "ops/runbooks/watcher-stale.md"
+
+      - alert: WatcherPollWorkerRestarts
+        expr: sum by (instance, source) (increase(watcher_poll_restarts_total[1h])) >= 3
+        labels:
+          severity: warning
+          team: trading
+        annotations:
+          summary: "{{ $labels.source }} poll worker was killed for hanging at least 3 times in the last hour"
+          description: "The poll exceeded its timeout (WATCH_POLL_TIMEOUT_SECONDS or <SOURCE>_POLL_TIMEOUT_SECONDS) and its child process was replaced."
+          runbook_url: "ops/runbooks/watcher-stale.md"

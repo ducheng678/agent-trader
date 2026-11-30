@@ -1,0 +1,252 @@
+# ENG-09 staging overlay for the compose stack: Hyperliquid testnet with
+# testnet orders, staging strictness, the release pinned in stages.json.
+#
+#   docker compose -f deploy/docker/compose.yaml -f deploy/stages/compose.staging.yaml up -d
+#
+# Needs Docker Compose 2.24.4 or later (`!override`). Relative paths resolve
+# from deploy/docker/ (the first file's directory). `environment:` here
+# overrides the base file key by key; the values mirror
+# config/stages/staging.env, which documents them
+# (market_agent_test_bundle/tests/test_p7_deploy_compose.py checks they agree).
+#
+# Live trading on testnet is strict mode: the trader trades only through the
+# signer service (HL_SIGNER=remote, no key mounted in the trader), takes the
+# Redis lease, signs its journal and verifies signed events. Secret files, all
+# owner-only (chmod 600) in deploy/docker/secrets/ (git-ignored), owned by
+# uid 10001 unless noted:
+#   hl_api_wallet.key      testnet API-wallet key        owner 10002 (signer)
+#   signer_journal.key     >= 32 random bytes            owner 10002 (signer)
+#   order_journal.key      >= 32 random bytes
+#   events_signing.key     >= 32 random bytes
+#   security_drill.key     >= 32 random bytes
+#   api_tokens.json        per-principal token digests (deploy/README.md)
+#   backend.secrets.env    MARKET_AGENT_ADMIN_CAPABILITY_SECRET=..., OPENAI_API_KEY=...
+#   postgres_dsn           the Postgres DSN the trader and the backend share
+#                          (approval store; MARKET_AGENT_POSTGRES_DSN_FILE)
+#   safety_state.key, halt_control.key   >= 32 random bytes (shared-halt HMAC, halt-helper HMAC)
+#   redis_users.acl        Redis ACL file (deploy/docker/redis/users.acl.example)      owner 999
+#   redis_trader_password, redis_backend_password   the ACL users' passwords
+#   redis_healthcheck_password                      owner 999
+#   signer.secrets.env     TRADER_LEASE_REDIS_URL=redis://signer:<password>@redis:6379/1 owner 10002
+#
+# Roll back without a redeploy:
+#   docker compose exec backend python scripts/release/promote.py rollback <version> \
+#     --stage staging --pointer /app/runtime/release/config-version.json --by <you> --reason "<why>"
+#   docker compose kill -s SIGHUP trader backend     # or wait for the 30 s periodic check
+
+x-staging-env: &staging-env
+  MARKET_AGENT_ENVIRONMENT: staging
+  HYPERLIQUID_NETWORK: testnet
+  ENABLE_LIVE_TRADING: "true"
+  SECURITY_POLICY_PRESET: testnet
+  MARKET_AGENT_CONFIG_VERSION_FILE: /app/runtime/release/config-version.json
+  MARKET_AGENT_RELEASES_DIR: /app/deploy/releases
+  MARKET_AGENT_CONFIG_VERSION_CHECK_SECONDS: "30"
+  MARKET_AGENT_DRAIN_DEADLINE_SECONDS: "20"
+  TRADING_HALT_PATH: /app/safety/trading_halt.json
+  RISK_GUARD_STATE_PATH: /app/safety/risk_guard_state.json
+  HL_SIGNER: remote
+  HL_SIGNER_SOCKET: /run/agent-trader-signer/signer.sock
+  HL_REQUIRE_KEY_FILE: "true"
+  HL_SECRET_KEY_FILE: ""
+  HL_SIGNER_MAX_VALIDITY_SECONDS: "5"
+  HL_SIGNER_EXIT_VALIDITY_SECONDS: "60"
+  TRADER_LEASE_BACKEND: redis
+  TRADER_LEASE_REDIS_URL: redis://redis:6379/1
+  TRADER_REQUIRE_LEASE: "true"
+  SAFETY_STATE_KEY_FILE: /run/secrets/safety_state_key
+  ORDER_JOURNAL_PATH: /app/runtime/journal/orders.jsonl
+  ORDER_JOURNAL_KEY_FILE: /run/secrets/order_journal_key
+  ORDER_JOURNAL_ANCHOR_PATH: /app/runtime/journal-anchor/orders.anchor
+  ORDER_JOURNAL_SHIP_DIR: /app/journal-ship
+  EVENTS_SIGNING_KEY_FILE: /run/secrets/events_signing_key
+  EVENT_BUS_BACKEND: redis
+  EVENT_BUS_REDIS_STREAM: agent-trader:events
+  EVENT_BUS_REDIS_URL: redis://redis:6379/0
+  MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND: postgres
+  # Names the signer's journal (signer-state volume); only the
+  # signer-journal-ship service, running as the signer user, reads it.
+  SIGNER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
+  SECURITY_DRILL_KEY_FILE: /run/secrets/security_drill_key
+  SECURITY_DRILL_REGISTRY_PATH: /app/runtime/security/drills.json
+  SECURITY_DRILL_GATEWAY_LOG: /app/runtime/security/drill_gateway.jsonl
+  SECURITY_INCIDENT_DB: /app/runtime/security/incidents.sqlite3
+  MARKET_AGENT_API_TOKENS_FILE: /run/secrets/api_tokens
+  MARKET_AGENT_HARNESS_HOST_FACTORY: deployment.host:create_bindings
+  WORKFLOW_DEGRADATION_ENABLED: "true"
+  WORKFLOW_APPROVAL_BACKEND: postgres
+  WORKFLOW_APPROVAL_DATABASE_PATH: /app/runtime/workflow_approvals.sqlite3
+  WORKFLOW_APPROVAL_NOTIFIER: log
+  # The DSN comes from the postgres_dsn secret file (never both).
+  MARKET_AGENT_POSTGRES_DSN: !reset null
+  MARKET_AGENT_POSTGRES_DSN_FILE: /run/secrets/postgres_dsn
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+  OUTCOME_RECORDER_PATH: /app/runtime/outcomes/outcomes.jsonl
+  OUTCOME_MEMORY_DB_PATH: /app/runtime/workflow_memory.sqlite3
+  LLM_BUDGET_BACKEND: postgres
+  LLM_REQUEST_BUDGET_USD: "2.00"
+  LLM_DAILY_BUDGET_USD: "20"
+  LLM_TENANT_DAILY_BUDGETS: live=12,shadow=4
+  LLM_GLOBAL_MONTHLY_BUDGET_USD: "400"
+  LLM_LIVE_RESERVED_USD: "6"
+
+x-app-secrets: &app-secrets
+  - order_journal_key
+  - events_signing_key
+  - security_drill_key
+
+services:
+  signer:
+    extends:
+      file: ../docker/signer.compose.yaml
+      service: signer
+    environment:
+      MARKET_AGENT_ENVIRONMENT: staging
+      HYPERLIQUID_NETWORK: testnet
+      ENABLE_LIVE_TRADING: "true"
+      SECURITY_POLICY_PRESET: testnet
+      TRADER_LEASE_BACKEND: redis
+      # From secrets/signer.secrets.env (the signer's own ACL user).
+      TRADER_LEASE_REDIS_URL: !reset null
+      TRADER_REQUIRE_LEASE: "true"
+    env_file:
+      - path: ./secrets/signer.secrets.env
+        required: false
+    networks: [internal]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # SEC-06: the signer journal, shipped (and verified) every 5 minutes as the
+  # signer user to the same journal-ship volume as the order journal.
+  signer-journal-ship:
+    extends:
+      file: ../docker/signer.compose.yaml
+      service: signer-journal-ship
+    environment:
+      MARKET_AGENT_ENVIRONMENT: staging
+    depends_on:
+      signer:
+        condition: service_healthy
+
+  watchers:
+    environment:
+      <<: *staging-env
+      REDIS_USERNAME: watchers
+      REDIS_PASSWORD_FILE: /run/secrets/redis_watchers_password
+    secrets:
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+      - redis_watchers_password
+    networks: [default, internal]
+    volumes:
+      - safety:/app/safety
+
+  trader:
+    environment:
+      <<: *staging-env
+    # No key in the trader: this list replaces the base file's, which mounts
+    # hl_api_wallet_key for development.
+      REDIS_USERNAME: trader
+      REDIS_PASSWORD_FILE: /run/secrets/redis_trader_password
+      HALT_CONTROL_KEY_FILE: /run/secrets/halt_control_key
+    secrets: !override
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+      - postgres_dsn
+      - safety_state_key
+      - halt_control_key
+      - redis_trader_password
+    volumes:
+      - safety:/app/safety
+      - signer-socket:/run/agent-trader-signer
+      # `journal ship --journal orders` (docker compose exec trader python -m
+      # market_agent.execution journal ship --journal orders) copies the
+      # journal here; the signer journal is shipped by signer-journal-ship.
+      - journal-ship:/app/journal-ship
+    depends_on:
+      signer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend:
+    environment:
+      <<: *staging-env
+      MARKET_AGENT_API_HOST: 0.0.0.0
+      REDIS_USERNAME: backend
+      REDIS_PASSWORD_FILE: /run/secrets/redis_backend_password
+      # Credentials come from REDIS_USERNAME and REDIS_PASSWORD_FILE, never the URL.
+      MARKET_AGENT_REDIS_URL: redis://redis:6379/0
+      MARKET_AGENT_POSTGRES_DSN: !reset null
+    env_file:
+      - path: ../../.env
+        required: false
+      - path: ./secrets/backend.secrets.env
+        required: true
+    secrets:
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+      - api_tokens
+      - postgres_dsn
+      - safety_state_key
+      - redis_backend_password
+    volumes:
+      - safety:/app/safety
+
+  redis:
+    # ACL users with passwords, no default user; internal network only.
+    command: ["redis-server", "--appendonly", "yes", "--aclfile", "/run/secrets/redis_users_acl"]
+    secrets:
+      - redis_users_acl
+      - redis_healthcheck_password
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_healthcheck_password)\" redis-cli --user healthcheck ping | grep -q PONG"]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.119.0
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    read_only: true
+    volumes:
+      - ../../ops/otel/collector.yaml:/etc/otelcol/collector.yaml:ro
+    restart: unless-stopped
+
+volumes:
+  safety:
+  signer-socket:
+  signer-state:
+  journal-ship:
+
+secrets:
+  hl_api_wallet_key:
+    file: ${HL_SECRET_KEY_HOST_FILE:-./secrets/hl_api_wallet.key}
+  signer_journal_key:
+    file: ${SIGNER_JOURNAL_KEY_HOST_FILE:-./secrets/signer_journal.key}
+  order_journal_key:
+    file: ./secrets/order_journal.key
+  events_signing_key:
+    file: ./secrets/events_signing.key
+  security_drill_key:
+    file: ./secrets/security_drill.key
+  api_tokens:
+    file: ./secrets/api_tokens.json
+  postgres_dsn:
+    file: ./secrets/postgres_dsn
+  safety_state_key:
+    file: ./secrets/safety_state.key
+  halt_control_key:
+    file: ./secrets/halt_control.key
+  redis_users_acl:
+    file: ./secrets/redis_users.acl
+  redis_trader_password:
+    file: ./secrets/redis_trader_password
+  redis_backend_password:
+    file: ./secrets/redis_backend_password
+  redis_healthcheck_password:
+    file: ./secrets/redis_healthcheck_password
+  redis_watchers_password:
+    file: ./secrets/redis_watchers_password

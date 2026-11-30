@@ -1,0 +1,131 @@
+# SAFE-03 signer service, shared by the staging and production overlays
+# (deploy/stages/compose.staging.yaml, deploy/docker/compose.production.yaml)
+# through `extends`. Not a stack on its own.
+#
+# The signer is the only container that mounts the Hyperliquid key. It runs
+# as the image's `signer` user (uid 10002, group agent-trader-sign), listens
+# on /run/agent-trader-signer/signer.sock in the `signer-socket` volume
+# (mode 0660, group agent-trader-sign, which the trader user joins) and
+# accepts only the peer uids in HL_SIGNER_ALLOWED_UIDS. It reads the halt
+# file from the `safety` volume (read-only) and writes its own journal to
+# the `signer-state` volume.
+#
+# Key files (owner-only, owned by uid 10002 because the signer refuses a key
+# it does not own):
+#   deploy/docker/secrets/hl_api_wallet.key     the API-wallet key
+#   deploy/docker/secrets/signer_journal.key    >= 32 random bytes
+
+services:
+  signer:
+    image: ${AGENT_TRADER_IMAGE:-agent-trader:dev}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    user: signer
+    command: ["python", "-m", "market_agent.execution.signer"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Only the account address and network come from .env; everything that
+    # decides what may be signed is pinned here or by the overlay.
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      HL_SECRET_KEY: ""
+      HL_SIGNER: ""
+      HL_REQUIRE_KEY_FILE: "true"
+      HL_SECRET_KEY_FILE: /run/secrets/hl_api_wallet_key
+      HL_SIGNER_SOCKET: /run/agent-trader-signer/signer.sock
+      HL_SIGNER_SOCKET_MODE: "0660"
+      HL_SIGNER_SOCKET_GROUP: agent-trader-sign
+      # The trader's uid (the image's APP_UID). Never empty: the signer
+      # would then refuse every trader request.
+      HL_SIGNER_ALLOWED_UIDS: "${APP_UID:-10001}"
+      # Builder dexes whose asset ids the signer names (the funding bot hedges
+      # xyz:SKHX); an asset it cannot name is never signed for a risk increase.
+      HL_SIGNER_PERP_DEXS: xyz
+      HL_SIGNER_MAX_VALIDITY_SECONDS: "5"
+      HL_SIGNER_EXIT_VALIDITY_SECONDS: "60"
+      HL_SIGNER_ALLOW_DEADMAN_REMOVAL: "false"
+      TRADING_HALT_PATH: /app/safety/trading_halt.json
+      ORDER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
+      ORDER_JOURNAL_ANCHOR_PATH: /var/lib/agent-trader-signer/signer-journal.anchor
+      ORDER_JOURNAL_KEY_FILE: /run/secrets/signer_journal_key
+      ORDER_JOURNAL_SHIP_DIR: ""
+      ORDER_JOURNAL_SHIP_URL: ""
+      LOG_FORMAT: json
+    secrets:
+      - hl_api_wallet_key
+      - signer_journal_key
+    volumes:
+      - signer-socket:/run/agent-trader-signer
+      - signer-state:/var/lib/agent-trader-signer
+      - safety:/app/safety:ro
+    restart: on-failure
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, stat, sys; sys.exit(0 if stat.S_ISSOCK(os.stat('/run/agent-trader-signer/signer.sock').st_mode) else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # SEC-06: ships the signer journal (and verifies it against the shipped
+  # copy) every 5 minutes. It runs as the signer user because only that
+  # user can read the signer-state volume; it holds the journal's HMAC key,
+  # never the Hyperliquid key, and needs no network.
+  signer-journal-ship:
+    image: ${AGENT_TRADER_IMAGE:-agent-trader:dev}
+    user: signer
+    init: true
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - >-
+        while :; do
+        python -m market_agent.execution journal ship --journal signer;
+        python -m market_agent.execution journal verify --journal signer --require-anchor --against /app/journal-ship
+        || echo '{"event":"signer_journal_verify_failed"}' >&2;
+        sleep 300;
+        done
+    environment:
+      SIGNER_JOURNAL_PATH: /var/lib/agent-trader-signer/signer-journal.jsonl
+      SIGNER_JOURNAL_ANCHOR_PATH: /var/lib/agent-trader-signer/signer-journal.anchor
+      SIGNER_JOURNAL_KEY_FILE: /run/secrets/signer_journal_key
+      SIGNER_JOURNAL_SHIP_DIR: /app/journal-ship
+      LOG_FORMAT: json
+    secrets:
+      - signer_journal_key
+    volumes:
+      - signer-state:/var/lib/agent-trader-signer
+      - journal-ship:/app/journal-ship
+    restart: unless-stopped
+
+volumes:
+  signer-socket:
+  signer-state:
+  safety:
+  journal-ship:
+
+secrets:
+  hl_api_wallet_key:
+    file: ${HL_SECRET_KEY_HOST_FILE:-./secrets/hl_api_wallet.key}
+  signer_journal_key:
+    file: ${SIGNER_JOURNAL_KEY_HOST_FILE:-./secrets/signer_journal.key}

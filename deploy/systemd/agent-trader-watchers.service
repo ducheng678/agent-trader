@@ -1,0 +1,70 @@
+# agent-trader news and data watchers (watch_free_sources_modular.py).
+# They write the event file the trader tails. They never receive the signing key.
+
+[Unit]
+Description=agent-trader watchers (watch_free_sources_modular.py)
+Documentation=file:///opt/agent-trader/deploy/README.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=agent-trader
+Group=agent-trader
+WorkingDirectory=/opt/agent-trader
+EnvironmentFile=/etc/agent-trader/agent-trader.env
+# Stage overlay (config/stages/<stage>.env), loaded after the base so it wins.
+EnvironmentFile=-/etc/agent-trader/stage.env
+Environment=PYTHONUNBUFFERED=1
+# Strict mode for every production-only control (market_agent/security/environment.py).
+# Set here, not in the EnvironmentFile, so no service can run without it.
+Environment=MARKET_AGENT_ENVIRONMENT=production
+# JSON log lines on stdout (journald); see market_agent/ops/structured_logging.py.
+Environment=LOG_FORMAT=json
+Environment=MPLCONFIGDIR=/tmp/matplotlib
+# Make sure no signing key reaches a process that parses untrusted web content.
+UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+# REL-01: the watchers publish to the Redis event stream as the narrow
+# `watchers` ACL user (append to agent-trader:events only). Set here, after the
+# EnvironmentFile, so the trader's Redis user never reaches this process.
+Environment=REDIS_USERNAME=watchers
+Environment=REDIS_PASSWORD_FILE=/etc/agent-trader/keys/redis_watchers_password
+
+ExecStart=/opt/agent-trader/.venv/bin/python -u watch_free_sources_modular.py
+
+Restart=on-failure
+RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=120s
+
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+SendSIGKILL=yes
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-trader/runtime /opt/agent-trader/logs /opt/agent-trader/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

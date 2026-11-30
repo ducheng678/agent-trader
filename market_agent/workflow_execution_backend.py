@@ -194,7 +194,10 @@ class RegistrationPreparation(ContractModel):
 
 
 _TRUST_VERSION = "harness-execution-trust-v1"
-_PINNED_PUBLIC_KEYS: Mapping[str, tuple[int, int]] = MappingProxyType(
+# The compiled default trust root. Deployments may add keys at startup with a
+# trusted-keys file (``install_trusted_keys_from_environment``); this entry is
+# always kept, and a file can never replace it with a different key.
+_DEFAULT_PINNED_PUBLIC_KEYS: Mapping[str, tuple[int, int]] = MappingProxyType(
     {
         "host-rsa-2026-01": (
             int(
@@ -212,9 +215,12 @@ _PINNED_PUBLIC_KEYS: Mapping[str, tuple[int, int]] = MappingProxyType(
         )
     }
 )
+_PINNED_PUBLIC_KEYS: Mapping[str, tuple[int, int]] = _DEFAULT_PINNED_PUBLIC_KEYS
 _EXPECTED_TRUST_CONFIG_DIGEST = (
     "b2c85efa22de500b345d39fe9b7452395b8f3a54e4972d2bbf3ebabcd0312103"
 )
+TRUSTED_KEYS_ENV = "MARKET_AGENT_HARNESS_TRUSTED_KEYS"
+TRUSTED_KEYS_SCHEMA_VERSION = "harness-trusted-keys-v1"
 _VERIFIER_FACTORY_CAPABILITY = object()
 _SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 _CANONICAL_KEY_ID = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -272,6 +278,301 @@ def _validated_pinned_public_keys(
     if len(identifiers) != len(set(identifiers)):
         raise InvalidExecutionInputError("pinned execution key IDs must be unique")
     return MappingProxyType(validated)
+
+
+# --- Trusted-keys file (deployment-owned public trust roots) -------------
+#
+# ``MARKET_AGENT_HARNESS_TRUSTED_KEYS`` names a JSON file:
+#
+#     {"schema_version": "harness-trusted-keys-v1",
+#      "keys": {"<key-id>": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}}
+#
+# Only public keys are accepted (SubjectPublicKeyInfo or PKCS#1 RSAPublicKey
+# PEM, RSA-2048, e=65537). The compiled default entry is always kept. The set
+# is installed once at process startup by the deployment host; the receipt
+# verifier and the confidence-artifact verifier both read it.
+
+_RSA_ENCRYPTION_OID = bytes.fromhex("2a864886f70d010101")
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN ([A-Z ]+)-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END \1-----"
+)
+
+
+def _der_read(data: bytes, offset: int) -> tuple[int, bytes, int]:
+    """Read one DER TLV at ``offset``; return (tag, value, next offset)."""
+
+    if offset + 2 > len(data):
+        raise InvalidExecutionInputError("truncated DER value")
+    tag = data[offset]
+    length = data[offset + 1]
+    offset += 2
+    if length & 0x80:
+        count = length & 0x7F
+        if count == 0 or count > 4 or offset + count > len(data):
+            raise InvalidExecutionInputError("unsupported DER length")
+        length = int.from_bytes(data[offset:offset + count], "big")
+        offset += count
+    end = offset + length
+    if end > len(data):
+        raise InvalidExecutionInputError("truncated DER value")
+    return tag, data[offset:end], end
+
+
+def der_sequence_items(value: bytes) -> list[tuple[int, bytes]]:
+    """Split the body of a DER SEQUENCE into its (tag, value) items."""
+
+    items: list[tuple[int, bytes]] = []
+    offset = 0
+    while offset < len(value):
+        tag, item, offset = _der_read(value, offset)
+        items.append((tag, item))
+    return items
+
+
+def der_top_sequence(der: bytes) -> bytes:
+    """Return the body of a DER document that is exactly one SEQUENCE."""
+
+    tag, body, end = _der_read(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise InvalidExecutionInputError("key material is not one DER sequence")
+    return body
+
+
+def der_unsigned(tag: int, value: bytes) -> int:
+    if tag != 0x02 or not value or value[0] & 0x80:
+        raise InvalidExecutionInputError("expected a non-negative DER integer")
+    return int.from_bytes(value, "big")
+
+
+def pem_block(pem: str) -> tuple[str, bytes]:
+    """Return the label and DER bytes of the first PEM block in ``pem``."""
+
+    import base64
+    import binascii
+
+    if type(pem) is not str:
+        raise InvalidExecutionInputError("PEM key material must be text")
+    match = _PEM_BLOCK.search(pem)
+    if match is None:
+        raise InvalidExecutionInputError("key material is not a PEM block")
+    try:
+        der = base64.b64decode("".join(match.group(2).split()), validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise InvalidExecutionInputError("PEM key material is not base64") from error
+    return match.group(1), der
+
+
+def _rsa_public_from_pkcs1(der: bytes) -> tuple[int, int]:
+    items = der_sequence_items(der_top_sequence(der))
+    if len(items) != 2:
+        raise InvalidExecutionInputError("RSA public key must hold modulus and exponent")
+    return der_unsigned(*items[0]), der_unsigned(*items[1])
+
+
+def parse_rsa_public_key_pem(pem: str) -> tuple[int, int]:
+    """Return ``(modulus, exponent)`` of one RSA public-key PEM block."""
+
+    label, der = pem_block(pem)
+    if label == "RSA PUBLIC KEY":
+        return _rsa_public_from_pkcs1(der)
+    if label != "PUBLIC KEY":
+        raise InvalidExecutionInputError("trusted keys accept only public-key PEM blocks")
+    items = der_sequence_items(der_top_sequence(der))
+    if len(items) != 2 or items[0][0] != 0x30 or items[1][0] != 0x03:
+        raise InvalidExecutionInputError("SubjectPublicKeyInfo is malformed")
+    algorithm = der_sequence_items(items[0][1])
+    if not algorithm or algorithm[0] != (0x06, _RSA_ENCRYPTION_OID):
+        raise InvalidExecutionInputError("trusted keys must be RSA keys")
+    bit_string = items[1][1]
+    if not bit_string or bit_string[0] != 0:
+        raise InvalidExecutionInputError("SubjectPublicKeyInfo key bits are malformed")
+    return _rsa_public_from_pkcs1(bit_string[1:])
+
+
+def load_trusted_keys_file(path: object) -> Mapping[str, tuple[int, int]]:
+    """Parse and validate a ``harness-trusted-keys-v1`` file (public keys only)."""
+
+    from pathlib import Path
+
+    try:
+        document = json.loads(Path(str(path)).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise InvalidExecutionInputError("trusted keys file is unreadable") from error
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != TRUSTED_KEYS_SCHEMA_VERSION
+        or not isinstance(document.get("keys"), dict)
+        or not document["keys"]
+        or set(document) - {"schema_version", "keys", "comment"}
+    ):
+        raise InvalidExecutionInputError(
+            "trusted keys file must declare schema_version "
+            f"{TRUSTED_KEYS_SCHEMA_VERSION!r} and a non-empty keys object"
+        )
+    keys = {
+        str(key_id): parse_rsa_public_key_pem(pem)
+        for key_id, pem in document["keys"].items()
+    }
+    return _validated_pinned_public_keys(keys)
+
+
+# Review L3. The trust set may be extended once per process: a second install
+# with different keys is refused (the same keys again is a no-op, so building
+# the host bindings twice is harmless). The latch is bound to the exact key
+# mapping it installed, so restoring the compiled pin (as test fixtures do)
+# also clears it.
+_TRUST_LATCH: tuple[Mapping[str, tuple[int, int]], Mapping[str, tuple[int, int]]] | None = None
+# Development-only signer keys trusted for execution receipts but never for
+# confidence-calibrator artifacts (``trusted_execution_public_keys`` omits
+# them). Bound to the key mapping they were added to, like the latch.
+_RECEIPT_ONLY_KEYS: tuple[Mapping[str, tuple[int, int]], frozenset[str]] | None = None
+
+
+def _receipt_only_key_ids() -> frozenset[str]:
+    value = _RECEIPT_ONLY_KEYS
+    return value[1] if value is not None and value[0] is _PINNED_PUBLIC_KEYS else frozenset()
+
+
+def _install_pinned(merged: Mapping[str, tuple[int, int]], receipt_only: frozenset[str]) -> str:
+    global _PINNED_PUBLIC_KEYS, _EXPECTED_TRUST_CONFIG_DIGEST, _TRUST_LATCH, _RECEIPT_ONLY_KEYS
+    previous = _PINNED_PUBLIC_KEYS
+    latch = _TRUST_LATCH
+    digest = _trust_config_digest(merged)
+    _PINNED_PUBLIC_KEYS = merged
+    _EXPECTED_TRUST_CONFIG_DIGEST = digest
+    _RECEIPT_ONLY_KEYS = (merged, receipt_only) if receipt_only else None
+    if latch is not None and latch[0] is previous:
+        _TRUST_LATCH = (merged, latch[1])
+    return digest
+
+
+def install_trusted_execution_keys(additional: Mapping[str, tuple[int, int]]) -> str:
+    """Trust ``additional`` keys besides the compiled default; return the config digest.
+
+    A key ID that is already trusted must carry the same key, so a file can
+    never replace the compiled default or any other installed root. The
+    install is once-only: repeating it with the same keys returns the current
+    digest, a different set raises.
+    """
+
+    global _TRUST_LATCH
+    requested = dict(_validated_pinned_public_keys(additional))
+    latch = _TRUST_LATCH
+    if latch is not None and latch[0] is _PINNED_PUBLIC_KEYS:
+        if dict(latch[1]) != requested:
+            raise InvalidExecutionInputError(
+                "trusted execution keys are already installed; a different second install is refused"
+            )
+        return trusted_execution_config_digest()
+    current = dict(receipt_verification_public_keys())
+    receipt_only = set(_receipt_only_key_ids())
+    for key_id, public_key in requested.items():
+        if key_id in current and current[key_id] != public_key:
+            raise InvalidExecutionInputError(
+                f"trusted key {key_id!r} conflicts with an already trusted key"
+            )
+        current[key_id] = public_key
+        receipt_only.discard(key_id)  # now a real trust root
+    merged = _validated_pinned_public_keys(current)
+    digest = _install_pinned(merged, frozenset(receipt_only))
+    _TRUST_LATCH = (merged, MappingProxyType(requested))
+    return digest
+
+
+def install_development_receipt_key(key_id: str, public_key: tuple[int, int]) -> str:
+    """Trust one development signer key for execution receipts only.
+
+    Relaxed (non-strict) environments use this so a fresh developer key can
+    sign Harness receipts. The key never becomes a confidence-artifact trust
+    root: :func:`trusted_execution_public_keys` (what the artifact verifier
+    reads) omits it. The caller decides strictness; a key ID that is already
+    trusted with another key is refused.
+    """
+
+    current = dict(receipt_verification_public_keys())
+    validated = dict(_validated_pinned_public_keys({key_id: public_key}))
+    if key_id in current:
+        if current[key_id] != validated[key_id]:
+            raise InvalidExecutionInputError(f"receipt key {key_id!r} conflicts with an already trusted key")
+        return trusted_execution_config_digest()
+    current.update(validated)
+    return _install_pinned(_validated_pinned_public_keys(current), _receipt_only_key_ids() | {key_id})
+
+
+def install_trusted_keys_from_environment(env: Mapping[str, str] | None = None) -> str:
+    """Install ``MARKET_AGENT_HARNESS_TRUSTED_KEYS`` (when set) at startup; return the digest."""
+
+    import os
+
+    source = os.environ if env is None else env
+    path = str(source.get("MARKET_AGENT_HARNESS_TRUSTED_KEYS", "") or "").strip()
+    if not path:
+        return trusted_execution_config_digest()
+    return install_trusted_execution_keys(load_trusted_keys_file(path))
+
+
+def receipt_verification_public_keys() -> Mapping[str, tuple[int, int]]:
+    """Every key execution receipts verify with (trust roots plus development receipt keys)."""
+
+    keys = _validated_pinned_public_keys(_PINNED_PUBLIC_KEYS)
+    if _trust_config_digest(keys) != _EXPECTED_TRUST_CONFIG_DIGEST:
+        raise InvalidExecutionInputError("pinned execution trust config mismatch")
+    return keys
+
+
+def trusted_execution_public_keys() -> Mapping[str, tuple[int, int]]:
+    """The trust roots: the compiled default plus any installed file.
+
+    Development receipt keys (:func:`install_development_receipt_key`) are
+    not trust roots and are omitted, so they never verify a confidence
+    artifact.
+    """
+
+    keys = receipt_verification_public_keys()
+    receipt_only = _receipt_only_key_ids()
+    if not receipt_only:
+        return keys
+    return MappingProxyType({key_id: key for key_id, key in keys.items() if key_id not in receipt_only})
+
+
+def trusted_execution_config_digest() -> str:
+    """Digest of the receipt-verification key set (what the receipt verifier pins)."""
+
+    return _trust_config_digest(receipt_verification_public_keys())
+
+
+def trusted_issuer_descriptor(key_id: str) -> IssuerTrustDescriptor:
+    """The public descriptor a host receipt issuer presents for one trusted key."""
+
+    if key_id not in receipt_verification_public_keys():
+        raise InvalidExecutionInputError("issuer key is not in the trusted execution key set")
+    return IssuerTrustDescriptor(
+        trust_version=_TRUST_VERSION,
+        trust_config_digest=trusted_execution_config_digest(),
+        key_id=key_id,
+    )
+
+
+def verify_rsa_pkcs1v15_sha256(
+    public_key: tuple[int, int], message: bytes, signature_hex: str
+) -> bool:
+    """Verify an RSA PKCS#1 v1.5 / SHA-256 signature given as lowercase hex."""
+
+    modulus, exponent = public_key
+    size = (modulus.bit_length() + 7) // 8
+    if (
+        type(signature_hex) is not str
+        or len(signature_hex) != size * 2
+        or re.fullmatch(r"[0-9a-f]+", signature_hex) is None
+    ):
+        return False
+    signature = int(signature_hex, 16)
+    if signature >= modulus:
+        return False
+    actual = pow(signature, exponent, modulus).to_bytes(size, "big")
+    digest_info = _SHA256_DIGEST_INFO_PREFIX + hashlib.sha256(message).digest()
+    expected = b"\x00\x01" + b"\xff" * (size - len(digest_info) - 3) + b"\x00" + digest_info
+    return hmac.compare_digest(actual, expected)
 
 
 @final
@@ -661,14 +962,17 @@ def _is_same_revision_authority_extension(
     ignored = {"sequence", "last_event_hash", *_APPEND_ONLY_AUTHORITY_FIELDS}
     if current.model_dump(exclude=ignored) != incoming.model_dump(exclude=ignored):
         return False
-    appended = False
     for field in _APPEND_ONLY_AUTHORITY_FIELDS:
         previous = getattr(current, field)
         extended = getattr(incoming, field)
         if extended[: len(previous)] != previous:
             return False
-        appended = appended or len(extended) > len(previous)
-    return appended
+    # The signed snapshot advanced the event chain at the same state revision
+    # and every folded field is identical or append-only extended. This
+    # includes pure observation events (node checkpoints, rejected
+    # candidates), which the Harness appends while a run is RUNNING; refusing
+    # them made every observed production run unresumable.
+    return True
 
 
 class LangGraphExecutionBackend:

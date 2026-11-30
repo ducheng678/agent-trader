@@ -4,6 +4,7 @@ import base64
 import json
 import math
 import os
+import signal
 import re
 import statistics
 import sys
@@ -87,11 +88,15 @@ from market_agent.events import (
     EventFileWatcher as _BaseEventFileWatcher,
     _iter_jsonl_lines_reverse,
     build_recent_event_context,
+    create_event_consumer,
     current_utc_iso,
     normalize_event_record,
     parse_utc_iso,
     strip_item_id_for_llm,
 )
+from market_agent.execution.process_guard import GracefulShutdown, SingleInstanceLock, trader_lock_name
+from market_agent.ops import structured_logging, trader_metrics
+from market_agent.runtime_config import RuntimeConfigError, validate_live_runtime_config
 from market_agent.exchange import HyperliquidExecutor, HyperliquidRestReader
 from market_agent.market_profiles import (
     InstrumentMarketProfile,
@@ -224,27 +229,79 @@ class EventFileWatcher(_BaseEventFileWatcher):
         return current_utc_iso()
 
 
+class _PromptReleaseHalt:
+    """In-process trading halt while the live prompt release is unavailable (M5).
+
+    Wraps the guard's file-backed ``HaltSwitch``: every risk-increasing order
+    is refused, while reduce-only exits, stops and cancels keep working as
+    under any halt. Nothing is written to the shared halt file, so other
+    processes are not affected; ``halt``/``resume`` go to the real switch.
+    """
+
+    def __init__(self, inner: Any, reason: str) -> None:
+        self.inner = inner
+        self.reason = reason
+
+    def status(self) -> Dict[str, Any]:
+        status = dict(self.inner.status())
+        if status.get("halted"):
+            return status
+        return {"halted": True, "reason": f"live prompt release unavailable: {self.reason}",
+                "source": "prompt_release"}
+
+    def is_halted(self) -> bool:
+        return True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+def _build_engine() -> Tuple[DiscretionaryLLMEngine, str]:
+    """The live engine, and ``""`` or the reason its prompt release could not be loaded.
+
+    A prompt load or verification failure (AGT-09: unpinned or mismatched
+    release, digest drift, withdrawn release) no longer stops the trader from
+    starting: the engine is built with no usable prompts and the trader runs
+    in its no-new-entries mode, so exits, stops and the risk session keep
+    working.
+    """
+
+    import sqlite3
+
+    from market_agent.prompt_bundles import PromptBundleError
+    from market_agent.prompt_rollout import RolloutError, unavailable_live_prompts
+
+    try:
+        return DiscretionaryLLMEngine(), ""
+    except (PromptBundleError, RolloutError, sqlite3.Error) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    with unavailable_live_prompts(reason):
+        return DiscretionaryLLMEngine(), reason
+
+
 class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopMixin, HelperResetMixin, MaterializationMixin, AgentRuntimeIOMixin, PassiveEventsMixin, RiskSessionMixin):
     def __init__(self, user_query: str):
         self.reader = HyperliquidRestReader()
         self.trade_symbol_context = self._load_trade_symbol_context()
         self.instrument_market_profiles = self._load_instrument_market_profiles()
         self.symbol = None
-        self.engine = DiscretionaryLLMEngine()
+        # M5: the executor (and with it the risk guard, reconciliation and the
+        # risk-session restore of the run loop) does not depend on the prompt
+        # release, so it is built first; a prompt failure degrades the engine
+        # instead of stopping the trader.
+        self.executor = HyperliquidExecutor(self.reader, "")
+        self.engine, self.prompt_release_unavailable = _build_engine()
         self.engine.symbol = ""
         self.engine.audit_callback = self._audit_event
         self.engine.chart_context_builder = self._build_chart_context_for_trade_symbol
-        self.executor = HyperliquidExecutor(self.reader, "")
         self.user_query_template = (user_query or "").strip()
-        self.max_planned_loss_ratio = max(
-            0.0,
-            float(
-                os.getenv(
-                    "MAX_PLANNED_LOSS_RATIO",
-                    os.getenv("MAX_PLANNED_LOSS_FRACTION", "0.33"),
-                )
-            ),
-        )
+        # From the security policy preset (SEC-13); MAX_PLANNED_LOSS_RATIO is an
+        # override honoured only in the dev preset.
+        from market_agent.execution.risk_guard import RiskLimits
+
+        guard = getattr(self.executor, "risk_guard", None)
+        limits = getattr(guard, "limits", None) or RiskLimits.from_env()
+        self.max_planned_loss_ratio = max(0.0, float(limits.max_planned_loss_ratio))
         self.max_planned_loss_usd_fallback = max(
             0.0,
             float(
@@ -415,6 +472,12 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         self.playbook_poll_seconds = float(os.getenv("PLAYBOOK_POLL_SECONDS", "5"))
         self.price_history_seconds = int(os.getenv("PRICE_HISTORY_SECONDS", "1800"))
         self.risk_poll_seconds = float(os.getenv("RISK_POLL_SECONDS", "2"))
+        # SAFE-04: the risk thread's tick (0 or RISK_LOOP_THREAD_ENABLED=false: no thread).
+        self.risk_loop_tick_seconds = (
+            max(0.0, float(os.getenv("RISK_LOOP_TICK_SECONDS", "") or self.risk_poll_seconds))
+            if os.getenv("RISK_LOOP_THREAD_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+            else 0.0
+        )
         self.position_size_change_tol = float(os.getenv("POSITION_SIZE_CHANGE_TOL", "0.00000001"))
         self.risk_session_state_enabled = os.getenv("RISK_SESSION_STATE_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
         self.risk_session_state_path = Path(os.getenv("RISK_SESSION_STATE_PATH", "runtime/risk_session_state.json"))
@@ -477,12 +540,21 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
                 str(max(self.event_context_max_items * 10, 200)),
             )
         )
-        self.events = EventFileWatcher(
+        # REL-01: EVENT_BUS_BACKEND=file (default) tails the JSONL file;
+        # redis reads the event stream through this trader's consumer group.
+        self.events = create_event_consumer(
             self.events_path,
             self.start_from,
             self.event_buffer_size,
+            file_consumer_class=EventFileWatcher,
+            clock=lambda: current_utc_iso(),
             recent_window_hours=self.event_recent_window_hours,
             max_context_items=self.event_context_max_items,
+            # Two traders on one host (different account / network) must not
+            # share a consumer offset; same naming as the single-instance lock.
+            consumer_name=trader_lock_name(
+                os.getenv("HL_ACCOUNT_ADDRESS", ""), os.getenv("HYPERLIQUID_NETWORK", "mainnet")
+            ),
         )
         self.engine.event_recent_window_hours = self.event_recent_window_hours
         self.enable_audit_log = os.getenv("ENABLE_PLAYBOOK_AUDIT_LOG", "true").lower() == "true"
@@ -549,6 +621,104 @@ class UnifiedMarketAgent(UserFillsMixin, TradeSymbolContextMixin, ExecutionLoopM
         self.user_fills_last_backfill_at: float = 0.0
         self.user_fills_last_fill_time_ms: int = 0
         self._ensure_user_fills_subscription()
+        if self.prompt_release_unavailable:
+            self._enter_prompt_release_degraded_mode(self.prompt_release_unavailable)
+
+    def _enter_prompt_release_degraded_mode(self, reason: str) -> None:
+        """No new entries: no model query is started and every risk-increasing order is refused."""
+
+        self.enable_active_query = False
+        self.enable_active_playbook = False
+        self.enable_passive_event_query = False
+        try:
+            guard = self.executor._get_risk_guard()
+        except Exception as exc:  # the policy refuses: risk increases are refused anyway
+            print(f"[prompt_release_degraded] risk guard unavailable: {type(exc).__name__}", file=sys.stderr, flush=True)
+        else:
+            if not isinstance(guard.halt_switch, _PromptReleaseHalt):
+                guard.halt_switch = _PromptReleaseHalt(guard.halt_switch, reason)
+        message = (f"[prompt_release_degraded] LIVE PROMPT RELEASE UNAVAILABLE, NO NEW ENTRIES: {reason}. "
+                   "Exits, stops and the risk session keep running. Fix the live prompt pin "
+                   "(docs/prompt-releases.md) and restart.")
+        print(message, file=sys.stderr, flush=True)
+        import logging
+
+        logging.getLogger("market_agent.prompt_release").critical(message)
+        try:
+            trader_metrics.metrics().registry.gauge(
+                "trader_live_prompt_release_unavailable",
+                "1 while the live prompt release failed to load or verify (trader makes no new entries)",
+            ).set(1.0)
+            trader_metrics.record_error("live_prompt_release")
+        except Exception:
+            pass
+        try:
+            self._audit_event("prompt_release_degraded", {"reason": reason})
+        except Exception:
+            pass
+
+    # -- ENG-09: configuration-version switch at the loop boundary -------------
+    config_version_watcher: Any = None
+
+    def _wait_for_loop_wake(self, timeout_seconds: float) -> None:
+        super()._wait_for_loop_wake(timeout_seconds)
+        # Loop boundary: no decision is in progress, so a staged release applies here.
+        self._apply_pending_config_version()
+
+    def _apply_pending_config_version(self) -> None:
+        watcher = self.config_version_watcher
+        if watcher is None:
+            return
+        result = watcher.apply_pending()
+        try:
+            gauge = trader_metrics.metrics().registry.gauge
+            gauge("trader_config_version_apply_failures",
+                  "configuration-version switches the trader rejected while applying them").set(
+                float(getattr(watcher, "apply_failures", 0)))
+            gauge("trader_config_version_rejected",
+                  "1 while the last configuration-version pointer was rejected").set(1.0 if watcher.last_error else 0.0)
+        except Exception:
+            pass
+        if result.changed:
+            print(f"[config_version] applied release {result.release} ({result.config_version})", flush=True)
+        elif result.error:
+            print(f"[config_version] rejected, keeping release {result.release}: {result.error}",
+                  file=sys.stderr, flush=True)
+
+    def _apply_config_version_switch(self, target: Any) -> None:
+        """``on_switch``: rebuild what the switched values built, all or nothing (runs under config_version_lock).
+
+        The environment already holds the new values. Every new object is
+        built (and every startup check for the new prompt pin re-run) before
+        any is installed; a failure raises and the watcher restores the
+        environment, so the trader keeps the release it had.
+        """
+        from market_agent.backend.config_version import runtime_checks
+        from market_agent.runtime_config import validate_live_runtime_config
+
+        validate_live_runtime_config()  # the startup checks, on the switched environment
+        runtime_checks(target)  # active policy of the new preset, model policy, live prompt release
+        guard = self.executor.rebuilt_risk_guard()
+        self.engine.reload_live_release()  # builds then assigns: raises before changing the engine
+        if self.prompt_release_unavailable and not isinstance(guard.halt_switch, _PromptReleaseHalt):
+            guard.halt_switch = _PromptReleaseHalt(guard.halt_switch, self.prompt_release_unavailable)
+        self.executor.risk_guard = guard
+        self.max_planned_loss_ratio = max(0.0, float(guard.limits.max_planned_loss_ratio))
+        try:
+            self._audit_event("config_version_applied", {"release": target.release,
+                                                         "config_version": target.config_version,
+                                                         "policy_preset": target.policy_preset})
+        except Exception:
+            pass
+
+
+def _register_config_version_switch(watcher: Any, agent: "UnifiedMarketAgent") -> None:
+    """ENG-09: the trader applies staged switches at its loop boundary, through its own rebuild."""
+    if watcher is None:
+        return
+    agent.config_version_watcher = watcher
+    watcher.set_listeners(on_switch=agent._apply_config_version_switch,
+                          on_staged=lambda: agent._passive_event_judge_wake_event().set())
 
 
 def main() -> None:
@@ -573,14 +743,153 @@ def main() -> None:
     print(f"[configured_trade_symbol] {os.getenv('TRADE_SYMBOL', '')}")
     print(f"[active_search_mode] {os.getenv('OPENAI_ACTIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
     print(f"[passive_search_mode] {os.getenv('OPENAI_PASSIVE_SEARCH_MODE', os.getenv('OPENAI_SEARCH_MODE', 'context_only'))}")
-    agent = UnifiedMarketAgent(args.query)
+    structured_logging.configure_process_logging("trader")
+    # ENG-09: apply the configuration-version pointer before anything reads the
+    # policy preset, prompt pin or model policy, and make SIGHUP a reload
+    # (systemd ExecReload sends it). Without a pointer SIGHUP is ignored, so a
+    # reload never kills the trader. Later switches are only staged by the
+    # watcher thread; the agent applies them at its loop boundary.
+    config_watcher = _install_config_version_reload()
     try:
-        if args.once:
-            agent.run_once()
-        else:
-            agent.run_forever()
+        runtime_config = validate_live_runtime_config()
+    except RuntimeConfigError as exc:
+        print(exc, file=sys.stderr, flush=True)
+        raise SystemExit(2)
+    print(f"[runtime_config] {runtime_config.summary()}", flush=True)
+    # Convergence (blueprint 3.5): DECISION_SOURCE=legacy|shadow|governed. A
+    # governed request without a released policy convergence section refuses
+    # to start in strict mode.
+    from market_agent import convergence
+
+    try:
+        decision_source = convergence.resolve_decision_source()
+    except convergence.ConvergenceConfigError as exc:
+        print(exc, file=sys.stderr, flush=True)
+        raise SystemExit(2)
+    # SAFE-03: strict live mode trades only through the separate signer, and
+    # this process must not be able to read the key. SAFE-07: a required
+    # lease needs a lease backend.
+    from market_agent.execution import lease as trader_lease
+    from market_agent.execution.key_custody import signer_startup_problems
+
+    startup_problems = signer_startup_problems() + trader_lease.lease_startup_problems()
+    if startup_problems:
+        for problem in startup_problems:
+            print(f"[startup_refused] {problem}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
+    instance_lock = SingleInstanceLock.for_trader().acquire()
+    convergence_handle = None
+    held_lease = None
+    try:
+        trader_metrics.start_trader_status_server()
+        # SAFE-07: a standby waits here for the cross-host lease; nothing has
+        # traded yet. The executor built next reconciles before any order.
+        held_lease = _acquire_trader_lease(trader_lease)
+        # The shutdown event exists before the agent, so a lease lost while
+        # the agent is still being built stops the trader too.
+        built: Dict[str, Any] = {}
+        shutdown = GracefulShutdown(on_request=lambda: _wake_built_agent(built))
+        if held_lease is not None:
+            _start_lease_renewal(held_lease, shutdown, built)
+        agent = UnifiedMarketAgent(args.query)
+        built["agent"] = agent
+        agent.shutdown_requested = shutdown.requested
+        _register_config_version_switch(config_watcher, agent)
+        try:
+            convergence_handle = convergence.start_for_agent(agent, config=decision_source)
+        except convergence.ConvergenceConfigError as exc:
+            # governed without loadable Harness host bindings: refuse to trade at all.
+            print(exc, file=sys.stderr, flush=True)
+            raise SystemExit(2)
+        # SIGHUP is the configuration reload (installed above), never a shutdown.
+        shutdown.install((signal.SIGTERM,))
+        try:
+            if args.once:
+                agent.run_once()
+            else:
+                agent.run_forever()
+        except KeyboardInterrupt:
+            print("[shutdown] stopping trader", flush=True)
+        finally:
+            shutdown.restore()
+            stop_risk_loop = getattr(agent, "_stop_risk_loop", None)
+            if callable(stop_risk_loop):
+                stop_risk_loop()
+            agent.shutdown()
     finally:
-        agent.shutdown()
+        if convergence_handle is not None:
+            convergence_handle.stop()
+        if held_lease is not None:
+            from market_agent.execution import risk_guard as shared_safety
+
+            shared = shared_safety.shared_safety_state()
+            if shared is not None:
+                shared.stop_sync()
+                shared_safety.install_shared_safety_state(None)
+            held_lease.release()
+            trader_lease.install_lease(None)
+        instance_lock.release()
+
+
+def _install_config_version_reload() -> Any:
+    import signal
+
+    from market_agent.backend.config_version import install_config_version_reload
+
+    watcher = install_config_version_reload(process="trader")
+    if watcher is None and hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, lambda _signum, _frame: print(
+            "[config_version] SIGHUP ignored: MARKET_AGENT_CONFIG_VERSION_FILE is not set", flush=True))
+    return watcher
+
+
+def _wake_built_agent(built: Dict[str, Any]) -> None:
+    agent = built.get("agent")
+    if agent is not None:
+        agent._passive_event_judge_wake_event().set()
+
+
+def _start_lease_renewal(held_lease: Any, shutdown: Any, built: Dict[str, Any]) -> None:
+    """SAFE-07: renew from the moment the lease is held, not once the agent is built.
+
+    A lease lost before the agent exists still requests the shutdown (the
+    trader then stops at its first loop boundary). Then the shared halt and
+    daily-loss / drawdown baselines of the previous leader are synced; when
+    they are unreadable this trader starts halted (exits allowed).
+    """
+    def _lease_lost() -> None:
+        # Another trader holds the lease now: stop at the next loop boundary.
+        print("[trader_lease] lease lost; shutting down", file=sys.stderr, flush=True)
+        shutdown.requested.set()
+        _wake_built_agent(built)
+
+    held_lease.start_renewal(on_lost=_lease_lost)
+    from market_agent.execution.risk_guard import start_shared_safety_for_lease
+
+    start_shared_safety_for_lease(held_lease)
+
+
+def _acquire_trader_lease(trader_lease: Any) -> Any:
+    """SAFE-07: block until this trader holds the cross-host lease (None when no backend is configured)."""
+    config = trader_lease.LeaseConfig.from_env()
+    if not config.configured:
+        return None
+    held = trader_lease.RedisLease.from_config(
+        config,
+        account_address=os.getenv("HL_ACCOUNT_ADDRESS", ""),
+        network=os.getenv("HYPERLIQUID_NETWORK", "mainnet"),
+    )
+    reported: Dict[str, str] = {}
+
+    def on_wait(reason: str) -> None:
+        if reported.get("reason") != reason:
+            reported["reason"] = reason
+            print(f"[trader_lease] standby: {held.key} {reason}; waiting", flush=True)
+
+    held.wait_acquire(poll_seconds=config.wait_poll_seconds, on_wait=on_wait)
+    trader_lease.install_lease(held)
+    print(f"[trader_lease] holding {held.key} with fencing token {held.token}", flush=True)
+    return held
 
 
 if __name__ == "__main__":

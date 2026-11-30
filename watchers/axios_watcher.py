@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from .safe_fetch import safe_xml_fromstring
 from .common import (
     Event,
     USER_AGENT,
@@ -106,7 +107,7 @@ class AxiosWatcher:
         raw = (resp.content or b"").lstrip(b"\xef\xbb\xbf\x00 \t\r\n")
         if not raw:
             raise ValueError(f"empty XML from {url}")
-        return ET.fromstring(raw)
+        return safe_xml_fromstring(raw)
 
     def _iter_sitemap_entries(self) -> list[SitemapEntry]:
         root = self._fetch_xml_root(self.sitemap_url)

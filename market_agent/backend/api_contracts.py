@@ -85,6 +85,17 @@ class PromptReleaseActivationResponse(PromptReleaseResponse):
     previous_release_id: str | None
 
 
+class PromptRolloutResponse(ApiModel):
+    """AGT-09 rollout state: draft -> shadow -> canary(fraction) -> active."""
+
+    track: str
+    active: str | None
+    previous: str | None
+    shadow: str | None
+    canary: str | None
+    canary_fraction: float
+
+
 class TaskAcceptedResponse(ApiModel):
     job_id: str
     status: str

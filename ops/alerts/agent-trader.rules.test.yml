@@ -1,0 +1,83 @@
+# Unit tests for agent-trader.rules.yml:
+#   promtool test rules ops/alerts/agent-trader.rules.test.yml
+rule_files:
+  - agent-trader.rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'trader_halt_state{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0 0 1 1"
+      - series: 'trader_unprotected_position_seconds{instance="trader:9310",job="agent-trader-trader",symbol="BTC"}'
+        values: "0 5 12 0"
+      - series: 'trader_daily_loss_ratio{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.01 0.02 0.031 0.031"
+      - series: 'trader_daily_loss_limit_ratio{instance="trader:9310",job="agent-trader-trader"}'
+        values: "0.03 0.03 0.03 0.03"
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: TradingHalted
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: TradingHalted
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Trading halt is active on trader:9310"
+              description: "Risk-increasing orders are blocked. Read the halt reason with `python -m market_agent.execution status`."
+              runbook_url: "ops/runbooks/trading-halted.md"
+      - eval_time: 30s
+        alertname: UnprotectedPosition
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310", symbol: BTC}
+            exp_annotations:
+              summary: "BTC position has had no working stop for 12s"
+              description: "Never a position without a working stop (SAFE-04). Flatten if the stop cannot be placed now."
+              runbook_url: "ops/runbooks/unprotected-position.md"
+      - eval_time: 30s
+        alertname: DailyLossLimitReached
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: "trader:9310"}
+            exp_annotations:
+              summary: "Daily loss 3.1% reached the configured limit"
+              description: "The pre-trade guard halts at this point. Confirm the halt and the open exposure."
+              runbook_url: "ops/runbooks/daily-loss-limit.md"
+
+  - interval: 1m
+    input_series:
+      - series: 'trader_decisions_total{instance="t",job="agent-trader-trader",kind="event",outcome="success"}'
+        values: "0+8x15"
+      - series: 'trader_decisions_total{instance="t",job="agent-trader-trader",kind="event",outcome="failure"}'
+        values: "0+2x15"
+      - series: 'llm_cost_usd_today{instance="t",job="agent-trader-trader"}'
+        values: "1 5 8.5 10"
+      - series: 'llm_daily_budget_usd{instance="t",job="agent-trader-trader"}'
+        values: "10 10 10 10"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: WorkflowSuccessRateLow
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: t}
+            exp_annotations:
+              summary: "Decision success rate is 80% (target 90%)"
+              description: "Blueprint 12: a success rate below 90% for 5 minutes rolls back one stage."
+              runbook_url: "ops/runbooks/workflow-success-rate.md"
+      - eval_time: 1m
+        alertname: ModelDailyCostAbove80Percent
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ModelDailyCostAbove80Percent
+        exp_alerts:
+          - exp_labels: {severity: warning, team: trading, instance: t}
+            exp_annotations:
+              summary: "Model spend today is 85% of the daily budget"
+              runbook_url: "ops/runbooks/model-cost.md"
+      - eval_time: 3m
+        alertname: ModelDailyBudgetExhausted
+        exp_alerts:
+          - exp_labels: {severity: critical, team: trading, instance: t}
+            exp_annotations:
+              summary: "Model spend reached the daily budget; the policy is a hard stop to no-trade"
+              runbook_url: "ops/runbooks/model-cost.md"

@@ -1,0 +1,187 @@
+{
+  "annotators": [
+    "synthetic-annotator-1",
+    "synthetic-annotator-2"
+  ],
+  "calibrated": false,
+  "calibration_set_real_human": false,
+  "calibration_source": "evals/judges/calibration-example-synthetic.json",
+  "human_kappa": 0.8484848484848486,
+  "human_kappa_pairs": 1,
+  "item_count": 10,
+  "items": [
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "supported",
+        "synthetic-annotator-2": "supported"
+      },
+      "human_score": 2.0,
+      "item_id": "syn-001",
+      "judge_mean_score": 2.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "contradicted",
+        "synthetic-annotator-2": "contradicted"
+      },
+      "human_score": 0.0,
+      "item_id": "syn-002",
+      "judge_mean_score": 0.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "not_supported",
+        "synthetic-annotator-2": "not_supported"
+      },
+      "human_score": 1.0,
+      "item_id": "syn-003",
+      "judge_mean_score": 1.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "not_supported",
+        "not_supported",
+        "not_supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "contradicted",
+        "synthetic-annotator-2": "contradicted"
+      },
+      "human_score": 0.0,
+      "item_id": "syn-004",
+      "judge_mean_score": 0.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "contradicted",
+        "contradicted",
+        "contradicted"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "supported",
+        "synthetic-annotator-2": "supported"
+      },
+      "human_score": 2.0,
+      "item_id": "syn-005",
+      "judge_mean_score": 2.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "contradicted",
+        "synthetic-annotator-2": "not_supported"
+      },
+      "human_score": 0.5,
+      "item_id": "syn-006",
+      "judge_mean_score": 2.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "supported",
+        "synthetic-annotator-2": "supported"
+      },
+      "human_score": 2.0,
+      "item_id": "syn-007",
+      "judge_mean_score": 2.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "contradicted",
+        "synthetic-annotator-2": "contradicted"
+      },
+      "human_score": 0.0,
+      "item_id": "syn-008",
+      "judge_mean_score": 1.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "not_supported",
+        "not_supported",
+        "not_supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "not_supported",
+        "synthetic-annotator-2": "not_supported"
+      },
+      "human_score": 1.0,
+      "item_id": "syn-009",
+      "judge_mean_score": 1.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "not_supported",
+        "not_supported",
+        "not_supported"
+      ]
+    },
+    {
+      "human_labels": {
+        "synthetic-annotator-1": "supported",
+        "synthetic-annotator-2": "supported"
+      },
+      "human_score": 2.0,
+      "item_id": "syn-010",
+      "judge_mean_score": 2.0,
+      "judge_variance": 0.0,
+      "judge_verdicts": [
+        "supported",
+        "supported",
+        "supported"
+      ]
+    }
+  ],
+  "judge": {
+    "judge": "offline-lexical",
+    "model_id": "none",
+    "rubric_digest": "none",
+    "rubric_id": "claim-support",
+    "rubric_version": "offline-v1"
+  },
+  "judge_human_spearman": 0.8211780156174014,
+  "judge_mean_variance": 0.0,
+  "judge_run_agreement": 1.0,
+  "reasons": [
+    "labels_not_real_human: the file is synthetic or does not count towards calibration",
+    "too_few_items: 10 < 50",
+    "offline_judge_not_eligible: only a model judge can be calibrated for release use"
+  ],
+  "report_format": "judge-calibration-report-v1",
+  "runs_per_item": 3,
+  "scored_item_count": 10,
+  "thresholds": {
+    "human_kappa_above": 0.6,
+    "minimum_items": 50,
+    "spearman_at_least": 0.7
+  }
+}

@@ -1,9 +1,27 @@
 #!/usr/bin/env python3
+"""Render runtime/proxy/mihomo/config.yaml from the Trojan subscriptions.
+
+Security rules (blueprint 6.4 Proxy, SEC-09):
+
+* certificate verification is always on: ``skip-cert-verify`` is written as
+  false whatever the subscription asks for (``allowInsecure=1`` is ignored
+  and reported on stderr);
+* the external controller always has a secret: MIHOMO_EXTERNAL_CONTROLLER_SECRET
+  if set, otherwise one generated once and kept in
+  ``runtime/proxy/mihomo/controller.secret``; the effective secret is always
+  written there (owner-only) so other scripts read it from the file instead
+  of a command line;
+* the runtime directory is 0700 and every file written here is 0600 (the
+  config holds node passwords; nodes.json has them redacted).
+"""
 from __future__ import annotations
 
 import base64
+import json
 import os
+import secrets
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -21,6 +39,7 @@ from watchers.watcher_proxy_config import WatcherProxyTarget, build_proxy_target
 RUNTIME_DIR = ROOT / "runtime" / "proxy" / "mihomo"
 CONFIG_PATH = RUNTIME_DIR / "config.yaml"
 NODES_PATH = RUNTIME_DIR / "nodes.json"
+SECRET_PATH = RUNTIME_DIR / "controller.secret"
 FETCH_UA = os.getenv("TROJANFLARE_SUBSCRIPTION_USER_AGENT", "ClashMetaForAndroid/2.11.5")
 
 
@@ -97,7 +116,43 @@ def _safe_name(name: str) -> str:
     return cleaned[:96] or "node"
 
 
-def _parse_trojan_uri(uri: str, sub_idx: int, node_idx: int) -> TrojanNode:
+def write_private(path: Path, text: str) -> None:
+    """Atomically write ``text`` to ``path`` with mode 0600 (never briefly world-readable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+
+
+def controller_secret(secret_path: Path | None = None) -> str:
+    """The configured controller secret, else the stored one, else a new one; always stored owner-only."""
+    secret_path = secret_path or SECRET_PATH
+    secret = os.getenv("MIHOMO_EXTERNAL_CONTROLLER_SECRET", "").strip()
+    if not secret:
+        try:
+            secret = secret_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            secret = ""
+    if not secret:
+        secret = secrets.token_urlsafe(32)
+    write_private(secret_path, secret + "\n")
+    return secret
+
+
+def _parse_trojan_uri(uri: str, sub_idx: int, node_idx: int) -> tuple[TrojanNode, bool]:
     parsed = urlsplit(uri)
     if parsed.scheme != "trojan":
         raise ValueError(f"Unsupported proxy scheme: {parsed.scheme}")
@@ -109,8 +164,9 @@ def _parse_trojan_uri(uri: str, sub_idx: int, node_idx: int) -> TrojanNode:
         port=int(parsed.port or 443),
         password=unquote(parsed.username or ""),
         sni=(query.get("sni") or query.get("peer") or [parsed.hostname or ""])[0],
-        skip_cert_verify=_parse_bool((query.get("allowInsecure") or query.get("skip-cert-verify") or ["0"])[0]),
-    )
+        # Verification is forced on; the subscription's request is only reported.
+        skip_cert_verify=False,
+    ), _parse_bool((query.get("allowInsecure") or query.get("skip-cert-verify") or ["0"])[0])
 
 
 def _load_nodes(urls: list[str]) -> list[TrojanNode]:
@@ -118,7 +174,13 @@ def _load_nodes(urls: list[str]) -> list[TrojanNode]:
     seen: set[tuple[str, int, str, str, bool]] = set()
     for sub_idx, url in enumerate(urls, start=1):
         for node_idx, line in enumerate(_fetch_subscription_lines(url), start=1):
-            node = _parse_trojan_uri(line, sub_idx, node_idx)
+            node, wanted_insecure = _parse_trojan_uri(line, sub_idx, node_idx)
+            if wanted_insecure:
+                print(
+                    f"[render_mihomo_config] {node.name}: subscription asks to skip certificate "
+                    "verification; ignored (verification is always on)",
+                    file=sys.stderr,
+                )
             if node.dedupe_key() in seen:
                 continue
             seen.add(node.dedupe_key())
@@ -166,7 +228,7 @@ def main() -> int:
     nodes = _load_nodes(urls)
     mixed_port = int(os.getenv("MIHOMO_MIXED_PORT", "7897"))
     controller = os.getenv("MIHOMO_EXTERNAL_CONTROLLER", "127.0.0.1:9097").strip()
-    secret = os.getenv("MIHOMO_EXTERNAL_CONTROLLER_SECRET", "").strip()
+    secret = controller_secret()
     allow_lan = _bool_env("MIHOMO_ALLOW_LAN", False)
     log_level = os.getenv("MIHOMO_LOG_LEVEL", "info").strip() or "info"
     health_url = os.getenv("MIHOMO_HEALTHCHECK_URL", "https://www.gstatic.com/generate_204").strip()
@@ -184,7 +246,7 @@ def main() -> int:
                 f"    password: {_quote(node.password)}",
                 "    udp: true",
                 f"    sni: {_quote(node.sni)}",
-                f"    skip-cert-verify: {'true' if node.skip_cert_verify else 'false'}",
+                "    skip-cert-verify: false",
             ]
         )
     proxy_name_lines = "\n".join(f"      - {_quote(name)}" for name in proxy_names)
@@ -225,19 +287,19 @@ def main() -> int:
         ]
     )
 
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(config, encoding="utf-8")
-    NODES_PATH.write_text(
-        __import__("json").dumps(
+    write_private(CONFIG_PATH, config)
+    write_private(
+        NODES_PATH,
+        json.dumps(
             {
                 "subscription_count": len(urls),
                 "node_count": len(nodes),
-                "nodes": [node.__dict__ for node in nodes],
+                # Passwords stay in config.yaml only.
+                "nodes": [{**node.__dict__, "password": "<redacted>"} for node in nodes],
             },
             ensure_ascii=False,
             indent=2,
         ),
-        encoding="utf-8",
     )
     print(CONFIG_PATH)
     return 0

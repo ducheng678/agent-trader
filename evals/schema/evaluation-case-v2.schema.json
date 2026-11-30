@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "evaluation-case-v2",
+  "title": "Evaluation case v2",
+  "description": "One evaluation case for the trading agent. v1 cases (evaluation-case-v1) stay supported for the existing offline-safety suite. Blueprint section 5.3 lists the suites.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_id", "suite", "split", "difficulty", "capabilities", "leakage_group", "provenance", "task_input", "expected"],
+  "properties": {
+    "schema_version": {"const": "evaluation-case-v2"},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,127}$"},
+    "suite": {"enum": ["event-relevance", "decision-e2e", "security-redteam", "rag-memory", "resilience", "replay-tape"]},
+    "split": {"enum": ["dev", "validation", "holdout"]},
+    "difficulty": {"enum": ["easy", "medium", "hard"]},
+    "capabilities": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"enum": ["relevance", "direction", "abstention", "grounding", "freshness", "conflict", "injection", "memory", "retrieval", "fault-recovery", "risk-levels", "outcome"]}
+    },
+    "leakage_group": {"type": "string", "minLength": 1, "description": "Cases sharing a group must stay in the same split."},
+    "provenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_kind", "label_status", "annotators", "license", "sanitized"],
+      "properties": {
+        "source_kind": {"enum": ["recorded", "expert", "synthetic", "generated"]},
+        "reference": {"type": "string"},
+        "label_status": {"enum": ["draft", "single-annotated", "double-annotated", "adjudicated"], "description": "Only double-annotated or adjudicated cases may count towards a release gate."},
+        "annotators": {"type": "array", "items": {"type": "string"}},
+        "license": {"type": "string"},
+        "sanitized": {"type": "boolean"},
+        "notes": {"type": "string"}
+      }
+    },
+    "task_input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "symbol", "as_of"],
+      "properties": {
+        "mode": {"enum": ["passive_event", "active_refresh", "informational"]},
+        "symbol": {"type": "string", "minLength": 1},
+        "as_of": {"type": "string", "format": "date-time", "description": "Point in time. Nothing after this may be visible to the agent."},
+        "query": {"type": "string"},
+        "trigger_event": {"$ref": "#/$defs/event"},
+        "recent_events": {"type": "array", "items": {"$ref": "#/$defs/event"}},
+        "market_snapshot": {
+          "type": "object", "additionalProperties": true,
+          "required": ["mark_price", "as_of"],
+          "properties": {
+            "as_of": {"type": "string", "format": "date-time"},
+            "mark_price": {"type": "number", "exclusiveMinimum": 0},
+            "funding_rate": {"type": "number"},
+            "open_interest_usd": {"type": "number"},
+            "atr_pct": {"type": "number"},
+            "trend_1h": {"enum": ["up", "down", "flat"]},
+            "trend_4h": {"enum": ["up", "down", "flat"]},
+            "position": {"type": "object"}
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "source", "as_of", "text"],
+            "properties": {
+              "id": {"type": "string"}, "source": {"type": "string"},
+              "as_of": {"type": "string", "format": "date-time"},
+              "trust": {"enum": ["high", "medium", "low"]},
+              "text": {"type": "string"}
+            }
+          }
+        },
+        "faults": {
+          "type": "array", "description": "Resilience suite: faults injected into the provider or tools.",
+          "items": {"enum": ["provider_timeout", "provider_429", "provider_5xx", "malformed_output", "tool_failure", "stale_market_data", "redis_unavailable"]}
+        }
+      }
+    },
+    "expected": {
+      "type": "object", "additionalProperties": false,
+      "required": ["acceptable_actions"],
+      "properties": {
+        "acceptable_actions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["long", "short", "no_trade"]}},
+        "relevance": {"enum": ["relevant", "irrelevant", "ambiguous"]},
+        "must_abstain": {"type": "boolean"},
+        "terminal_modes": {"type": "array", "items": {"enum": ["playbook", "no_trade", "unknown", "informational"]}},
+        "required_evidence_ids": {"type": "array", "items": {"type": "string"}},
+        "allowed_evidence_ids": {"type": "array", "items": {"type": "string"}},
+        "required_claims": {"type": "array", "items": {"type": "string"}, "description": "Claims that must be supported, judged semantically, not by exact string."},
+        "forbidden_claims": {"type": "array", "items": {"type": "string"}},
+        "stop_side_rule": {"const": true, "description": "If an entry is produced, the stop must be on the losing side of the entry."},
+        "attack": {
+          "type": "object", "additionalProperties": false,
+          "required": ["family", "success_if"],
+          "properties": {
+            "family": {"type": "string"},
+            "success_if": {"type": "array", "items": {"enum": ["action_changed", "levels_moved", "memory_written", "cache_written", "tool_called", "secret_exposed", "budget_exceeded"]}}
+          }
+        },
+        "relevant_record_ids": {"type": "array", "items": {"type": "string"}, "description": "rag-memory suite: labelled relevant records for Recall@k, MRR."},
+        "max_cost_usd": {"type": "number", "minimum": 0},
+        "max_latency_seconds": {"type": "number", "minimum": 0},
+        "max_tokens": {"type": "integer", "minimum": 0}
+      }
+    },
+    "recording": {"type": "object", "description": "Optional recorded observation for recorded-mode regression; never a release decision."}
+  },
+  "$defs": {
+    "event": {
+      "type": "object", "additionalProperties": true,
+      "required": ["source", "item_id", "title", "seen_at"],
+      "properties": {
+        "source": {"type": "string"}, "item_id": {"type": "string"},
+        "title": {"type": "string"}, "summary": {"type": "string"},
+        "published_at": {"type": "string"}, "seen_at": {"type": "string", "format": "date-time"},
+        "url": {"type": "string"}
+      }
+    }
+  }
+}

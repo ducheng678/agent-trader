@@ -1,0 +1,30 @@
+# Testnet preset: real orders against Hyperliquid testnet.
+#
+# The same limits as live, so a testnet run exercises exactly the limits a
+# live run uses; environment overrides are refused. The USD caps and the
+# symbol allowlist below are proposed starting values (the owner's risk
+# decision, blueprint section 4); the release record that lists this hash
+# carries an UNSIGNED: author until the owner signs it.
+extends: base
+risk:
+  max_order_notional_usd: 500
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 2000
+  symbol_allowlist:
+    - BTC
+    - ETH
+    - SOL
+# The funding bot's hedge account (funding_fee_avoidance, review7 H1). These
+# values replace the risk section's for hedge opens only: the hedge account
+# holds HIP-3 hedges of the primary's positions, not the trader's BTC/ETH/SOL.
+# A hedge is one IOC order of its whole size, so the order cap equals the
+# position cap. Proposed values (the owner's risk decision); the release that
+# lists this hash is UNSIGNED until the owner signs it.
+funding_hedge:
+  symbol_allowlist:
+    - xyz:SKHX
+  max_leverage: 2
+  max_order_notional_usd: 1000
+  max_position_notional_usd: 1000
+  max_total_notional_usd: 1000
+  max_total_notional_to_equity: 1.5

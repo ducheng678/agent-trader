@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 from threading import RLock
-from typing import Callable, Literal, NoReturn
+from typing import Callable, Literal, NoReturn, Protocol
 
 from pydantic import Field, StrictFloat, model_validator
 
@@ -122,6 +122,61 @@ class CapabilityAuthorization:
     expires_at: float
 
 
+ADMIN_TASK_ID = "admin-api"
+_NONCE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+class NonceStore(Protocol):
+    """Records single-use nonces. ``consume`` is True only the first time a nonce is seen."""
+
+    def consume(self, nonce: str, *, ttl_seconds: float) -> bool:
+        ...
+
+
+class InMemoryNonceStore:
+    """Process-local nonce store with expiry; use a shared store (Redis) with several workers."""
+
+    def __init__(self, *, clock: Clock = time.time, max_entries: int = 100000) -> None:
+        self._clock = clock
+        self._used: dict[str, float] = {}
+        self._lock = RLock()
+        self._max_entries = max_entries
+
+    def consume(self, nonce: str, *, ttl_seconds: float) -> bool:
+        now = float(self._clock())
+        with self._lock:
+            if len(self._used) >= self._max_entries or len(self._used) % 256 == 0:
+                for key in [key for key, expiry in self._used.items() if expiry <= now]:
+                    del self._used[key]
+            expiry = self._used.get(nonce)
+            if expiry is not None and expiry > now:
+                return False
+            if len(self._used) >= self._max_entries:
+                # Full of live nonces: refuse rather than forget one (fail closed).
+                return False
+            self._used[nonce] = now + max(1.0, float(ttl_seconds))
+            return True
+
+
+def valid_admin_nonce(nonce: object) -> bool:
+    return type(nonce) is str and bool(_NONCE_PATTERN.fullmatch(nonce))
+
+
+def admin_capability_scope(*, principal: str, tenant_id: str, nonce: str) -> CapabilityScope:
+    """The scope an admin capability is minted for and checked against.
+
+    The capability is bound to the authenticated API principal, the tenant and
+    a caller-chosen nonce (carried in the scope's ``trace_id`` slot). The API
+    accepts each nonce once, so a captured capability cannot be replayed.
+    Mint one with ``SignedCapabilityVerifier(secret).issue(scope=admin_capability_scope(...),
+    actions=("workflow.cancel",), ttl_seconds=120)`` and send it as
+    ``X-Admin-Capability`` together with ``X-Admin-Nonce: <nonce>``.
+    """
+    if not valid_admin_nonce(nonce):
+        raise ValueError("admin nonce must be 16-128 characters of [A-Za-z0-9_-]")
+    return CapabilityScope(actor_id=principal, task_id=ADMIN_TASK_ID, tenant_id=tenant_id, trace_id=nonce)
+
+
 class SignedCapabilityVerifier:
     """Small stateless verifier for host-issued administrative capabilities.
 
@@ -194,6 +249,28 @@ class SignedCapabilityVerifier:
             grant_id=sha256(token.encode("utf-8")).hexdigest(), kind="service", resource=action,
             scope=scope, authorized_at=now, expires_at=expires_at,
         )
+
+    def authorize_admin(self, token: str, *, principal: str, tenant_id: str, nonce: str, action: str,
+                        nonce_store: NonceStore) -> CapabilityAuthorization:
+        """Verify an admin capability bound to ``principal`` and a single-use ``nonce``.
+
+        The nonce is consumed only after the signature, scope, action and expiry
+        checks pass, and is remembered until the capability expires.
+        """
+        placeholder = CapabilityScope(actor_id=str(principal or "unknown"), task_id=ADMIN_TASK_ID,
+                                      tenant_id=str(tenant_id or "unknown"), trace_id="invalid-nonce")
+        if not valid_admin_nonce(nonce):
+            raise CapabilityDeniedError(CapabilityDenial(
+                code="invalid_admin_nonce", kind="service", resource=str(action) or "invalid", scope=placeholder,
+            ))
+        scope = admin_capability_scope(principal=principal, tenant_id=tenant_id, nonce=nonce)
+        authorization = self.authorize(token, scope=scope, action=action)
+        ttl = max(1.0, authorization.expires_at - authorization.authorized_at)
+        if not nonce_store.consume(f"admin:{tenant_id}:{nonce}", ttl_seconds=ttl):
+            raise CapabilityDeniedError(CapabilityDenial(
+                code="admin_nonce_replayed", kind="service", resource=action, scope=scope,
+            ))
+        return authorization
 
 
 def _b64(value: bytes) -> str:

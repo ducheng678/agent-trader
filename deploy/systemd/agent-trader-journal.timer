@@ -1,0 +1,15 @@
+# Runs agent-trader-journal.service (ship + verify) every 5 minutes.
+#   sudo install -m 0644 deploy/systemd/agent-trader-journal.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-trader-journal.timer
+
+[Unit]
+Description=agent-trader order journal ship and verify, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
