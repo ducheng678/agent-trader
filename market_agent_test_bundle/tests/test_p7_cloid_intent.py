@@ -101,7 +101,10 @@ class Reader:
                 state = reader.exchange.states.get(str(cloid))
                 if state is None:
                     return {"status": "unknownOid"}
-                return {"status": "order", "order": {"status": state, "order": {"origSz": "1.0", "sz": "0.0",
+                # "canceled:<remaining>" is a cancelled order with that much left unfilled.
+                state, _, remaining = state.partition(":")
+                return {"status": "order", "order": {"status": state, "order": {"origSz": "1.0",
+                                                                                "sz": remaining or "0.0",
                                                                                 "oid": 7}}}
 
         return Info()
@@ -166,13 +169,29 @@ def test_the_duplicate_check_failing_sends_nothing(uma, tmp_path):
     assert result["accepted"] is False
 
 
-def test_a_cancelled_order_of_the_intent_may_be_sent_again(uma, tmp_path):
+def test_a_cancelled_unfilled_order_of_the_intent_is_resent_under_a_new_cloid(uma, tmp_path):
+    # review7 M4: a cloid names one order; a resend never reuses the dead order's id.
     executor, exchange, _ = make_executor(uma, tmp_path)
     cloid = intent_cloid(INTENT, 0, 0)
-    exchange.states[cloid] = "canceled"
+    exchange.states[cloid] = "canceled:1.0"  # nothing filled
     with bound_order_context(intent_id=INTENT):
-        executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=1, reason="t")
-    assert exchange.sent == [cloid]
+        result = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=1, reason="t")
+    assert result["accepted"] is True
+    assert exchange.sent == [intent_cloid(INTENT, 0, 0, generation=1)]
+    journaled = _submitting(executor)
+    assert journaled[-1]["client_order_id"] == intent_cloid(INTENT, 0, 0, 1) and journaled[-1]["generation"] == 1
+
+
+@pytest.mark.parametrize("state", ["canceled:0.4", "canceled", "marginCanceled:0.5", "reduceOnlyCanceled:0.9"])
+def test_a_cancelled_order_that_filled_at_all_is_not_sent_again(uma, tmp_path, state):
+    # review7 M4: a partial fill counts as placed; only a new leg may send the remainder.
+    executor, exchange, _ = make_executor(uma, tmp_path)
+    cloid = intent_cloid(INTENT, 0, 0)
+    exchange.states[cloid] = state
+    with bound_order_context(intent_id=INTENT):
+        result = executor.place_market_order(side="long", notional_usd=100.0, requested_leverage=1, reason="t")
+    assert exchange.sent == [], "the partly filled intent is not resent"
+    assert result["accepted"] is True and result["filled_qty"] > 0
 
 
 def test_legs_of_one_intent_get_their_own_cloids(uma, tmp_path):

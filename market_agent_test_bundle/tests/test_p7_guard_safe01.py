@@ -132,7 +132,10 @@ def test_live_and_testnet_releases_wait_for_a_person():
         assert "not signed" in problem and "author" in problem
         entry = [item for item in releases if item["preset"] == preset and item["hash"] == digest][0]
         assert is_unsigned(entry["author"])
-        assert entry["direction"] == "tighter"
+        # review7 H1 (funding_hedge section) is a loosening: it waits for a second approver too.
+        assert entry["direction"] in {"tighter", "looser"}
+        if entry["direction"] == "looser":
+            assert is_unsigned(entry["second_approver"])
     live = policy_mod.load_policy("live", require_release=True).hash
     assert "second_approver" in unsigned_release_problem("live", live)
     for preset in ("dev", "shadow"):

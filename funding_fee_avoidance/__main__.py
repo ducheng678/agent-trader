@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from market_agent.security.environment import clear_real_orders, declare_real_orders
+
 from .config import StrategyConfig
 from .models import HedgeSnapshot, parse_utc_datetime
 from .service import FundingHedgeService
@@ -132,6 +134,23 @@ def _check_hedge_lease(held: Any) -> None:
         raise HedgeLeaseLost(f"hedge lease {held.key} lost (token {held.token}); another funding bot holds it")
 
 
+EXECUTE_SOURCE = "funding_fee_avoidance --execute"
+
+
+def check_execute_policy(env: Optional[Mapping[str, str]] = None) -> Any:
+    """Refuse to start ``--execute`` unless the hedge guard's policy loads for real orders.
+
+    Called after :func:`~market_agent.security.environment.declare_real_orders`,
+    so the preset is chosen as for live trading: dev and shadow are refused,
+    the testnet preset refuses mainnet, the release must be listed and (in
+    the strict process this now is) signed. Returns the hedge limits.
+    """
+    from market_agent.execution.gateway.funding import hedge_risk_limits
+    from market_agent.execution.risk_guard import RiskLimits
+
+    return hedge_risk_limits(RiskLimits.from_env(env), env)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -145,9 +164,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--execute requires --watch so an opened hedge is managed to flat")
     held_lease: Any = None
     lost = threading.Event()
+    if args.execute:
+        # Real hedge orders count as live trading for the security policy:
+        # strict mode, and the dev and shadow presets are refused (review7 H1).
+        declare_real_orders(EXECUTE_SOURCE)
     try:
         config = StrategyConfig.from_env()
         if args.execute:
+            check_execute_policy()
             # Only hedge orders need the lease; a dry run never sends one.
             held_lease = acquire_hedge_lease(config)
             if held_lease is not None:
@@ -176,6 +200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     finally:
         release_hedge_lease(held_lease)
+        if args.execute:
+            clear_real_orders(EXECUTE_SOURCE)
 
 
 if __name__ == "__main__":

@@ -95,8 +95,15 @@ class RemoteSigner:
         return cls(protocol.socket_path_from_env(source), timeout=timeout, max_validity_seconds=validity,
                    exit_validity_seconds=exit_validity)
 
-    def expires_after_for(self, action: Mapping[str, Any]) -> int:
-        """The ``expiresAfter`` (ms) to sign for ``action``: short for a risk increase, longer for exits."""
+    def expires_after_for(self, action: Mapping[str, Any], *, requested: Optional[int] = None) -> int:
+        """The ``expiresAfter`` (ms) to sign for ``action``: short for a risk increase, longer for exits.
+
+        ``requested`` is the caller's own deadline (the SDK client's
+        ``expires_after``, e.g. the funding bot's open deadline). It is
+        honoured when it is earlier than the signer's window, never to
+        extend it; one already passed refuses the action before anything is
+        signed or posted.
+        """
         from market_agent.execution.signer.policy import ActionRefused, classify_action
 
         try:
@@ -104,7 +111,13 @@ class RemoteSigner:
         except ActionRefused:
             risk_increasing = True
         window = self.max_validity_ms if risk_increasing else self.exit_validity_ms
-        return int(self._clock() * 1000) + window
+        now_ms = int(self._clock() * 1000)
+        expires_after = now_ms + window
+        if isinstance(requested, int) and not isinstance(requested, bool):
+            if requested <= now_ms:
+                raise RemoteSignerError("expired", f"the caller's deadline {requested} ms has already passed")
+            expires_after = min(expires_after, int(requested))
+        return expires_after
 
     def _request(self, message: Mapping[str, Any]) -> Dict[str, Any]:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -214,7 +227,9 @@ def gateway_exchange_class() -> type:
             if isinstance(self.wallet, RemoteSigner):
                 if signature != PLACEHOLDER_SIGNATURE:
                     raise RemoteSignerError("unexpected_signature", "a remote-signer action carried a local signature")
-                expires_after = self.wallet.expires_after_for(action)
+                expires_after = self.wallet.expires_after_for(action, requested=self.expires_after)
+                # Recorded before the post: a lost response is not judged before this has passed.
+                self.last_expires_after_ms = expires_after
                 signature = self.wallet.sign_l1_action(
                     action,
                     self.vault_address,
@@ -234,6 +249,8 @@ def gateway_exchange_class() -> type:
                     "expiresAfter": expires_after,
                 }
                 return self.post("/exchange", payload)
+            # Local signing: the SDK signed and posts its own expires_after (None: no expiry).
+            self.last_expires_after_ms = self.expires_after
             return super()._post_action(action, signature, nonce)
 
     _exchange_class = GatewayExchange
