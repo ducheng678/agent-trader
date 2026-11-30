@@ -444,13 +444,14 @@ class SignerPolicy:
         limits = self.limits
         if limits is None:
             return self._refuse("policy_unavailable", f"risk limits unavailable: {self.limits_error}", classification)
-        if limits.symbol_allowlist:
-            for asset in classification.assets:
-                name = str(self.asset_names.get(asset, "") or "").strip().upper()
-                if not name:
-                    return self._refuse("symbol_unknown", f"asset {asset} is not known to the signer", classification)
-                if name not in limits.symbol_allowlist:
-                    return self._refuse("symbol_not_allowed", f"{name} is not in the symbol allowlist", classification)
+        for asset in classification.assets:
+            # An asset the signer cannot name is refused whether or not an
+            # allowlist is configured (asset names failed to load at start).
+            name = str(self.asset_names.get(asset, "") or "").strip().upper()
+            if not name:
+                return self._refuse("symbol_unknown", f"asset {asset} is not known to the signer", classification)
+            if limits.symbol_allowlist and name not in limits.symbol_allowlist:
+                return self._refuse("symbol_not_allowed", f"{name} is not in the symbol allowlist", classification)
         if limits.max_leverage > 0 and classification.leverage > limits.max_leverage:
             return self._refuse("leverage_limit", f"Leverage {classification.leverage} exceeds cap {limits.max_leverage}.",
                                 classification)

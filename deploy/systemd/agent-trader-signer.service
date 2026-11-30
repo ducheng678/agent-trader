@@ -77,6 +77,9 @@ Environment=HL_SIGNER_SOCKET_GROUP=agent-trader-sign
 # Signatures are time-bound: expiresAfter at most 5 s ahead for a risk
 # increase, 60 s for exits, stops and cancels (the trader uses the same
 # values; keep them equal on both units).
+# Builder dexes whose asset ids the signer names (the funding bot hedges
+# xyz:SKHX); an asset it cannot name is never signed for a risk increase.
+Environment=HL_SIGNER_PERP_DEXS=xyz
 Environment=HL_SIGNER_MAX_VALIDITY_SECONDS=5
 Environment=HL_SIGNER_EXIT_VALIDITY_SECONDS=60
 # Socket bounds: concurrent connections (more are refused at once), the

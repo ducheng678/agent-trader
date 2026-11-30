@@ -200,7 +200,8 @@ def test_unloadable_limits_refuse_risk_increases_only(short_dir):
 
 def test_signature_rate_backstop(short_dir):
     policy = SignerPolicy(limits=RiskLimits(max_risk_orders_per_minute=1), halt_switch=HaltSwitch(short_dir / "h.json"),
-                          is_mainnet=False, rate_multiplier=2, reference_price=REFERENCE.get)
+                          is_mainnet=False, rate_multiplier=2, reference_price=REFERENCE.get,
+                          asset_names={0: "BTC", 1: "ETH"})
     common = {"vault_address": None, "expires_after": _exp(), "is_mainnet": False}
     decisions = [policy.check(_order_action(reduce_only=False), nonce=_now_ms(), **common).code for _ in range(3)]
     assert decisions == ["allowed", "allowed", "signature_rate_limit"]
@@ -228,7 +229,7 @@ def test_unjournaled_risk_increase_is_not_signed_but_exits_are(short_dir):
     daemon = SignerDaemon(
         wallet=eth_account.Account.create(),
         policy=SignerPolicy(limits=RiskLimits(), halt_switch=HaltSwitch(short_dir / "h.json"), is_mainnet=False,
-                            reference_price=REFERENCE.get),
+                            reference_price=REFERENCE.get, asset_names={0: "BTC", 1: "ETH"}),
         socket_path=short_dir / "x.sock", journal=BrokenJournal(), journal_required=True,  # type: ignore[arg-type]
     )
     request = {"op": "sign_l1_action", "vault_address": None, "nonce": _now_ms(), "expires_after": _exp(), "is_mainnet": False}

@@ -337,10 +337,16 @@ def test_build_from_env_survives_unreachable_asset_names(short_dir, monkeypatch)
         raise ConnectionError("no network")
 
     monkeypatch.setattr(reference.InfoMids, "asset_names", offline)
+    # Fully offline: even a reachable price source must not let an unnamed asset through.
+    monkeypatch.setattr(reference.ReferencePrices, "price", lambda self, asset: 100.0)
     daemon = build_from_env(_signer_env(short_dir, ORDER_JOURNAL_ENABLED="false"))
     assert daemon._journal is None
-    # No asset names: a risk increase cannot be resolved and is refused.
-    assert daemon.handle(_request(_order_action(reduce_only=False)), peer_uid=None)["ok"] is False
+    # No asset names: a risk increase cannot be resolved and is refused,
+    # with or without a symbol allowlist.
+    reply = daemon.handle(_request(_order_action(reduce_only=False)), peer_uid=None)
+    assert reply["ok"] is False and "not known to the signer" in str(reply)
+    # Exits still sign without asset names.
+    assert daemon.handle(_request(_order_action(reduce_only=True)), peer_uid=None)["ok"] is True
 
 
 @pytest.mark.parametrize("name", ["HL_SIGNER_MAX_CONNECTIONS", "HL_SIGNER_REQUEST_DEADLINE_SECONDS",

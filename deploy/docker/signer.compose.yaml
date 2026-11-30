@@ -46,6 +46,9 @@ services:
       # The trader's uid (the image's APP_UID). Never empty: the signer
       # would then refuse every trader request.
       HL_SIGNER_ALLOWED_UIDS: "${APP_UID:-10001}"
+      # Builder dexes whose asset ids the signer names (the funding bot hedges
+      # xyz:SKHX); an asset it cannot name is never signed for a risk increase.
+      HL_SIGNER_PERP_DEXS: xyz
       HL_SIGNER_MAX_VALIDITY_SECONDS: "5"
       HL_SIGNER_EXIT_VALIDITY_SECONDS: "60"
       HL_SIGNER_ALLOW_DEADMAN_REMOVAL: "false"

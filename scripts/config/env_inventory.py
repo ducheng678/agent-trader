@@ -537,7 +537,7 @@ PURPOSES: Dict[str, str] = {
     "HL_SIGNER_SOCKET_MODE": "Signer socket mode: 0600 (same user) or 0660 with HL_SIGNER_SOCKET_GROUP.",
     "HL_SIGNER_SOCKET_GROUP": "Group of the signer socket when its mode is 0660 (the trader user is a member).",
     "HL_SIGNER_ALLOWED_UIDS": "Comma-separated peer uids (SO_PEERCRED) the signer accepts besides its own.",
-    "HL_SIGNER_PERP_DEXS": "Builder perp dexes whose asset ids the signer resolves for the symbol allowlist.",
+    "HL_SIGNER_PERP_DEXS": "Builder perp dexes whose asset ids the signer names; a risk increase on an asset it cannot name is refused.",
     "HL_SIGNER_RATE_MULTIPLIER": "Signer backstop: risk-increasing signatures per minute = RISK orders/min cap x this.",
     "HL_SIGNER_MAX_NONCE_SKEW_MS": "The signer refuses actions whose nonce is further than this from its clock.",
     "HL_SIGNER_TIMEOUT_SECONDS": "Trader-side timeout of one request to the signer daemon.",
