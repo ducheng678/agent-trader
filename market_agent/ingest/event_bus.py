@@ -527,6 +527,9 @@ def redis_client_from_env(env: Optional[Mapping[str, str]] = None) -> Any:
         import redis
     except ImportError as error:  # pragma: no cover - redis is a locked dependency
         raise EventBusError("EVENT_BUS_BACKEND=redis needs the redis package") from error
+    from market_agent.execution.key_custody import redis_url_with_credentials
+
+    url = redis_url_with_credentials(url, source)
     client = redis.Redis.from_url(url, socket_timeout=5.0, socket_connect_timeout=5.0)
     try:
         client.ping()

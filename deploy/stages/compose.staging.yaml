@@ -61,6 +61,8 @@ x-staging-env: &staging-env
   ORDER_JOURNAL_SHIP_DIR: /app/journal-ship
   EVENTS_SIGNING_KEY_FILE: /run/secrets/events_signing_key
   EVENT_BUS_BACKEND: redis
+  EVENT_BUS_REDIS_STREAM: agent-trader:events
+  EVENT_BUS_REDIS_URL: redis://redis:6379/0
   MARKET_AGENT_HARNESS_EVENT_STORE_BACKEND: postgres
   # Names the signer's journal (signer-state volume); only the
   # signer-journal-ship service, running as the signer user, reads it.
@@ -131,7 +133,14 @@ services:
   watchers:
     environment:
       <<: *staging-env
-    secrets: *app-secrets
+      REDIS_USERNAME: watchers
+      REDIS_PASSWORD_FILE: /run/secrets/redis_watchers_password
+    secrets:
+      - order_journal_key
+      - events_signing_key
+      - security_drill_key
+      - redis_watchers_password
+    networks: [default, internal]
     volumes:
       - safety:/app/safety
 
@@ -238,3 +247,5 @@ secrets:
     file: ./secrets/redis_backend_password
   redis_healthcheck_password:
     file: ./secrets/redis_healthcheck_password
+  redis_watchers_password:
+    file: ./secrets/redis_watchers_password

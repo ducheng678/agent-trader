@@ -75,6 +75,9 @@ class LeaseFenceCheck:
             import redis
         except ImportError:
             raise FenceConfigError("TRADER_LEASE_REDIS_URL is set but the redis package is not installed") from None
+        from market_agent.execution.key_custody import redis_url_with_credentials
+
+        url = redis_url_with_credentials(url, source)
         client = redis.Redis.from_url(url, socket_timeout=1.0, socket_connect_timeout=1.0, decode_responses=True)
         return cls(client, account_address=account, network=network)
 

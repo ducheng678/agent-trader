@@ -12,6 +12,12 @@ def _environment_value(name: str, default: str = "") -> str:
     return str(os.getenv(name, default) or default).strip()
 
 
+def _redis_url_value(name: str) -> str:
+    """The Redis URL with this process's ACL user and password file applied (REDIS_USERNAME, REDIS_PASSWORD_FILE)."""
+    from market_agent.execution.key_custody import redis_url_with_credentials
+
+    return redis_url_with_credentials(_environment_value(name))
+
 def _secret_value(name: str, file_name: str) -> str:
     """``name``, or the owner-only file ``file_name`` names (market_agent.execution.key_custody)."""
     from market_agent.execution.key_custody import SecretFileError, secret_from_environment
@@ -112,7 +118,7 @@ class BackendSettings:
     trace_query_limit: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_TRACE_QUERY_LIMIT", 100))
     workflow_metric_series_limit: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_METRIC_SERIES_LIMIT", 2048))
     tenant_id: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_TENANT_ID", "default"))
-    redis_url: str = field(default_factory=lambda: _environment_value("MARKET_AGENT_REDIS_URL"))
+    redis_url: str = field(default_factory=lambda: _redis_url_value("MARKET_AGENT_REDIS_URL"))
     postgres_dsn: str = field(default_factory=lambda: _secret_value("MARKET_AGENT_POSTGRES_DSN", "MARKET_AGENT_POSTGRES_DSN_FILE"))
     embedding_dimension: int = field(default_factory=lambda: _integer_value("MARKET_AGENT_EMBEDDING_DIMENSION", 1536))
     prompt_registry_path: Path = field(default_factory=lambda: Path(_environment_value("MARKET_AGENT_PROMPT_REGISTRY_PATH", "runtime/prompt_releases.sqlite3")))

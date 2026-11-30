@@ -387,21 +387,24 @@ shared safety state, so Redis is locked down (review 7):
 
 * **Auth, one ACL user per service, no default user.** Start from
   `deploy/docker/redis/users.acl.example` (users `trader`, `backend`,
-  `signer` read-only on the lease keys, `healthcheck`). Each process gets its
-  user in `REDIS_USERNAME` and the password from an owner-only file in
+  `watchers` append-only on the event stream, `signer` read-only on the
+  lease keys, `healthcheck`). Each process gets its user in
+  `REDIS_USERNAME` and the password from an owner-only file in
   `REDIS_PASSWORD_FILE` (the `*_FILE` rules of
   `market_agent/execution/key_custody.py`); `redis_url_with_credentials`
-  adds them to `TRADER_LEASE_REDIS_URL` for the lease, the shared safety
-  state and the funding gateway. The signer, the event bus and the backend's
-  `MARKET_AGENT_REDIS_URL` do not read `REDIS_PASSWORD_FILE` yet: give them
-  the URL with their user and password from a root-owned secrets env file
-  (`signer.secrets.env`, `backend.secrets.env`).
+  adds them to every Redis URL the process opens: the lease, the shared
+  safety state, the funding gateway, the event bus (`EVENT_BUS_REDIS_URL`),
+  the rate limits and the backend (`MARKET_AGENT_REDIS_URL`), and the
+  signer's lease check. Do not put credentials in the URLs themselves (that
+  is refused when a password file is also set).
 * **TLS in production:** `rediss://...?ssl_ca_certs=<CA file>`; Redis
   listens on its TLS port only (`--port 0`), with a certificate whose SAN is
   the host name in the URL.
 * **A separate network.** Compose puts `redis` on the `internal` network
-  (`internal: true`, no route out) with the signer, trader and backend;
-  watchers, caddy and oauth2-proxy are not attached. On systemd hosts Redis
+  (`internal: true`, no route out) with the signer, trader and backend. The
+  watchers join it in staging and production to publish events, as the
+  `watchers` user that can only append to `agent-trader:events`; caddy and
+  oauth2-proxy are not attached. On systemd hosts Redis
   listens only on the private interface of the trading hosts, firewalled to
   them.
 * **Signed state.** The shared halt and guard state are HMAC-signed

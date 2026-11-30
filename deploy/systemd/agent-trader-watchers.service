@@ -26,6 +26,11 @@ Environment=LOG_FORMAT=json
 Environment=MPLCONFIGDIR=/tmp/matplotlib
 # Make sure no signing key reaches a process that parses untrusted web content.
 UnsetEnvironment=HL_SECRET_KEY HL_SECRET_KEY_FILE FUNDING_HEDGE_SECRET_KEY
+# REL-01: the watchers publish to the Redis event stream as the narrow
+# `watchers` ACL user (append to agent-trader:events only). Set here, after the
+# EnvironmentFile, so the trader's Redis user never reaches this process.
+Environment=REDIS_USERNAME=watchers
+Environment=REDIS_PASSWORD_FILE=/etc/agent-trader/keys/redis_watchers_password
 
 ExecStart=/opt/agent-trader/.venv/bin/python -u watch_free_sources_modular.py
 

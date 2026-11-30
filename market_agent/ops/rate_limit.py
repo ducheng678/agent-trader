@@ -319,6 +319,9 @@ def redis_store_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[Re
     try:
         import redis
 
+        from market_agent.execution.key_custody import redis_url_with_credentials
+
+        url = redis_url_with_credentials(url, source)
         client = redis.Redis.from_url(url, socket_timeout=0.25, socket_connect_timeout=0.25)
     except Exception as error:  # noqa: BLE001
         _logger.warning("rate limit Redis client unavailable (%s); using process-local buckets",

@@ -19,5 +19,9 @@ user backend on #<sha256 of the backend password> resetkeys ~* resetchannels &* 
 # The signer: reads the lease and the fencing token, nothing else.
 user signer on #<sha256 of the signer password> resetkeys %R~agent-trader:lease:* resetchannels -@all +get +select +ping
 
+# The watchers parse untrusted web content: they may only append events to
+# the stream and set or read its publish-dedup markers.
+user watchers on #<sha256 of the watchers password> resetkeys ~agent-trader:events ~agent-trader:events:published:* resetchannels -@all +xadd +get +set +select +ping
+
 # The container healthcheck.
 user healthcheck on #<sha256 of the healthcheck password> resetkeys resetchannels -@all +ping

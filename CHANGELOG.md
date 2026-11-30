@@ -20,6 +20,25 @@ Convention:
   renames that heading, then runs `python scripts/release/make_release.py`.
 - An entry is never edited after its release was promoted to staging.
 
+## [0.2.3] - 2026-11-30
+
+### Fixed
+
+- Every Redis client reads `REDIS_USERNAME` and `REDIS_PASSWORD_FILE`: the event bus, the rate limits, the backend and the signer's lease check (review 7 follow-up).
+- web_trade places a reduce-only stop after a fill and closes the position if it cannot; Reverse and leverage flows carry a stop (review 7, M6).
+- Event bus: the publish-dedup marker is set after a successful XADD; entries trimmed before delivery are detected and alerted (L3).
+
+### Security
+
+- web_trade trusts the identity and client address only from `WEB_TRADE_TRUSTED_PROXIES` (L6).
+- Strict processes refuse a SQLite Harness store and a signing key id naming staging (M3).
+- Backups include the safety state, must be encrypted in strict mode, and the drill restores Postgres into a scratch database (L5).
+
+### Configuration
+
+- Production and staging: Redis event bus on `agent-trader:events`, the Postgres Harness store, signer-journal shipping by the signer user.
+- Watchers join the internal network in staging and production as the `watchers` Redis ACL user, which can only append to the event stream.
+
 ## [0.2.2] - 2026-11-30
 
 ### Security

@@ -182,9 +182,10 @@ secrets:
 
 networks:
   default:
-  # Redis (the lease, the shared halt and guard state) and the services that
-  # need it. internal: no route out, and caddy, oauth2-proxy and the watchers
-  # are not attached, so they cannot reach Redis.
+  # Redis (the lease, the shared halt and guard state, the event stream) and
+  # the services that need it. internal: no route out; caddy and oauth2-proxy
+  # are not attached. The watchers join it in the staging and production
+  # overlays with an ACL user that can only append to the event stream.
   internal:
     internal: true
 

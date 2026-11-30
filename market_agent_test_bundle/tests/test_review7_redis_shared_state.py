@@ -285,19 +285,34 @@ def _yaml(path: Path) -> Dict[str, Any]:
     return yaml.load(path.read_text(encoding="utf-8"), Loader=Loader)
 
 
-def test_redis_is_on_an_internal_network_the_edge_and_watchers_cannot_reach():
+def test_redis_is_on_an_internal_network_the_edge_cannot_reach():
     base = _yaml(ROOT / "deploy/docker/compose.yaml")
     assert base["networks"]["internal"]["internal"] is True
     assert base["services"]["redis"]["networks"] == ["internal"]
+    # Development (file event bus): the watchers stay off the internal network.
     assert "internal" not in base["services"]["watchers"]["networks"]
     for name in ("trader", "backend"):
         assert "internal" in base["services"][name]["networks"], name
     for overlay in ("deploy/docker/compose.production.yaml", "deploy/stages/compose.staging.yaml"):
         services = _yaml(ROOT / overlay)["services"]
         assert services["signer"]["networks"] == ["internal"], overlay
-        for name in ("caddy", "oauth2-proxy", "watchers"):
+        for name in ("caddy", "oauth2-proxy"):
             assert "internal" not in (services.get(name, {}).get("networks") or []), (overlay, name)
+        # REL-01: the watchers publish to the Redis event stream, as the
+        # narrow `watchers` ACL user (append to agent-trader:events only).
+        watchers = services["watchers"]
+        assert "internal" in watchers["networks"], overlay
+        assert watchers["environment"]["REDIS_USERNAME"] == "watchers", overlay
         assert "--aclfile" in services["redis"]["command"], overlay
+
+
+def test_the_watchers_acl_user_can_only_append_events():
+    acl = (ROOT / "deploy/docker/redis/users.acl.example").read_text(encoding="utf-8")
+    line = next(item for item in acl.splitlines() if item.startswith("user watchers "))
+    assert "~agent-trader:events " in line + " " and "~agent-trader:events:published:*" in line
+    assert "-@all" in line and "+xadd" in line
+    for forbidden in ("~*", "~agent-trader:*", "+del", "+@all", "+xreadgroup", "+eval"):
+        assert forbidden not in line.split(), forbidden
 
 
 def test_production_redis_is_tls_only_with_acl_users():
