@@ -40,6 +40,10 @@ tests:
         alertname: TraderRiskLoopErrors
         exp_alerts:
           - exp_labels: {severity: warning, team: trading, instance: "t:9310"}
+            exp_annotations:
+              summary: "Risk-thread ticks raised 24 times in 10 minutes"
+              description: "The risk thread keeps running, but its steps fail (REST errors, a bug). Read the trader log for scope=risk_loop."
+              runbook_url: "ops/runbooks/error-rate.md"
       - eval_time: 4m
         alertname: TraderRiskLoopRestarted
         exp_alerts: []
@@ -47,3 +51,7 @@ tests:
         alertname: TraderRiskLoopRestarted
         exp_alerts:
           - exp_labels: {severity: critical, team: trading, instance: "t:9310"}
+            exp_annotations:
+              summary: "The risk thread on t:9310 died and was restarted"
+              description: "A restart is automatic; repeated restarts mean the risk thread cannot run. Check the trader log."
+              runbook_url: "ops/runbooks/loop-stalled.md"

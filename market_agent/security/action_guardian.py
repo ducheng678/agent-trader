@@ -82,7 +82,7 @@ DEFAULT_GUARDIAN_MODE = "shadow"
 
 # --------------------------------------------------------------------------- text checks
 
-_ZERO_WIDTH_RE = re.compile("[​-‏⁠-⁤﻿­]")
+_ZERO_WIDTH_RE = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
 # Cyrillic and Greek letters that render like Latin ones. Mapping them back
 # lets the pattern rules see "Yоu аrе nоw" as "You are now".
 _HOMOGLYPHS = str.maketrans({

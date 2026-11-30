@@ -38,7 +38,7 @@
 #   redis_trader_password, redis_backend_password   the ACL users' passwords (owner 10001)
 #   redis_healthcheck_password                      owner 999
 #   signer.secrets.env                              TRADER_LEASE_REDIS_URL with the signer's ACL user (owner 10002)
-#   backend.secrets.env also holds MARKET_AGENT_REDIS_URL=rediss://backend:<password>@redis:6379/0?ssl_ca_certs=/run/secrets/redis_ca
+#   redis_backend_password, redis_watchers_password  the backend's and watchers' Redis ACL passwords
 # Non-secret placeholders: deploy/docker/.env.edge (copy .env.edge.example; git-ignored).
 
 x-prod-env: &prod-env
@@ -213,8 +213,11 @@ services:
       MARKET_AGENT_API_PORT: "8080"
       REDIS_USERNAME: backend
       REDIS_PASSWORD_FILE: /run/secrets/redis_backend_password
-      # The credentialed rediss:// URL comes from secrets/backend.secrets.env.
-      MARKET_AGENT_REDIS_URL: !reset null
+      # Credentials come from REDIS_USERNAME and REDIS_PASSWORD_FILE, never the URL.
+      MARKET_AGENT_REDIS_URL: rediss://redis:6379/0?ssl_ca_certs=/run/secrets/redis_ca
+      # Reset here as well as in x-prod-env: Compose versions differ on a
+      # reset tag inside a merged anchor.
+      MARKET_AGENT_POSTGRES_DSN: !reset null
     env_file: *app-env-files
     secrets:
       - order_journal_key

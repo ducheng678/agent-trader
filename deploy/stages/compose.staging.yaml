@@ -179,8 +179,9 @@ services:
       MARKET_AGENT_API_HOST: 0.0.0.0
       REDIS_USERNAME: backend
       REDIS_PASSWORD_FILE: /run/secrets/redis_backend_password
-      # The credentialed URL comes from secrets/backend.secrets.env.
-      MARKET_AGENT_REDIS_URL: !reset null
+      # Credentials come from REDIS_USERNAME and REDIS_PASSWORD_FILE, never the URL.
+      MARKET_AGENT_REDIS_URL: redis://redis:6379/0
+      MARKET_AGENT_POSTGRES_DSN: !reset null
     env_file:
       - path: ../../.env
         required: false

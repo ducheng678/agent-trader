@@ -168,7 +168,14 @@ threats:
     controls: [C-EVENT-INTAKE, C-SECURITY-VERDICT, C-RISK-GUARD]
     tests:
       - pytest:market_agent_test_bundle/tests/test_rel_01_event_intake.py
-      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_backend_selection_is_explicit
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_ack_only_after_processing
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_crash_before_ack_redelivers_exactly_once_to_another_consumer
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_finished_but_unacked_event_is_not_processed_twice
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_republished_event_is_deduplicated
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_poison_message_ends_in_dead_letter
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_bad_signature_and_malformed_entries_are_dead_lettered
+      - pytest:market_agent_test_bundle/tests/test_p7_bus_event_bus.py::test_watcher_publishes_through_the_bus_keeping_signature_and_dedup
       - pytest:market_agent_test_bundle/tests/test_security_contracts.py::test_missing_or_malformed_verdicts_block
       - pytest:market_agent_test_bundle/tests/test_execution_risk_guard.py
     gaps: ["SEC-01 signed events and authenticated bus writes"]
@@ -341,7 +348,9 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_agt07_memory_loop.py
       - pytest:market_agent_test_bundle/tests/test_agt08_knowledge.py
       - pytest:market_agent_test_bundle/tests/test_review5_memory_outcomes.py
-      - pytest:market_agent_test_bundle/tests/test_review5_memory_knowledge.py
+      - pytest:market_agent_test_bundle/tests/test_review5_memory_knowledge.py::test_backdated_as_of_fails_the_check_unless_historical
+      - pytest:market_agent_test_bundle/tests/test_review5_memory_knowledge.py::test_index_sets_availability_to_the_first_commit_for_point_in_time
+      - pytest:market_agent_test_bundle/tests/test_review5_memory_knowledge.py::test_fingerprint_does_not_stat_every_file
     gaps: ["SEC-05 Memory Warden"]
     owner: trading-security
     reviewed: 2026-11-28
@@ -1264,10 +1273,11 @@ threats:
       - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_deleting_the_shared_halt_key_is_not_a_resume
       - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_an_unsigned_resumed_record_keeps_every_halt
       - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_an_unsigned_guard_state_is_ignored_and_replaced
-      - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_the_acl_example_is_accepted_by_redis_and_enforced
+      - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_redis_is_on_an_internal_network_the_edge_cannot_reach
+      - pytest:market_agent_test_bundle/tests/test_review7_redis_shared_state.py::test_the_watchers_acl_user_can_only_append_events
+      - pytest:market_agent_test_bundle/tests/test_p7int_redis_credentials.py
     gaps:
       - "the login uid is only as good as pam_loginuid on the host: without it the real uid is used, which after sudo is the service user, so authentication fails closed"
-      - "the signer's lease check, the event bus and the backend's MARKET_AGENT_REDIS_URL do not read REDIS_PASSWORD_FILE yet; they take a credentialed URL from a root-owned secrets env file"
       - "the shared halt is read-modify-write without a Redis transaction; a lost cause is pushed again by the host that holds it at its next sync"
     owner: trading-security
     reviewed: 2026-11-30
