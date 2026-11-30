@@ -20,6 +20,18 @@ Convention:
   renames that heading, then runs `python scripts/release/make_release.py`.
 - An entry is never edited after its release was promoted to staging.
 
+## [0.2.2] - 2026-11-30
+
+### Security
+
+- Two-person halt resume authenticated by kernel login uid through a privileged helper; shared halt and guard state HMAC-signed; a deleted halt key no longer resumes (review 7, H3, M1).
+- Redis ACL users, password files and TLS; an internal network for Redis, signer, trader and backend.
+- Placeholder second approvers are refused; a release may approve earlier hashes it lists in `approves`.
+
+### Configuration
+
+- `security/policy/releases.json`: the funding-hedge live release lists the review3 hash it approves.
+
 ## [Unreleased]
 
 ## [0.2.1] - 2026-11-30
