@@ -1,6 +1,7 @@
 """Hyperliquid REST reader: market data, account state and position snapshots (read only)."""
 
 import base64
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +54,18 @@ def _cumulative_funding_fields(position: Dict[str, Any]) -> Dict[str, float]:
         for input_key, output_key in mapping.items()
         if input_key in raw
     }
+
+
+def _position_size(position: Dict[str, Any], coin: str) -> float:
+    """The signed size of an exchange position; raises when it is missing or not a finite number.
+
+    An unreadable size must never read as a flat position (callers would skip
+    it when flattening and leave it out of the exposure caps).
+    """
+    size = safe_float(position.get("szi"), None)
+    if size is None or not math.isfinite(size):
+        raise ValueError(f"Hyperliquid position {coin} has a malformed size: {position.get('szi')!r}")
+    return size
 
 
 class HyperliquidRestReader:
@@ -711,7 +724,7 @@ class HyperliquidRestReader:
                 coin = canonicalize_execution_symbol(position.get("coin") or "")
                 if not coin:
                     continue
-                szi = safe_float(position.get("szi", 0.0), 0.0) or 0.0
+                szi = _position_size(position, coin)
                 entry_px = safe_float(position.get("entryPx", 0.0), 0.0) or 0.0
                 mid = safe_float(mids.get(coin), None)
                 side = "flat"
@@ -867,7 +880,7 @@ class HyperliquidRestReader:
                     continue
                 if coin not in targets and dex_coin not in targets:
                     continue
-                szi = safe_float(position.get("szi", 0.0), 0.0) or 0.0
+                szi = _position_size(position, coin)
                 entry_px = safe_float(position.get("entryPx", 0.0), 0.0) or 0.0
                 side = "long" if szi > 0 else "short" if szi < 0 else "flat"
                 notional = abs(szi) * (selected_mid if selected_mid is not None else entry_px)
