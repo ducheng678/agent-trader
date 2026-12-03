@@ -1,6 +1,6 @@
 {
   "schema_version": "model-policy-v1",
-  "policy_version": "2026-11-29.3",
+  "policy_version": "2026-12-03.1",
   "notes": "AGT-10. The single source of model IDs, prices and effort settings. Prices are USD per 1M tokens (web search per 1K calls). An entry with verified false was not confirmed against the provider's documentation: platform.openai.com, openai.com and developers.openai.com were unreachable from the build environment (proxy 403) on 2026-11-29. Confirm every OpenAI entry on the provider's model and pricing pages, then set verified true with the date. Change this file only through review; the evaluation binding hashes it.",
   "providers": {
     "openai": {
@@ -135,7 +135,7 @@
       "provider": "anthropic",
       "capabilities": {"temperature": false},
       "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
-      "role": "evaluation judge, security reviewers, second-provider fallback candidate",
+      "role": "evaluation judge, security reviewers; Claude counterpart of gpt-5.6-sol, gpt-5.4 and gpt-5 (LLM_PROVIDER=anthropic: live decision model and governed sol tier)",
       "pinned": true,
       "pin_note": "Since the 4.6 generation Claude model IDs carry no date; the provider does not change the weights or configuration behind an existing ID (Model IDs and versioning page).",
       "pricing_usd_per_1m": {"standard": {"input": "4.00", "cached_input": "0.20", "cache_write": "5.00", "cache_write_1h": "8.00", "output": "20.00"}},
@@ -152,7 +152,7 @@
       "provider": "anthropic",
       "capabilities": {"temperature": false},
       "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
-      "role": "second-provider fallback candidate",
+      "role": "Claude counterpart of gpt-5.6-terra (LLM_PROVIDER=anthropic: governed terra tier)",
       "pinned": true,
       "pin_note": "Undated pinned ID (see claude-opus-5-5).",
       "pricing_usd_per_1m": {"standard": {"input": "2.00", "cached_input": "0.10", "cache_write": "2.50", "cache_write_1h": "4.00", "output": "10.00"}},
@@ -161,14 +161,15 @@
       "verified": true,
       "verification_note": "Fetched the pricing and models overview pages on 2026-11-29.",
       "effort": "high",
-      "effort_note": "Sent as output_config.effort; high is the model's default per the models overview (other levels not checked).",
+      "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+      "effort_note": "Sent as output_config.effort; high is the model's default per the models overview. The levels low..max are the Messages API's output_config.effort values (claude-api skill reference, error-codes and model pages, read 2026-12-03); not re-checked on the provider's site.",
       "rate_limits": {"requests_per_minute": 50, "tokens_per_minute": 30000, "max_concurrent": 2, "verified": false, "source": "REL-07 configured default, not a verified provider limit"}
     },
     "claude-haiku-5-5": {
       "provider": "anthropic",
       "capabilities": {"temperature": false},
       "capabilities_note": "The 5.5 family rejects sampling parameters (temperature); the adapter never sends them.",
-      "role": "second-provider fallback candidate for extraction-tier nodes",
+      "role": "Claude counterpart of gpt-5.6-luna, gpt-5.4-mini and gpt-5-mini (LLM_PROVIDER=anthropic: governed luna tier and live fallback for non-decision phases)",
       "pinned": true,
       "pin_note": "Undated pinned ID (see claude-opus-5-5).",
       "pricing_usd_per_1m": {
@@ -181,7 +182,8 @@
       "verified": true,
       "verification_note": "Fetched the pricing and models overview pages on 2026-11-29 (short: prompts up to 100,000 tokens).",
       "effort": "medium",
-      "effort_note": "Sent as output_config.effort; medium is the model's default per the effort page (other levels not checked).",
+      "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+      "effort_note": "Sent as output_config.effort; medium is the model's default per the effort page. The levels low..max are the Messages API's output_config.effort values (claude-api skill reference, read 2026-12-03); not re-checked on the provider's site.",
       "rate_limits": {"requests_per_minute": 50, "tokens_per_minute": 50000, "max_concurrent": 2, "verified": false, "source": "REL-07 configured default, not a verified provider limit"}
     }
   },
@@ -191,12 +193,49 @@
       "price_as_of": "2026-09-15",
       "price_source": "repository constant (market_agent/constants.py); OPENAI_WEB_SEARCH_TOOL_PRICE_PER_1K_USD overrides it",
       "verified": false
+    },
+    "anthropic_web_search": {
+      "tool_type": "web_search_20260209",
+      "price_usd_per_1k_calls": "10.00",
+      "price_as_of": "2026-12-03",
+      "price_source": "claude-api skill reference (shared/managed-agents-core.md: web searches at $10 per 1,000); https://platform.claude.com/docs/en/about-claude/pricing not re-fetched",
+      "verified": false,
+      "note": "Charged per search the response reports (usage.server_tool_use.web_search_requests, else one per web_search server_tool_use block). ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD overrides it."
+    }
+  },
+  "claude_equivalents": {
+    "note": "LLM_PROVIDER=anthropic (or LIVE_LLM_PROVIDER / WORKFLOW_LLM_PROVIDER for one path) serves every OpenAI path with the same-level Claude model below, through the official anthropic SDK (market_agent.claude_runtime, market_agent.workflow_claude_client). A Claude model changes decisions: in strict mode it serves only with signed evaluation reports for its own model IDs, exactly as the OpenAI models do. Refusal fallbacks to another model are never enabled.",
+    "models": {
+      "gpt-5.6-sol": "claude-opus-5-5",
+      "gpt-5.6-terra": "claude-sonnet-5-5",
+      "gpt-5.6-luna": "claude-haiku-5-5",
+      "gpt-5.4": "claude-opus-5-5",
+      "gpt-5.4-mini": "claude-haiku-5-5",
+      "gpt-5": "claude-opus-5-5",
+      "gpt-5-mini": "claude-haiku-5-5"
+    },
+    "effort_map": {"none": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"},
+    "effort_note": "The live engine's reasoning.effort (OPENAI_*_REASONING_EFFORT) maps to output_config.effort through effort_map; a level the model's policy entry does not list falls back to its policy effort. Thinking is never disabled (claude-opus-5-5 rejects it); no sampling parameters are sent.",
+    "max_tokens": 32000,
+    "max_tokens_note": "The OpenAI live path sends no max_output_tokens; the Messages API requires max_tokens. Adaptive thinking shares this budget. Requests above 16000 are streamed.",
+    "web_search": {
+      "tool_type": "web_search_20260209",
+      "max_uses": 5,
+      "allowed_domains_source": "market_agent.retrieval_rag.web_search_allowed_domains (security policy web_search.allowed_domains, else its code default)",
+      "note": "The OpenAI path filters citations to the allowlist after the call; the Claude path also restricts the search itself with allowed_domains. max_uses caps searches per request (the OpenAI tool has no equivalent cap)."
+    },
+    "embeddings": {
+      "provider": "local",
+      "model_version": "local-hash-embedding-v1",
+      "note": "Anthropic has no embeddings endpoint. With WORKFLOW_LLM_PROVIDER=anthropic the governed memory and semantic cache use the deterministic local hashing embedding (market_agent.knowledge.text.local_embedding), zero-padded to MARKET_AGENT_EMBEDDING_DIMENSION and stored under its own vector version, so it never matches an OpenAI vector. No third-party embedding provider is used."
     }
   },
   "workflow": {
     "pricing_version": "openai-standard-2026-08-01",
     "tiers": {"sol": "gpt-5.6-sol", "terra": "gpt-5.6-terra", "luna": "gpt-5.6-luna"},
     "embedding_model": "text-embedding-3-small",
+    "claude_tiers": {"sol": "claude-opus-5-5", "terra": "claude-sonnet-5-5", "luna": "claude-haiku-5-5"},
+    "claude_pricing_version": "anthropic-standard-2026-11-29",
     "fallback_tiers": ["terra", "luna"],
     "fallback_rule": "A tier listed here serves as a downgrade target only with a signed, release-eligible evaluation report for (workflow prompt digest, that tier's model ID); without one strict mode disables it."
   },
@@ -205,6 +244,7 @@
     "passive_model": "gpt-5.4",
     "fallback_model": "gpt-5.4-mini",
     "fallback_phases": ["market_news_context"],
+    "claude": {"active_model": "claude-opus-5-5", "passive_model": "claude-opus-5-5", "fallback_model": "claude-haiku-5-5"},
     "fallback_rule": "The fallback model serves only the listed phases, never the playbook decision, and in strict mode only with a signed, release-eligible evaluation report for (live prompt digest, fallback model ID)."
   },
   "rate_limits": {

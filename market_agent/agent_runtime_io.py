@@ -73,6 +73,8 @@ class AgentRuntimeIOMixin:
         print(f"[local_risk_tolerance_usd] {self.local_risk_tolerance_usd:.2f}")
         print(f"[local_no_change_close_fraction_tolerance] {self.local_no_change_close_fraction_tolerance:.4f}")
         print(f"[openai_reasoning_effort] active={self.engine.active_reasoning_effort} passive={self.engine.passive_reasoning_effort}")
+        print(f"[llm_provider] {getattr(self.engine, 'llm_provider', 'openai')} "
+              f"active_model={getattr(self.engine, 'active_model', '')} passive_model={getattr(self.engine, 'passive_model', '')}")
         print(f"[enable_active_query] {self.enable_active_query}")
         print(f"[enable_active_playbook] {self.enable_active_playbook}")
         print(f"[enable_active_auto_requery] {self.enable_active_auto_requery}")

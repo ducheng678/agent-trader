@@ -88,6 +88,13 @@ def classify_exception(error: BaseException, *, provider: str) -> ProviderError:
         return error
     status = getattr(error, "status_code", None) or getattr(getattr(error, "response", None), "status_code", None)
     name = type(error).__name__.lower()
+    # A 429 for an exhausted quota or spend cap (OpenAI ``insufficient_quota``,
+    # Anthropic ``enforced_spend_limit_reached``) cannot be cleared by a retry.
+    quota = {getattr(error, "code", None), getattr(error, "error_code", None)} & {
+        "insufficient_quota", "billing_hard_limit_reached", "enforced_spend_limit_reached"}
+    if quota:
+        return ProviderError(f"{provider} request failed: {type(error).__name__} (quota)", provider=provider,
+                             retryable=False)
     retryable = (
         isinstance(error, (TimeoutError, ConnectionError))
         or any(token in name for token in ("timeout", "connection", "ratelimit", "overloaded", "internalserver"))

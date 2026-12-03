@@ -766,6 +766,36 @@ def estimate_tokens(*texts: Any) -> int:
 GOVERNED_OUTPUT_TOKEN_CEILING = 4096
 
 
+def _innermost_with(client: Any, attribute: str) -> Any:
+    """The first of ``client`` and its ``.inner`` chain (budget, replay wrappers) that has ``attribute``."""
+    current = client
+    for _ in range(8):
+        if current is None:
+            return None
+        if getattr(type(current), attribute, None) is not None or attribute in getattr(current, "__dict__", {}):
+            return current
+        current = getattr(current, "inner", None)
+    return None
+
+
+def client_provider(client: Any, default: str = "openai") -> str:
+    """The provider a governed model client speaks (``provider_name`` of it or of what it wraps)."""
+    holder = _innermost_with(client, "provider_name")
+    return str(getattr(holder, "provider_name", "") or default) if holder is not None else default
+
+
+def client_model_id(client: Any, request: Any) -> str:
+    """The model ID ``client`` sends ``request`` to (``model_id_for``), else the request's own or tier model."""
+    holder = _innermost_with(client, "model_id_for")
+    if holder is not None:
+        try:
+            return str(holder.model_id_for(request))
+        except Exception:  # noqa: BLE001 - the tier name below still limits the call
+            pass
+    tier = getattr(getattr(request, "model_tier", None), "value", None) or ""
+    return str(getattr(request, "model_id", "") or (f"gpt-5.6-{tier}" if tier else "unknown"))
+
+
 def limited_invoke(inner: Any, request: Any, *, provider: str = "openai",
                    registry: Optional[RateLimitRegistry] = None,
                    output_tokens: int = GOVERNED_OUTPUT_TOKEN_CEILING) -> Any:
@@ -776,15 +806,18 @@ def limited_invoke(inner: Any, request: Any, *, provider: str = "openai",
     attempt is limited. The model ID is the request's ``model_id`` or its tier
     model (``gpt-5.6-<tier>``); the token projection is the rendered messages
     plus the output schema and an output ceiling. The wait never runs past the
-    request's ``deadline_epoch``. A refusal raises
+    request's ``deadline_epoch``. The provider and model are the client's
+    (``provider_name``, ``model_id_for``) when it names them (the Claude
+    client does). A refusal raises
     :class:`RateLimitExceededError` (status 429), which the driver's retry
     policy retries with backoff and its breaker counts.
     """
     registry = registry or default_registry()
     if not registry.enabled:
         return inner.invoke(request)
-    tier = getattr(getattr(request, "model_tier", None), "value", None) or ""
-    model = str(getattr(request, "model_id", "") or (f"gpt-5.6-{tier}" if tier else "unknown"))
+    # The Claude client (WORKFLOW_LLM_PROVIDER=anthropic) names its own provider and tier models.
+    provider = client_provider(inner, provider)
+    model = client_model_id(inner, request)
     messages = getattr(request, "messages", ()) or ()
     contents = [item[1] for item in messages if isinstance(item, (tuple, list)) and len(item) == 2]
     tokens = estimate_tokens(*contents, getattr(request, "output_schema_json", "")) + max(1, int(output_tokens))

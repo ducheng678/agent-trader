@@ -1283,10 +1283,18 @@ class BudgetedModelClient:
     def inner(self) -> Any:
         return self._inner
 
+    @property
+    def provider_name(self) -> str:
+        """The wrapped client's provider (``openai``, or ``anthropic`` for the Claude client)."""
+        return rate_limit.client_provider(self._inner)
+
     def invoke(self, request: Any) -> Any:
         tenant = self._tenant or current_tenant()
+        # The Claude client names the model a tier is served by; the OpenAI path keeps its label.
+        model = (rate_limit.client_model_id(self._inner, request) if self.provider_name != "openai"
+                 else str(getattr(request, "model_id", "") or getattr(request, "model_tier", "") or "unknown"))
         admission = admit_call(
-            model=str(getattr(request, "model_id", "") or getattr(request, "model_tier", "") or "unknown"),
+            model=model,
             tenant=tenant, path=self._path, agent=str(getattr(request, "output_schema_id", "") or ""),
             trace_id=str(getattr(request, "trace_id", "") or ""), request=None,
             projected_usd=float(getattr(request, "cost_limit_usd", 0.0) or 0.0))
@@ -1314,7 +1322,9 @@ class BudgetedModelClient:
 def wrap_governed_model_client(client: Any, *, tenant: Optional[str] = None) -> Any:
     """The one wiring line for a governed composition: budget admission plus replay recording.
 
-    ``model_client = wrap_governed_model_client(OpenAIModelClient(...))``. Recording
+    ``model_client = wrap_governed_model_client(OpenAIModelClient(...))`` (or
+    ``ClaudeModelClient(...)`` with ``WORKFLOW_LLM_PROVIDER=anthropic``: the same
+    admission, recording and rate limits, keyed by the Claude model). Recording
     is on when ``DECISION_REPLAY_CAPTURE_PATH`` is set (see :mod:`market_agent.ops.replay`).
     """
     from market_agent.ops.replay import capture

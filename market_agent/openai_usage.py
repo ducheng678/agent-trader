@@ -61,17 +61,54 @@ def _workflow_pricing_table() -> Mapping[str, Mapping[PricingBand, ModelPricing]
 WORKFLOW_MODEL_PRICING_USD_PER_1M: Mapping[str, Mapping[PricingBand, ModelPricing]] = _workflow_pricing_table()
 
 
+def _claude_workflow_pricing_table() -> Mapping[str, Mapping[PricingBand, ModelPricing]]:
+    """Prices of the governed tiers' Claude models (``workflow.claude_tiers``).
+
+    A model with ``short``/``long`` bands keeps them; a model with one
+    ``standard`` price (no long-context surcharge) uses it for both bands.
+    ``cache_write`` is the 5-minute cache-write price.
+    """
+
+    policy = model_policy()
+    table: Dict[str, Mapping[PricingBand, ModelPricing]] = {}
+    for model_id in policy.workflow_claude_tiers.values():
+        entry = policy.model(model_id)
+        bands: Dict[PricingBand, ModelPricing] = {}
+        for band in ("short", "long"):
+            price = entry.pricing[band] if band in entry.pricing else entry.price("standard")
+            bands[band] = ModelPricing(price["input"], price["cached_input"], price["cache_write"], price["output"])
+        table[model_id] = MappingProxyType(bands)
+    return MappingProxyType(table)
+
+
+CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M: Mapping[str, Mapping[PricingBand, ModelPricing]] = (
+    _claude_workflow_pricing_table())
+
+
+def workflow_pricing_version_for(model: str) -> str:
+    """The pinned pricing version of a governed pricing model (OpenAI tier or Claude tier)."""
+    policy = model_policy()
+    if model in CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M:
+        return policy.workflow_claude_pricing_version
+    if model in WORKFLOW_MODEL_PRICING_USD_PER_1M:
+        return policy.workflow_pricing_version
+    raise ValueError("unknown workflow model")
+
+
 def _legacy_price(model_id: str) -> Dict[str, float]:
     price = model_policy().model(model_id).price("standard")
     return {name: float(price[name]) for name in ("input", "cached_input", "output")}
 
 
 def workflow_model_pricing(model: str, band: PricingBand) -> ModelPricing:
-    if not isinstance(model, str) or model not in WORKFLOW_MODEL_PRICING_USD_PER_1M:
+    if not isinstance(model, str) or (model not in WORKFLOW_MODEL_PRICING_USD_PER_1M
+                                      and model not in CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M):
         raise ValueError("unknown workflow model")
     if band not in {"short", "long"}:
         raise ValueError("workflow pricing band must be explicit")
-    return WORKFLOW_MODEL_PRICING_USD_PER_1M[model][band]
+    table = (CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M if model in CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M
+             else WORKFLOW_MODEL_PRICING_USD_PER_1M)
+    return table[model][band]
 
 
 def estimate_workflow_usage_cost(
@@ -91,11 +128,12 @@ def estimate_workflow_usage_cost(
         raise ValueError('web search tool price must be a non-negative finite decimal')
     pricing = workflow_model_pricing(model, band)
     uncached_input_tokens = usage.input_tokens - usage.cached_input_tokens
-    tool_price = (
-        get_openai_web_search_tool_price_usd_per_1k_decimal()
-        if web_search_tool_price_usd_per_1k is None
-        else web_search_tool_price_usd_per_1k
-    )
+    if web_search_tool_price_usd_per_1k is not None:
+        tool_price = web_search_tool_price_usd_per_1k
+    elif model in CLAUDE_WORKFLOW_MODEL_PRICING_USD_PER_1M:
+        tool_price = get_anthropic_web_search_tool_price_usd_per_1k_decimal()
+    else:
+        tool_price = get_openai_web_search_tool_price_usd_per_1k_decimal()
     return (
         Decimal(uncached_input_tokens) * pricing.input
         + Decimal(usage.cached_input_tokens) * pricing.cached_input
@@ -190,6 +228,24 @@ def get_openai_web_search_tool_price_usd_per_1k() -> float:
     return float(get_openai_web_search_tool_price_usd_per_1k_decimal())
 
 
+def get_anthropic_web_search_tool_price_usd_per_1k_decimal() -> Decimal:
+    """Anthropic web search per 1,000 searches (``tools.anthropic_web_search``; env override)."""
+    raw_price = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD",
+                          str(model_policy().anthropic_web_search_price_per_1k)).strip()
+    try:
+        price = Decimal(raw_price)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("web search tool price must be a non-negative finite decimal") from exc
+    if not price.is_finite() or price < 0:
+        raise ValueError("web search tool price must be a non-negative finite decimal")
+    return price
+
+
+def is_anthropic_model(model: str) -> bool:
+    entry = model_policy().models.get(str(model or "").strip())
+    return entry is not None and entry.provider == "anthropic"
+
+
 def _response_attr(value: Any, key: str, default: Any = None) -> Any:
     if value is None:
         return default
@@ -204,23 +260,44 @@ def extract_response_usage(response: Any) -> Dict[str, Any]:
         return {}
     input_details = _response_attr(usage, "input_tokens_details", {}) or {}
     output_details = _response_attr(usage, "output_tokens_details", {}) or {}
-    return {
+    extracted = {
         "input_tokens": int(_response_attr(usage, "input_tokens", 0) or 0),
         "cached_input_tokens": int(_response_attr(input_details, "cached_tokens", 0) or 0),
         "output_tokens": int(_response_attr(usage, "output_tokens", 0) or 0),
         "reasoning_tokens": int(_response_attr(output_details, "reasoning_tokens", 0) or 0),
         "total_tokens": int(_response_attr(usage, "total_tokens", 0) or 0),
     }
+    # Claude responses (market_agent.claude_runtime) also report prompt-cache writes,
+    # which are priced apart from uncached input.
+    cache_write = int(_response_attr(input_details, "cache_write_tokens", 0) or 0)
+    if cache_write:
+        extracted["cache_write_tokens"] = cache_write
+    return extracted
+
+
+def _is_claude_web_search_block(item: Any) -> bool:
+    """A Messages API ``server_tool_use`` block that ran the web search tool."""
+    return (str(_response_attr(item, "type", "") or "").strip() == "server_tool_use"
+            and str(_response_attr(item, "name", "") or "").strip() == "web_search")
+
+
+def _web_search_items(response: Any) -> List[Any]:
+    """Web search calls of a response: Responses-API ``web_search_call`` output items
+    (the shape both live runtimes return), or a raw Claude message's ``server_tool_use``
+    blocks named ``web_search``."""
+    output = _response_attr(response, "output", None)
+    if output:
+        return [item for item in output
+                if str(_response_attr(item, "type", "") or "").strip() == "web_search_call"
+                or _is_claude_web_search_block(item)]
+    content = _response_attr(response, "content", None)
+    if isinstance(content, (list, tuple)):
+        return [item for item in content if _is_claude_web_search_block(item)]
+    return []
 
 
 def count_web_search_tool_calls(response: Any) -> int:
-    output = _response_attr(response, "output", []) or []
-    count = 0
-    for item in output:
-        item_type = str(_response_attr(item, "type", "") or "").strip()
-        if item_type == "web_search_call":
-            count += 1
-    return count
+    return len(_web_search_items(response))
 
 
 def _response_to_primitive(value: Any) -> Any:
@@ -258,16 +335,20 @@ def _response_to_primitive(value: Any) -> Any:
 
 def extract_web_search_call_details(response: Any) -> List[Dict[str, Any]]:
     details: List[Dict[str, Any]] = []
-    output = _response_attr(response, "output", []) or []
-    for item in output:
+    for item in _web_search_items(response):
         item_type = str(_response_attr(item, "type", "") or "").strip()
-        if item_type != "web_search_call":
-            continue
         raw = _response_to_primitive(item)
+        if item_type == "server_tool_use":
+            # A raw Claude block: its input is the search action.
+            item_type = "web_search_call"
+            action = dict(raw.get("input") or {}) if isinstance(raw, dict) else {}
+            action.setdefault("type", "search")
+            raw = {"type": item_type, "id": str(_response_attr(item, "id", "") or ""), "status": "completed",
+                   "action": action}
         record: Dict[str, Any] = {
             "type": item_type,
             "id": str(_response_attr(item, "id", "") or ""),
-            "status": str(_response_attr(item, "status", "") or ""),
+            "status": str(_response_attr(item, "status", "") or (raw.get("status", "") if isinstance(raw, dict) else "")),
             "raw": raw,
         }
         for field in ("query", "search_query", "action", "queries"):
@@ -480,6 +561,9 @@ def estimate_openai_usage_cost(
 ) -> Dict[str, Any]:
     pricing = get_openai_model_pricing(model)
     normalized_images = normalize_image_input_context(image_input_context)
+    if not pricing and is_anthropic_model(model):
+        return estimate_anthropic_usage_cost(model=model, usage=usage, web_search_tool_calls=web_search_tool_calls,
+                                             normalized_images=normalized_images)
     if not pricing:
         return {
             "known": False,
@@ -523,6 +607,71 @@ def estimate_openai_usage_cost(
             "Search content tokens are treated as part of input token usage. "
             "This is an estimate based on OpenAI Responses usage fields and the current configured pricing table. "
             "If your exact model alias is not listed on OpenAI's public pricing page, the nearest configured family price is used unless you override it with env vars."
+        ),
+    }
+
+
+def estimate_anthropic_usage_cost(
+    *,
+    model: str,
+    usage: Dict[str, Any],
+    web_search_tool_calls: int = 0,
+    normalized_images: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """The live cost estimate of a Claude response, in :func:`estimate_openai_usage_cost`'s shape.
+
+    Tokens are priced from the model's policy entry (cache reads and 5-minute
+    cache writes at their own prices); web searches at
+    ``tools.anthropic_web_search``. ``usage['input_tokens']`` counts every
+    input token, cached and cache-written ones included.
+    """
+    entry = model_policy().model(model)
+    input_tokens = max(0, int(usage.get("input_tokens", 0) or 0))
+    cached = min(input_tokens, max(0, int(usage.get("cached_input_tokens", 0) or 0)))
+    cache_write = min(input_tokens - cached, max(0, int(usage.get("cache_write_tokens", 0) or 0)))
+    uncached = input_tokens - cached - cache_write
+    output_tokens = max(0, int(usage.get("output_tokens", 0) or 0))
+    threshold = int(entry.raw.get("long_context_threshold_tokens", 0) or 0)
+    if "standard" in entry.pricing:
+        band = "standard"
+    else:
+        band = "long" if threshold and input_tokens > threshold else "short"
+    prices = entry.price(band)
+    base = prices.get("input", Decimal("0"))
+    searches = max(0, int(web_search_tool_calls or 0))
+    search_price = get_anthropic_web_search_tool_price_usd_per_1k_decimal()
+    costs = {
+        "input_cost_usd": float(Decimal(uncached) * base / Decimal(1_000_000)),
+        "cached_input_cost_usd": float(Decimal(cached) * prices.get("cached_input", base) / Decimal(1_000_000)),
+        "cache_write_cost_usd": float(Decimal(cache_write) * prices.get("cache_write", base) / Decimal(1_000_000)),
+        "output_cost_usd": float(Decimal(output_tokens) * prices.get("output", Decimal("0")) / Decimal(1_000_000)),
+        "web_search_tool_cost_usd": float(Decimal(searches) * search_price / Decimal(1_000)),
+    }
+    total = sum(costs.values())
+    return {
+        "known": True,
+        "model": model,
+        "provider": "anthropic",
+        "pricing_usd_per_1m": {name: float(value) for name, value in prices.items()},
+        "pricing_band": band,
+        "usage": {
+            "input_tokens": input_tokens,
+            "cached_input_tokens": cached,
+            "cache_write_tokens": cache_write,
+            "uncached_input_tokens": uncached,
+            "output_tokens": output_tokens,
+            "reasoning_tokens": int(usage.get("reasoning_tokens", 0) or 0),
+            "total_tokens": int(usage.get("total_tokens", 0) or 0),
+        },
+        "web_search_tool_calls": searches,
+        "image_inputs": normalized_images if normalized_images is not None else normalize_image_input_context(None),
+        "web_search_tool_price_usd_per_1k": float(search_price),
+        "cost_breakdown_usd": costs,
+        "estimated_total_cost_usd": total,
+        "total_cost_usd": total,
+        "approximation_note": (
+            "Estimate from the Claude Messages usage fields (input, cache read, cache write, output tokens) and "
+            "config/model_policy.json prices; web searches at the policy's anthropic_web_search price."
         ),
     }
 

@@ -253,10 +253,18 @@ def rerun_decision(capture: Capture, *, shadow_rows: list[dict[str, Any]], journ
 
 
 class RecordedLegacyClient:
-    """Serves the legacy engine's recorded provider responses back in order, comparing each request."""
+    """Serves the legacy engine's recorded provider responses back in order, comparing each request.
+
+    It stands in for the live runtime of either provider: both runtimes
+    (:func:`market_agent.llm_runtime_factory.build_live_runtime`) return the
+    same response shape, and ``provider_name`` is the provider that served
+    the recording (older captures without one were OpenAI).
+    """
 
     def __init__(self, calls: Sequence[Mapping[str, Any]]) -> None:
         self._calls = list(calls)
+        providers = {str(call.get("provider") or "openai") for call in self._calls}
+        self.provider_name = providers.pop() if len(providers) == 1 else "openai"
         self._lock = threading.Lock()
         self.served = 0
         self.mismatches: list[str] = []
@@ -354,7 +362,16 @@ def rerun_legacy_decision(capture: Capture, *, shadow_rows: list[dict[str, Any]]
         result.missing.append("the legacy engine's recorded provider responses (legacy_model_call records)")
         return result
     client = RecordedLegacyClient(capture.legacy_calls)
-    result.provider = f"recorded legacy ({len(capture.legacy_calls)} provider responses)"
+    result.provider = f"recorded legacy ({len(capture.legacy_calls)} {client.provider_name} provider responses)"
+    try:
+        from market_agent.llm_provider import provider_for
+
+        active_provider = provider_for("live")
+    except Exception:  # noqa: BLE001 - the recorded provider still serves the rerun
+        active_provider = client.provider_name
+    if active_provider != client.provider_name:
+        result.notes.append(f"recorded with LLM provider {client.provider_name}; the live provider is now "
+                            f"{active_provider}")
     engine = _legacy_engine(record.get("engine") or {}, selector, client)
     inputs = dict(record["inputs"])
     result.ran = True

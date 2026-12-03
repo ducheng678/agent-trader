@@ -452,7 +452,7 @@ def scan(files: Iterable[Path], root: Path = REPO_ROOT) -> Inventory:
 GROUPS: List[Tuple[str, str]] = [
     ("exchange", "Exchange and execution (Hyperliquid)"),
     ("risk", "Risk guard, loss limits and position management"),
-    ("openai", "OpenAI / model routing"),
+    ("openai", "OpenAI / Anthropic model routing"),
     ("trader", "Trader loop, events and logs (unified_market_agent.py)"),
     ("watchers", "Watchers (watch_free_sources_modular.py and watchers/)"),
     ("proxy", "Proxy"),
@@ -478,6 +478,8 @@ def classify(name: str, files: Sequence[str]) -> str:
     if name.startswith(("RISK_", "TRADING_HALT", "MAX_PLANNED_LOSS", "MAX_TRADE_LOSS", "PLANNED_MAX_LOSS", "LOCAL_RISK", "LOCAL_SIZE", "LOCAL_NO_CHANGE")):
         return "risk"
     if name.startswith(("OPENAI_", "LLM_")) and not name.startswith("OPENAI_API_KEY_FILE"):
+        return "openai"
+    if name in {"LIVE_LLM_PROVIDER", "WORKFLOW_LLM_PROVIDER", "ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD"}:
         return "openai"
     if name.startswith(("HL_", "HYPERLIQUID_")) or name in {"ENABLE_LIVE_TRADING", "TRADE_SYMBOL"} or first.startswith(("market_agent/exchange.py", "market_agent/execution/")):
         return "exchange"
@@ -588,8 +590,18 @@ PURPOSES: Dict[str, str] = {
     "TRADER_STATUS_PORT": "Port of the trader's GET /healthz endpoint.",
     "WATCHER_STATUS_PORT": "Port of the watchers' GET /healthz endpoint.",
     "OPENAI_API_KEY": "OpenAI API key.",
-    "OPENAI_ACTIVE_MODEL": "Model for active (scheduled) planning queries.",
-    "OPENAI_PASSIVE_MODEL": "Model for passive (event-driven) queries.",
+    "LLM_PROVIDER": "Model provider of every LLM path: openai (default) or anthropic (same-level Claude models, config/model_policy.json claude_equivalents). Any other value fails at startup.",
+    "LIVE_LLM_PROVIDER": "Overrides LLM_PROVIDER for the trader's live engine: openai or anthropic.",
+    "WORKFLOW_LLM_PROVIDER": "Overrides LLM_PROVIDER for the governed workflow: openai or anthropic (Anthropic has no embeddings: local hashing embedding).",
+    "ANTHROPIC_API_KEY": "Anthropic API key (Claude: LLM_PROVIDER=anthropic, evaluation judge, security reviewers). Write it yourself; never commit it.",
+    "ANTHROPIC_AUTH_TOKEN": "Anthropic OAuth bearer token, an alternative to ANTHROPIC_API_KEY in the SDK credential chain.",
+    "ANTHROPIC_PROFILE": "Anthropic SDK credential profile name (alternative to ANTHROPIC_API_KEY).",
+    "ANTHROPIC_IDENTITY_TOKEN": "Anthropic workload identity federation token (alternative to ANTHROPIC_API_KEY).",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE": "File with the Anthropic workload identity federation token.",
+    "ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD": "Overrides the Anthropic web search price per 1,000 searches (model policy tools.anthropic_web_search).",
+    "OPENAI_ACTIVE_MODEL": "Model for active (scheduled) planning queries. With LLM_PROVIDER=anthropic it is mapped to its Claude equivalent (or name a Claude model).",
+    "OPENAI_PASSIVE_MODEL": "Model for passive (event-driven) queries. With LLM_PROVIDER=anthropic it is mapped to its Claude equivalent.",
+    "OPENAI_FALLBACK_MODEL": "Cheaper model for non-decision phases only (empty disables it). With LLM_PROVIDER=anthropic it is mapped to its Claude equivalent.",
     "OPENAI_REQUEST_TIMEOUT_SECONDS": "Default request timeout for model calls.",
     "OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS": "Request timeout for active model calls.",
     "OPENAI_PASSIVE_REQUEST_TIMEOUT_SECONDS": "Request timeout for passive model calls.",

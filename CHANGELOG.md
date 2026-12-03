@@ -20,6 +20,25 @@ Convention:
   renames that heading, then runs `python scripts/release/make_release.py`.
 - An entry is never edited after its release was promoted to staging.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- `LLM_PROVIDER=openai|anthropic` (default `openai`), with `LIVE_LLM_PROVIDER` and `WORKFLOW_LLM_PROVIDER` per path: every OpenAI path has a same-level Claude counterpart through the official `anthropic` SDK. The live engine runs on `market_agent/claude_runtime.py` (chosen by `market_agent/llm_runtime_factory.py`), the governed workflow on `market_agent/workflow_claude_client.py`. Unknown values, and a missing `ANTHROPIC_API_KEY` in strict mode, fail at startup.
+- Claude refusals and truncated answers are non-retryable logic failures: the decision is dropped and no entry is made. Server-side refusal fallbacks are never enabled.
+- Anthropic errors map into the live taxonomy and the governed retry policy (429 with `retry-after`, 529/5xx, connection and timeout transient; the spend-cap 429 and 400/401/403/404 persistent).
+- The `claude_provider_faults` chaos scenario.
+
+### Changed
+
+- With `WORKFLOW_LLM_PROVIDER=anthropic` the governed memory and semantic cache use the local hashing embedding (Anthropic has no embeddings endpoint), stored under its own vector version.
+- The live and governed evaluation gates and the fallback gate bind the active provider's model IDs.
+- The provider router's OpenAI and Anthropic adapters are symmetric (schema format, refusal, quota errors); the Anthropic adapter adapts JSON schemas for structured outputs.
+
+### Configuration
+
+- `config/model_policy.json` 2026-12-03.1: `claude_equivalents` (gpt-5.6-sol/gpt-5.4/gpt-5 to claude-opus-5-5, gpt-5.6-terra to claude-sonnet-5-5, gpt-5.6-luna/gpt-5.4-mini/gpt-5-mini to claude-haiku-5-5), `live.claude`, `workflow.claude_tiers`, the Anthropic web search price (unverified) and the Claude effort levels.
+
 ## [0.2.3] - 2026-11-30
 
 ### Fixed

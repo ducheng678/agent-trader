@@ -469,7 +469,32 @@ def report_refusals(report: Mapping[str, Any], prompt_release_hash: str, *, envi
         reasons.append("gate_not_passed")
     if gate.get("release_eligible") is not True:
         reasons.append("not_release_eligible")
+    reasons.extend(_governed_model_refusals(report))
     return reasons
+
+
+def _governed_model_refusals(report: Mapping[str, Any]) -> list[str]:
+    """With ``WORKFLOW_LLM_PROVIDER=anthropic`` (or ``LLM_PROVIDER``), the report must have evaluated the Claude tiers.
+
+    The Claude composition is new, so its reports must list every tier model
+    it serves in ``evaluated_model_ids`` (the production executor records
+    them). OpenAI reports keep the existing rule (the prompt digest binding,
+    and per-model coverage for fallback tiers in
+    :mod:`market_agent.providers.fallback`).
+    """
+    try:
+        from market_agent.llm_provider import ANTHROPIC, active_workflow_model_ids, provider_for
+
+        if provider_for("workflow") != ANTHROPIC:
+            return []
+        expected = set(active_workflow_model_ids().values())
+    except Exception:  # noqa: BLE001 - an unreadable provider setting refuses the report
+        return ["active_model_policy_unavailable"]
+    models = report.get("evaluated_model_ids")
+    listed = {item for item in models if isinstance(item, str)} if isinstance(models, list) else set()
+    if not expected <= listed:
+        return ["evaluated_model_ids_mismatch:" + ",".join(sorted(expected - listed))]
+    return []
 
 
 def find_passing_report(report_dir: str | Path, prompt_release_hash: str, *, environment: str = "production",
@@ -519,8 +544,10 @@ def live_report_refusals(report: Mapping[str, Any], bundle_digest: str, *, envir
     live model binding's hash and ``evaluated_model_ids`` must be exactly the
     live phases' model ids
     (:func:`market_agent.evaluation.live_harness.active_live_model_binding`,
-    the default for ``model_binding``: the model policy plus any
-    ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override).
+    the default for ``model_binding``: the model policy's models for the
+    active live provider, ``LLM_PROVIDER`` / ``LIVE_LLM_PROVIDER`` (with
+    ``anthropic``, the Claude model IDs), plus any ``OPENAI_ACTIVE_MODEL`` /
+    ``OPENAI_PASSIVE_MODEL`` override).
     """
 
     from market_agent.evaluation.factories import LIVE_PRODUCTION_FACTORY, executor_kind_for_factory
