@@ -37,35 +37,40 @@ Configuration comes from the environment; every variable is documented in
 
 ## How decisions are made
 
-Two decision paths exist:
-
 - **Live path** (default): `unified_market_agent.py` calls the single-prompt
   `DiscretionaryLLMEngine`.
 - **Governed workflow** (`market_agent/workflow_*`): parallel specialists under
   a Harness that signs every completed run. It runs as `shadow` beside the live
-  path, or decides when `DECISION_SOURCE=governed`, which needs a released
-  policy `convergence` section and a verified, unexpired intent per order
-  (`market_agent/convergence/`).
+  path, or decides when `DECISION_SOURCE=governed` (needs a released policy
+  `convergence` section and a verified, unexpired intent per order;
+  `market_agent/convergence/`).
 
-Model IDs, prices and effort settings live in `config/model_policy.json`.
-OpenAI decides by default; `LLM_PROVIDER=anthropic` (or `LIVE_LLM_PROVIDER` /
-`WORKFLOW_LLM_PROVIDER` for one path) serves every path with the same-level
-Claude model through the `anthropic` SDK, with `ANTHROPIC_API_KEY` in `.env`.
-Claude also serves the judge, sentinel adjudicator and guardian reviewer
-whatever the provider.
+Prompts are sealed release bundles in `prompts/`, promoted draft → shadow →
+canary → active only with a signed evaluation report
+([docs/prompt-releases.md](docs/prompt-releases.md)).
 
-| OpenAI model | Path | Claude equivalent |
+### LLM provider
+
+OpenAI is the default. To use Claude, add to `.env`:
+
+```env
+ANTHROPIC_API_KEY=...
+LLM_PROVIDER=anthropic   # or LIVE_LLM_PROVIDER / WORKFLOW_LLM_PROVIDER for one path
+```
+
+Every path then uses the same-level Claude model (`config/model_policy.json`,
+`claude_equivalents`):
+
+| Path | OpenAI | Claude |
 |---|---|---|
-| `gpt-5.4` | live active and passive decisions | `claude-opus-5-5` |
-| `gpt-5.4-mini` | live fallback (non-decision phases) | `claude-haiku-5-5` |
-| `gpt-5.6-sol` / `-terra` / `-luna` | governed tiers | `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5` |
-| `gpt-5` / `gpt-5-mini` | price lookups | `claude-opus-5-5` / `claude-haiku-5-5` |
-| `text-embedding-3-small` | governed memory, semantic cache | none: local hashing embedding (Anthropic has no embeddings endpoint) |
+| Live decisions | `gpt-5.4` | `claude-opus-5-5` |
+| Live fallback (non-decision phases) | `gpt-5.4-mini` | `claude-haiku-5-5` |
+| Governed tiers sol / terra / luna | `gpt-5.6-*` | `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5` |
+| Embeddings | `text-embedding-3-small` | local hashing embedding (Anthropic has no embeddings API) |
 
-A Claude model needs its own signed evaluation reports before it may serve in
-strict mode. Prompts are sealed release
-bundles in `prompts/`, promoted draft → shadow → canary → active only with a
-signed evaluation report ([docs/prompt-releases.md](docs/prompt-releases.md)).
+The judge, sentinel adjudicator and guardian reviewer always use Claude. In
+strict mode each model needs its own signed evaluation report, so run a
+real-model evaluation on Claude before trading with it.
 
 ## Safeguards
 
