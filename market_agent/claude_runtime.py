@@ -239,14 +239,6 @@ def build_request(create_kwargs: Mapping[str, Any], *, policy: Optional[ModelPol
     effort = claude_effort((create_kwargs.get("reasoning") or {}).get("effort"), entry, policy)
     if effort is not None:
         output_config["effort"] = effort
-    original_schema: Dict[str, Any] = {}
-    text_format = (create_kwargs.get("text") or {}).get("format")
-    if isinstance(text_format, Mapping) and text_format:
-        original_schema = dict(unwrap_format(text_format))
-        wire_schema, _removed = claude_output_schema(original_schema)
-        output_config["format"] = {"type": "json_schema", "schema": wire_schema}
-    if output_config:
-        request["output_config"] = output_config
     tools: List[Dict[str, Any]] = []
     for tool in list(create_kwargs.get("tools") or []):
         tool_type = str(_field(tool, "type", "") or "")
@@ -254,9 +246,59 @@ def build_request(create_kwargs: Mapping[str, Any], *, policy: Optional[ModelPol
             tools.append(web_search_tool(policy, allowed_domains))
         else:
             raise ValueError(f"tool type {tool_type!r} has no Claude counterpart in the live runtime")
+    original_schema: Dict[str, Any] = {}
+    text_format = (create_kwargs.get("text") or {}).get("format")
+    if isinstance(text_format, Mapping) and text_format:
+        original_schema = dict(unwrap_format(text_format))
+        wire_schema, _removed = claude_output_schema(original_schema)
+        if tools:
+            # Web search results always carry citations, and structured outputs
+            # reject citations (400). With web search the schema goes into the
+            # system prompt instead; the answer is parsed from the final text
+            # and validated against the full schema (fail closed) as usual.
+            instruction = (JSON_ANSWER_INSTRUCTION + json.dumps(wire_schema, sort_keys=True, separators=(",", ":")))
+            if isinstance(request.get("system"), list):
+                request["system"] = list(request["system"]) + [{"type": "text", "text": instruction}]
+            elif request.get("system"):
+                request["system"] = str(request["system"]) + "\n\n" + instruction
+            else:
+                request["system"] = instruction
+        else:
+            output_config["format"] = {"type": "json_schema", "schema": wire_schema}
+    if output_config:
+        request["output_config"] = output_config
     if tools:
         request["tools"] = tools
     return request, original_schema
+
+
+JSON_ANSWER_INSTRUCTION = (
+    "After any web searches, end your reply with one JSON object and nothing after it. "
+    "The JSON object must validate against this JSON Schema: "
+)
+
+
+def final_json_object(text: str) -> Any:
+    """The JSON value of ``text``, or of the last top-level JSON object in it (prose before it is ignored)."""
+    stripped = text.strip()
+    try:
+        return json.loads(stripped)
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    found: Any = None
+    index = stripped.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(stripped, index)
+        except ValueError:
+            index = stripped.find("{", index + 1)
+            continue
+        found = value
+        index = stripped.find("{", end)
+    if found is None:
+        raise ValueError("no JSON object in the answer")
+    return found
 
 
 # --------------------------------------------------------------------------- response mapping
@@ -422,13 +464,16 @@ class ClaudeMessagesRuntime:
                        if _field(block, "type") == "text")
         if original_schema:
             try:
-                parsed = json.loads(text)
+                parsed = final_json_object(text)
             except ValueError as error:
                 raise ClaudeOutputError("Claude structured output is not valid JSON", **context) from error
             problems = schema_violations(original_schema, parsed)
             if problems:
                 raise ClaudeOutputError("Claude structured output violates the schema: " + "; ".join(problems[:5]),
                                         **context)
+            # Callers parse output_text as the JSON answer: drop any prose
+            # (and citation text) the model wrote around it.
+            text = json.dumps(parsed, ensure_ascii=False)
         return LangChainResponse(
             id=response_id,
             model=response_model.strip(),
@@ -441,5 +486,5 @@ class ClaudeMessagesRuntime:
 __all__ = [
     "ClaudeMessagesRuntime", "ClaudeOutputError", "ClaudeRefusalError", "ClaudeTruncatedError",
     "MAX_PAUSE_CONTINUATIONS", "build_request", "claude_effort", "image_block", "to_claude_messages",
-    "web_search_output", "web_search_tool",
+    "web_search_output", "web_search_tool", "final_json_object", "JSON_ANSWER_INSTRUCTION",
 ]

@@ -283,3 +283,31 @@ def test_the_default_client_is_the_official_sdk_without_its_own_retries(monkeypa
     runtime = ClaudeMessagesRuntime()
     client = runtime._sdk(12.0)
     assert isinstance(client, anthropic.Anthropic) and built == [{"timeout": 12.0, "max_retries": 0}]
+
+
+def test_web_search_requests_carry_the_schema_in_the_prompt_not_output_config():
+    # Web search results always carry citations and structured outputs reject
+    # citations (400): with web search, the schema goes into the system prompt.
+    request, schema = build_request(_request(tools=[{"type": "web_search"}]))
+    assert "format" not in request.get("output_config", {})
+    assert request["output_config"]["effort"]
+    system_text = json.dumps(request["system"])
+    assert "JSON Schema" in system_text and "trigger_event_relevance" in system_text
+    assert schema  # still validated against the full schema
+    # Without web search, structured outputs are used as before.
+    plain, _ = build_request(_request())
+    assert plain["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_a_json_answer_after_cited_prose_is_extracted_and_validated():
+    prose = "Searches found the ETF flow report [1]. Final answer:\n" + json.dumps(JUDGE)
+    runtime, _client = _runtime([claude_message(text=prose, blocks=_search_blocks(), web_search_requests=2)])
+    response = runtime.create(timeout=5.0, **_request(tools=[{"type": "web_search"}]))
+    assert json.loads(response.output_text) == JUDGE
+
+
+def test_web_search_answer_without_valid_json_fails_closed():
+    runtime, _client = _runtime([claude_message(text="I could not decide.", blocks=_search_blocks(),
+                                                web_search_requests=2)])
+    with pytest.raises(ClaudeOutputError):
+        runtime.create(timeout=5.0, **_request(tools=[{"type": "web_search"}]))
