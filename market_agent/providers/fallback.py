@@ -258,10 +258,16 @@ class ProviderRouter:
 
 
 def default_adapters(*, anthropic_client: Any = None, openai_client: Any = None, timeout: float = 60.0,
-                     anthropic_api_key: str | None = None) -> dict[str, ProviderAdapter]:
-    """One adapter per policy provider; SDKs are imported only on first use."""
+                     anthropic_api_key: str | None = None,
+                     openai_api_key: str | None = None) -> dict[str, ProviderAdapter]:
+    """One adapter per policy provider, built the same way; SDKs are imported only on first use.
+
+    Each adapter takes an injected client (tests) or builds its official SDK
+    client with ``max_retries=0`` (the key argument, else the SDK's own
+    environment lookup: ``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY``).
+    """
     from market_agent.providers.anthropic_adapter import AnthropicAdapter
     from market_agent.providers.openai_adapter import OpenAIAdapter
 
     return {"anthropic": AnthropicAdapter(client=anthropic_client, api_key=anthropic_api_key, timeout=timeout),
-            "openai": OpenAIAdapter(client=openai_client, timeout=timeout)}
+            "openai": OpenAIAdapter(client=openai_client, api_key=openai_api_key, timeout=timeout)}

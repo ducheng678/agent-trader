@@ -125,7 +125,19 @@ def _audit_directory(audit_dir: Optional[str]) -> Path:
 
 
 def _production_application(directory: Path, audit_name: str) -> Any:
-    if not os.getenv("OPENAI_API_KEY", "").strip():
+    from market_agent.llm_provider import (
+        ANTHROPIC, LLMProviderConfigError, provider_credentials_present, provider_for,
+    )
+
+    try:
+        provider = provider_for("workflow")
+    except LLMProviderConfigError as error:
+        raise RunnerUnavailableError(str(error)) from error
+    if provider == ANTHROPIC:
+        if not provider_credentials_present(provider):
+            raise RunnerUnavailableError("ANTHROPIC_API_KEY is not set; the governed workflow (provider anthropic) "
+                                         "cannot run")
+    elif not os.getenv("OPENAI_API_KEY", "").strip():
         raise RunnerUnavailableError("OPENAI_API_KEY is not set; the governed workflow cannot run")
     from market_agent.backend.settings import BackendSettings
     from market_agent.workflow_audit import AuditStore, AuditWriter

@@ -236,20 +236,67 @@ def _provider_error_code(exc: BaseException) -> Optional[str]:
     return None
 
 
+# Anthropic error types (``error.type`` of an error body) of a failure without
+# an HTTP status (a stream ``error`` event): transient ones and the reason.
+_ANTHROPIC_TRANSIENT_TYPES = {
+    "overloaded_error": "server_error",
+    "api_error": "server_error",
+    "rate_limit_error": "rate_limit",
+    "timeout_error": "timeout",
+}
+# ``error.details.error_code`` of an Anthropic 429 that no retry can clear.
+_ANTHROPIC_QUOTA_CODES = frozenset({"enforced_spend_limit_reached"})
+
+
+def _anthropic_error_fields(exc: BaseException) -> Tuple[str, str]:
+    """``(error.type, error.details.error_code)`` of an ``anthropic`` SDK error, else ``("", "")``."""
+    if not any(klass.__module__.split(".")[0] == "anthropic" for klass in type(exc).__mro__):
+        return "", ""
+    error_type = getattr(exc, "type", None)
+    error_code = getattr(exc, "error_code", None)
+    body = getattr(exc, "body", None)
+    inner = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body
+    if isinstance(inner, dict):
+        if not isinstance(error_type, str):
+            error_type = inner.get("type")
+        details = inner.get("details")
+        if not isinstance(error_code, str) and isinstance(details, dict):
+            error_code = details.get("error_code")
+    return (error_type if isinstance(error_type, str) else "", error_code if isinstance(error_code, str) else "")
+
+
 def classify_provider_error(exc: BaseException) -> Tuple[str, str, Optional[float]]:
     """``(error_class, reason, retry_after_seconds)`` for one failed provider attempt.
 
     Duck-typed on status codes, provider error codes and class names, so it
-    works for the OpenAI SDK, httpx and LangChain wrappers without importing them.
+    works for the OpenAI SDK, the Anthropic SDK, httpx and LangChain wrappers
+    without importing them. Anthropic: ``RateLimitError`` (429) is transient
+    with its ``retry-after`` unless the 429 is the spend cap
+    (``enforced_spend_limit_reached``: persistent quota); 5xx and 529
+    ``OverloadedError`` are transient; ``APIConnectionError`` and
+    ``APITimeoutError`` are transient; 400/401/403/404 are persistent.
+    A Claude answer that cannot be used (refusal, truncation, schema
+    violation: :class:`market_agent.claude_runtime.ClaudeOutputError`) is a
+    logic failure named by its ``logic_reason``.
     """
     import concurrent.futures
     import socket
 
     if isinstance(exc, ProviderCircuitOpenError):
         return CIRCUIT_OPEN, "circuit_open", None
+    logic_reason = getattr(exc, "logic_reason", None)
+    if isinstance(exc, ValueError) and isinstance(logic_reason, str) and logic_reason:
+        return LOGIC, logic_reason, None
     names = {klass.__name__ for klass in type(exc).__mro__}
     retry_after = _retry_after_seconds(exc)
     status = _status_code(exc)
+    anthropic_type, anthropic_code = _anthropic_error_fields(exc)
+    if anthropic_code in _ANTHROPIC_QUOTA_CODES:
+        return PERSISTENT, "quota", None  # monthly spend cap: retrying cannot help
+    if status is None and anthropic_type and "APIConnectionError" not in names:
+        if anthropic_type in _ANTHROPIC_TRANSIENT_TYPES:
+            return TRANSIENT, _ANTHROPIC_TRANSIENT_TYPES[anthropic_type], retry_after
+        return PERSISTENT, "provider_error", None
     if "APIResponseValidationError" in names:
         # The SDK could not parse a response it received: not a transport fault.
         return LOGIC, "validation", None
@@ -442,6 +489,9 @@ class ToolCallingMixin:
             uniform = _random.uniform
         sleep = getattr(self, "retry_sleep", None) or time.sleep
         breaker = self._live_provider_breaker()
+        # The live runtime's provider (openai, or anthropic for the Claude runtime) labels
+        # the model.call span and selects the REL-07 rate-limit buckets.
+        provider = str(getattr(self.client, "provider_name", "") or "openai")
         quiet_success_log = phase in {"passive_event_judge"}
         call_started = time.monotonic()
         last_class, last_reason, last_message = PERSISTENT, "no_attempt", ""
@@ -477,7 +527,7 @@ class ToolCallingMixin:
             # OBS-02: one model.call span per attempt, in the bound event's trace.
             call_trace = contextlib.ExitStack()
             call_span = call_trace.enter_context(
-                tracing.model_call_span(provider="openai", model=model_label, phase=phase, attempt=attempt,
+                tracing.model_call_span(provider=provider, model=model_label, phase=phase, attempt=attempt,
                                         **{"market_agent.fallback_reason": fallback_reason})
             )
             try:
@@ -490,7 +540,7 @@ class ToolCallingMixin:
                 # REL-07: requests/tokens-per-minute buckets and the concurrency cap for this
                 # model; an empty bucket waits a bounded time, then raises a retryable 429.
                 with rate_limit.model_call(
-                    "openai", model_label, tokens=sum(budget_ledger.estimate_request_tokens(request_kwargs)),
+                    provider, model_label, tokens=sum(budget_ledger.estimate_request_tokens(request_kwargs)),
                 ):
                     response = workflow.run_single(invoke_once) if workflow is not None else invoke_once()
             except Exception as exc:
@@ -557,7 +607,8 @@ class ToolCallingMixin:
                 agent=phase, duration_seconds=time.monotonic() - call_started,
                 fallback_reason=fallback_reason,
             )
-            replay_capture.record_legacy_model_call(phase=phase, request_kwargs=request_kwargs, response=response)
+            replay_capture.record_legacy_model_call(phase=phase, request_kwargs=request_kwargs, response=response,
+                                                    provider=provider)
             return response
         raise LLMCallError(
             f"OpenAI {phase} failed before any attempt completed",

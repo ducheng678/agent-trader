@@ -104,6 +104,22 @@ def gate_live_model_overrides(prompt_digest: str) -> None:
         raise RuntimeError(refusal)
 
 
+def _live_models(policy: Any) -> Tuple[str, str]:
+    """``(active, passive)`` live models: the policy's for the live provider, or the
+    ``OPENAI_ACTIVE_MODEL`` / ``OPENAI_PASSIVE_MODEL`` override mapped to it."""
+    from market_agent.llm_provider import live_models
+
+    models = live_models(policy=policy)
+    return str(models["active_model"]), str(models["passive_model"])
+
+
+def _live_fallback_model(policy: Any) -> str:
+    """``OPENAI_FALLBACK_MODEL`` (or the policy's) for the live provider; "" disables it."""
+    from market_agent.llm_provider import live_fallback_model
+
+    return str(live_fallback_model(policy=policy) or "").strip()
+
+
 class DiscretionaryLLMEngine(
     ModelRoutingMixin,
     PromptContextMixin,
@@ -115,15 +131,25 @@ class DiscretionaryLLMEngine(
     RetrievalRAGMixin,
 ):
     def __init__(self):
-        api_key = (os.getenv("OPENAI_API_KEY", "") or "").strip()
-        if not api_key:
+        from market_agent.llm_provider import LLMProviderConfigError, OPENAI, provider_for
+
+        try:
+            # LLM_PROVIDER / LIVE_LLM_PROVIDER (openai by default); unknown values fail here.
+            self.llm_provider = provider_for("live")
+        except LLMProviderConfigError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if self.llm_provider == OPENAI and not (os.getenv("OPENAI_API_KEY", "") or "").strip():
             raise RuntimeError("OPENAI_API_KEY 未设置")
         try:
-            from market_agent.langchain_runtime import LangChainResponsesRuntime
+            from market_agent.llm_runtime_factory import build_live_runtime
             from market_agent.llm_workflow import LLMWorkflow
         except ImportError as exc:
             raise RuntimeError("Missing LangChain dependencies. Install: pip install -r requirements.txt") from exc
-        self.client = LangChainResponsesRuntime(api_key=api_key)
+        try:
+            # The one runtime factory: LangChainResponsesRuntime (openai) or ClaudeMessagesRuntime (anthropic).
+            self.client = build_live_runtime(self.llm_provider)
+        except LLMProviderConfigError as exc:
+            raise RuntimeError(str(exc)) from exc
         self.llm_workflow = LLMWorkflow()
         # AGT-09: the prompt release this engine serves (active, or canary per
         # trace). Strict mode refuses to start when its text does not match
@@ -143,7 +169,7 @@ class DiscretionaryLLMEngine(
         # serves only with an evaluation report for (prompt digest, model) in
         # strict mode.
         self.openai_fallback_model = gate_live_fallback_model(
-            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
+            _live_fallback_model(policy),
             self.live_prompt_selector.active.bundle_digest,
         )
         self.openai_fallback_phases = frozenset(
@@ -152,8 +178,7 @@ class DiscretionaryLLMEngine(
             if item.strip()
         )
         gate_live_model_overrides(self.live_prompt_selector.active.bundle_digest)
-        self.active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
-        self.passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
+        self.active_model, self.passive_model = _live_models(policy)
         self.prompt_cache_enabled = str(os.getenv("OPENAI_PROMPT_CACHE_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
         self.prompt_cache_key_prefix = str(os.getenv("OPENAI_PROMPT_CACHE_KEY_PREFIX", "market-agent") or "market-agent").strip()
         self.symbol = ""
@@ -214,13 +239,9 @@ class DiscretionaryLLMEngine(
         """
         selector = LivePromptSelector.from_env()
         policy = model_policy()
-        fallback = gate_live_fallback_model(
-            str(os.getenv("OPENAI_FALLBACK_MODEL", policy.live_fallback_model) or "").strip(),
-            selector.active.bundle_digest,
-        )
+        fallback = gate_live_fallback_model(_live_fallback_model(policy), selector.active.bundle_digest)
         gate_live_model_overrides(selector.active.bundle_digest)
-        active_model = os.getenv("OPENAI_ACTIVE_MODEL", str(policy.live["active_model"]))
-        passive_model = os.getenv("OPENAI_PASSIVE_MODEL", str(policy.live["passive_model"]))
+        active_model, passive_model = _live_models(policy)
         self.live_prompt_selector = selector
         self.openai_fallback_model = fallback
         self.active_model = active_model

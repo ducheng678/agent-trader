@@ -105,6 +105,7 @@ from market_agent.workflow_memory_retrieval import (
 )
 from market_agent.workflow_memory_result_writer import AcceptedOutcomeProof
 from market_agent.workflow_model_budget import WORKFLOW_PRICING_VERSION
+from market_agent.workflow_local_embedding import LocalSemanticEmbedder
 from market_agent.workflow_openai_client import OpenAIModelClient
 from market_agent.workflow_market_clock import MarketClock, WorkflowMarketClock
 from market_agent.workflow_observation import (
@@ -482,28 +483,35 @@ class ProductionWorkflowApplication:
             raise ValueError("production evaluation requires an active prompt authority")
         _pin, prompt_digest = _capture_workflow_prompt_pin(dependencies.prompt_release_manager)
         settings = dependencies.settings
+        from market_agent.llm_provider import OPENAI, provider_for
+
+        provider = provider_for("workflow")
+        served = workflow_tier_model_ids(settings, provider)
+        embedding_identity = (
+            (settings.embedding_model_id, settings.embedding_model_version, settings.embedding_vector_version)
+            if provider == OPENAI else LocalSemanticEmbedder(settings.embedding_dimension).identity
+        )
         model_policy = {
             "schema_version": "workflow-model-policy-v1",
             "model_ids": (
-                settings.workflow_sol_model_id,
-                settings.workflow_terra_model_id,
-                settings.workflow_luna_model_id,
+                served[DriverModelTier.SOL],
+                served[DriverModelTier.TERRA],
+                served[DriverModelTier.LUNA],
             ),
             "model_versions": (
                 settings.workflow_sol_model_version,
                 settings.workflow_terra_model_version,
                 settings.workflow_luna_model_version,
             ),
-            "embedding_identity": (
-                settings.embedding_model_id,
-                settings.embedding_model_version,
-                settings.embedding_vector_version,
-            ),
+            "embedding_identity": embedding_identity,
             "semantic_embedding_attempt_limit": dependencies.semantic_embedding_attempt_limit,
-            "pricing_version": WORKFLOW_PRICING_VERSION,
+            "pricing_version": (WORKFLOW_PRICING_VERSION if provider == OPENAI
+                                else active_model_policy().workflow_claude_pricing_version),
             # AGT-10: the versioned model policy file is part of what is evaluated.
             "model_policy_digest": active_model_policy().digest,
         }
+        if provider != OPENAI:
+            model_policy["provider"] = provider
         return EvaluationBinding(
             code_revision=self._evaluation_code_revision,
             prompt_release_hash=prompt_digest,
@@ -1021,6 +1029,22 @@ def _capture_workflow_prompt_pin(manager: Any, routing_key: str | None = None) -
     return pin, pin.release_digest
 
 
+def workflow_tier_model_ids(settings: BackendSettings, provider: str | None = None) -> dict[DriverModelTier, str]:
+    """``{tier: model ID}`` the governed workflow serves: the settings' pinned OpenAI tiers, or with
+    ``WORKFLOW_LLM_PROVIDER=anthropic`` (or ``LLM_PROVIDER``) their same-level Claude models
+    (``workflow.claude_tiers``). The fallback gate and the evaluation binding use these IDs, so a
+    Claude composition needs signed reports for the Claude model IDs."""
+    from market_agent.llm_provider import provider_for, workflow_model_id
+
+    provider = provider or provider_for("workflow")
+    configured = {
+        DriverModelTier.SOL: settings.workflow_sol_model_id,
+        DriverModelTier.TERRA: settings.workflow_terra_model_id,
+        DriverModelTier.LUNA: settings.workflow_luna_model_id,
+    }
+    return {tier: workflow_model_id(tier.value, provider, model_id) for tier, model_id in configured.items()}
+
+
 def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> tuple[DriverModelTier, ...]:
     """AGT-10: downgrade tiers whose model lacks an evaluation report for the active prompt digest.
 
@@ -1039,11 +1063,7 @@ def _ungated_fallback_tiers(settings: BackendSettings, prompt_manager: Any) -> t
     if not gate.strict:
         return ()
     _pin, digest = _capture_workflow_prompt_pin(prompt_manager)
-    model_ids = {
-        DriverModelTier.SOL: settings.workflow_sol_model_id,
-        DriverModelTier.TERRA: settings.workflow_terra_model_id,
-        DriverModelTier.LUNA: settings.workflow_luna_model_id,
-    }
+    model_ids = workflow_tier_model_ids(settings)
     disabled = []
     for name in active_model_policy().workflow_fallback_tiers:
         tier = DriverModelTier(name)
@@ -1069,11 +1089,7 @@ def _fallback_tier_gate(settings: BackendSettings, *, ttl_seconds: float = 60.0,
     gate = FallbackGate()
     if not gate.strict:
         return None
-    model_ids = {
-        DriverModelTier.SOL: settings.workflow_sol_model_id,
-        DriverModelTier.TERRA: settings.workflow_terra_model_id,
-        DriverModelTier.LUNA: settings.workflow_luna_model_id,
-    }
+    model_ids = workflow_tier_model_ids(settings)
     gated = frozenset(DriverModelTier(name) for name in active_model_policy().workflow_fallback_tiers)
     cache: dict[tuple[str, DriverModelTier], tuple[float, bool]] = {}
     lock = threading.Lock()
@@ -1121,9 +1137,21 @@ def _production_dependencies(
 ) -> ProductionDependencies:
     if not callable(completion_hook):
         raise TypeError("production completion hook must be host-owned and callable")
-    api_key = str(os.getenv("OPENAI_API_KEY", "") or "").strip()
-    if not api_key:
-        raise ConfigurationError("OPENAI_API_KEY is required for the production workflow")
+    from market_agent.llm_provider import (
+        ANTHROPIC, LLMProviderConfigError, OPENAI, provider_for, require_provider_credentials,
+    )
+
+    try:
+        # WORKFLOW_LLM_PROVIDER / LLM_PROVIDER (openai by default); unknown values fail here.
+        provider = provider_for("workflow")
+    except LLMProviderConfigError as error:
+        raise ConfigurationError(str(error)) from error
+    try:
+        api_key = require_provider_credentials(provider, path="workflow")
+    except LLMProviderConfigError as error:
+        if provider == OPENAI:
+            raise ConfigurationError("OPENAI_API_KEY is required for the production workflow") from error
+        raise ConfigurationError(str(error)) from error
     repository_root = Path(__file__).resolve().parents[1]
     prompt_manager = prompt_release_manager or default_prompt_manager(
         registry_path=settings.prompt_registry_path, git_root=repository_root)
@@ -1142,22 +1170,33 @@ def _production_dependencies(
     # is set. The tier -> model-ID map (AGT-10 model policy) and the fallback
     # tiers stay inside: every tier attempt the driver makes is admitted and
     # recorded on its own, so a fallback cannot bypass the budget.
-    model_client = budget_ledger.wrap_governed_model_client(OpenAIModelClient(
-        api_key=api_key,
-        clock=clock.now,
-        prompt_cache_prefix=settings.prompt_cache_namespace,
-        model_ids={
-            DriverModelTier.SOL: settings.workflow_sol_model_id,
-            DriverModelTier.TERRA: settings.workflow_terra_model_id,
-            DriverModelTier.LUNA: settings.workflow_luna_model_id,
-        },
-    ))
-    embedding_client = OpenAIEmbeddingClient(
-        api_key=api_key,
-        model_id=settings.embedding_model_id,
-        dimensions=settings.embedding_dimension,
-        clock=clock.now,
-    )
+    # WORKFLOW_LLM_PROVIDER=anthropic: the same-level Claude model per tier
+    # (ClaudeModelClient), wrapped the same way (budget, replay, rate limits).
+    tier_models = workflow_tier_model_ids(settings, provider)
+    provider_client: Any
+    if provider == ANTHROPIC:
+        from market_agent.workflow_claude_client import ClaudeModelClient
+
+        provider_client = ClaudeModelClient(
+            clock=clock.now, prompt_cache_prefix=settings.prompt_cache_namespace, model_ids=tier_models)
+    else:
+        provider_client = OpenAIModelClient(
+            api_key=api_key, clock=clock.now, prompt_cache_prefix=settings.prompt_cache_namespace,
+            model_ids=tier_models)
+    model_client = budget_ledger.wrap_governed_model_client(provider_client)
+    # Anthropic has no embeddings endpoint: memory retrieval takes the local
+    # path (no provider embedding) and the semantic cache embeds locally.
+    embedding_client: EmbeddingClient | None = None
+    local_embedder: LocalSemanticEmbedder | None = None
+    if provider == ANTHROPIC:
+        local_embedder = LocalSemanticEmbedder(settings.embedding_dimension)
+    else:
+        embedding_client = OpenAIEmbeddingClient(
+            api_key=api_key,
+            model_id=settings.embedding_model_id,
+            dimensions=settings.embedding_dimension,
+            clock=clock.now,
+        )
     schemas = (*output_schemas(), reflection_output_schema(), informational_output_schema())
     schema_versions = {
         DriverModelTier.SOL: settings.workflow_sol_model_version,
@@ -1176,7 +1215,7 @@ def _production_dependencies(
         # other threads, so it is captured here rather than read per call.
         run_model_client = governed_client_for_tenant(model_client, budget_ledger.current_tenant(tenant_id))
         embedding_allowance_lock = threading.Lock()
-        embedding_attempts_remaining = 1 if semantic_cache is not None else 0
+        embedding_attempts_remaining = 1 if semantic_cache is not None and embedding_client is not None else 0
 
         def cache_cancelled() -> bool:
             return bool((owner_fence is not None and owner_fence.is_lost()) or cancellation_check())
@@ -1198,13 +1237,22 @@ def _production_dependencies(
                 model_compatibility_key=schema_versions[invocation.allowed_model_tier],
                 category="validation",
                 expires_at=expiry,
-                vector_version=settings.embedding_vector_version,
-                model_version=settings.embedding_model_version,
+                vector_version=(local_embedder.vector_version if local_embedder is not None
+                                else settings.embedding_vector_version),
+                model_version=(local_embedder.model_version if local_embedder is not None
+                               else settings.embedding_model_version),
             )
             vector, cost = None, 0.0
+            if (local_embedder is not None and semantic_cache is not None
+                    and invocation.task_kind in {"extract", "validate", "validation"}
+                    and invocation.execution_node in {"dispatch", "recover"}):
+                text = canonical_json(invocation.user_payload)
+                if len(text.encode("utf-8")) <= 8192:
+                    return CacheRequest(metadata=metadata, vector=local_embedder.embed(text))
+                return CacheRequest(metadata=metadata)
             # AgentDriver excludes memory-bound invocations before this callback.
             # Cache safety/schema validation still governs every retrieved answer.
-            if (semantic_cache is not None
+            if (semantic_cache is not None and embedding_client is not None
                     and invocation.task_kind in {"extract", "validate", "validation"}
                     and invocation.execution_node in {"dispatch", "recover"}):
                 text = canonical_json(invocation.user_payload)
@@ -1268,7 +1316,7 @@ def _production_dependencies(
         trace_observability=trace_observability,
         result_store=result_store,
         local_knowledge_base=local_knowledge_base or LocalKnowledgeBase(),
-        semantic_embedding_attempt_limit=1 if semantic_cache is not None else 0,
+        semantic_embedding_attempt_limit=1 if semantic_cache is not None and embedding_client is not None else 0,
         # One host-owned durable saver shared by every run (keyed by workflow
         # id); without one each run gets its own in-memory saver.
         workflow_factory=(

@@ -47,9 +47,23 @@ Two decision paths exist:
   policy `convergence` section and a verified, unexpired intent per order
   (`market_agent/convergence/`).
 
-Model IDs, prices and effort settings live in `config/model_policy.json`
-(OpenAI decides; Anthropic Claude is the second provider for the judge,
-sentinel adjudicator and guardian reviewer). Prompts are sealed release
+Model IDs, prices and effort settings live in `config/model_policy.json`.
+OpenAI decides by default; `LLM_PROVIDER=anthropic` (or `LIVE_LLM_PROVIDER` /
+`WORKFLOW_LLM_PROVIDER` for one path) serves every path with the same-level
+Claude model through the `anthropic` SDK, with `ANTHROPIC_API_KEY` in `.env`.
+Claude also serves the judge, sentinel adjudicator and guardian reviewer
+whatever the provider.
+
+| OpenAI model | Path | Claude equivalent |
+|---|---|---|
+| `gpt-5.4` | live active and passive decisions | `claude-opus-5-5` |
+| `gpt-5.4-mini` | live fallback (non-decision phases) | `claude-haiku-5-5` |
+| `gpt-5.6-sol` / `-terra` / `-luna` | governed tiers | `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5` |
+| `gpt-5` / `gpt-5-mini` | price lookups | `claude-opus-5-5` / `claude-haiku-5-5` |
+| `text-embedding-3-small` | governed memory, semantic cache | none: local hashing embedding (Anthropic has no embeddings endpoint) |
+
+A Claude model needs its own signed evaluation reports before it may serve in
+strict mode. Prompts are sealed release
 bundles in `prompts/`, promoted draft → shadow → canary → active only with a
 signed evaluation report ([docs/prompt-releases.md](docs/prompt-releases.md)).
 

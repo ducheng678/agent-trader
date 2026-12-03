@@ -1,4 +1,12 @@
-"""OpenAI Responses API adapter (the existing provider)."""
+"""OpenAI Responses API adapter (the existing provider).
+
+Symmetric with :mod:`market_agent.providers.anthropic_adapter`: the policy's
+effort is sent when verified, ``temperature`` only to models that accept it,
+a JSON schema as a strict ``text.format`` (a bare schema is wrapped in the
+``json_schema`` envelope), a refusal raises a non-retryable
+:class:`ProviderError`, and output truncated at ``max_output_tokens`` raises
+:class:`MalformedOutputError` carrying the spent usage.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +20,25 @@ from market_agent.providers.base import (
     classify_exception,
 )
 from market_agent.providers.policy import ModelPolicy, model_policy
+
+
+def text_format(json_schema: Any) -> dict[str, Any]:
+    """A Responses-API ``text.format``: a format already in the envelope is kept, a bare schema is wrapped."""
+    schema = dict(json_schema)
+    if schema.get("type") == "json_schema" and isinstance(schema.get("schema"), dict):
+        return schema
+    return {"type": "json_schema", "name": "response", "strict": True, "schema": schema}
+
+
+def _refused(response: Any) -> bool:
+    """Whether a Responses-API answer is a refusal content item (``type: refusal``)."""
+    for item in list(getattr(response, "output", None) or []):
+        content = item.get("content") if isinstance(item, dict) else getattr(item, "content", None)
+        for part in list(content or []) if isinstance(content, (list, tuple)) else []:
+            kind = part.get("type") if isinstance(part, dict) else getattr(part, "type", None)
+            if kind == "refusal":
+                return True
+    return False
 
 
 class OpenAIAdapter:
@@ -62,7 +89,7 @@ class OpenAIAdapter:
         if sent_effort is not None:
             kwargs["reasoning"] = {"effort": sent_effort}
         if request.json_schema is not None:
-            kwargs["text"] = {"format": dict(request.json_schema)}
+            kwargs["text"] = {"format": text_format(request.json_schema)}
         try:
             response = self._sdk().responses.create(**kwargs)
         except Exception as error:  # noqa: BLE001 - classified for the caller
@@ -81,6 +108,8 @@ class OpenAIAdapter:
             sent_effort=sent_effort,
             stop_reason=str(incomplete or getattr(response, "status", "") or ""),
         )
+        if _refused(response):
+            raise ProviderError("openai model refused the request", provider=self.name, retryable=False)
         if incomplete == "max_output_tokens":
             raise MalformedOutputError(f"openai output truncated at max_output_tokens={request.max_output_tokens}",
                                        provider=self.name, response=result, truncated=True)

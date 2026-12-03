@@ -1,11 +1,17 @@
 """Anthropic Messages API adapter: the second provider for fallback and guarding (AGT-10).
 
-The ``anthropic`` package is optional and imported only when the adapter
-first makes a call without an injected client; it is not in
-``requirements.lock`` today, so a host that wants this provider installs it
-and sets ``ANTHROPIC_API_KEY``. :class:`HttpMessagesClient` is a stdlib
-stand-in for hosts without the SDK. The policy's effort is sent as
-``output_config.effort``, the documented Messages API parameter.
+The adapter calls the official ``anthropic`` SDK (pinned in
+``requirements.lock``): without an injected client it builds
+``anthropic.Anthropic(api_key=..., timeout=..., max_retries=0)``, which reads
+``ANTHROPIC_API_KEY`` (or the SDK credential chain) when no key is given.
+``client`` / ``client_factory`` stay injectable for tests;
+:class:`HttpMessagesClient` is a stdlib transport kept for injected
+``http_post`` seams (tests, hosts without the SDK). The policy's effort is
+sent as ``output_config.effort``, the documented Messages API parameter; a
+JSON schema goes in ``output_config.format``, adapted by
+:mod:`market_agent.claude_schema` (the same adaptation the live and governed
+Claude paths use). Thinking is never sent (Claude Opus 5.5 rejects disabling
+it) and no server-side refusal fallback is enabled.
 
 Request shape is driven by the policy entry: ``temperature`` is sent only
 when the entry's ``capabilities.temperature`` is not false (the 5.5 family
@@ -161,7 +167,10 @@ class AnthropicAdapter:
         if sent_effort is not None:
             output_config["effort"] = sent_effort
         if request.json_schema is not None:
-            output_config["format"] = {"type": "json_schema", "schema": dict(request.json_schema)}
+            from market_agent.claude_schema import claude_output_schema, unwrap_format
+
+            schema, _removed = claude_output_schema(unwrap_format(dict(request.json_schema)))
+            output_config["format"] = {"type": "json_schema", "schema": schema}
         if output_config:
             kwargs["output_config"] = output_config
         return kwargs, sent_effort
@@ -178,7 +187,7 @@ class AnthropicAdapter:
                                          sent_effort=sent_effort)
         if response.stop_reason == "refusal":
             raise ProviderError("anthropic model refused the request", provider=self.name, retryable=False)
-        if response.stop_reason == "max_tokens":
+        if response.stop_reason in {"max_tokens", "model_context_window_exceeded"}:
             raise MalformedOutputError(
                 f"anthropic output truncated at max_tokens={request.max_output_tokens}",
                 provider=self.name, response=response, truncated=True)

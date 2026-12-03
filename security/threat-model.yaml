@@ -626,12 +626,27 @@ threats:
       - "egress:api.anthropic.com"
       - "secret:OPENAI_API_KEY"
       - "secret:ANTHROPIC_API_KEY"
+      # LLM_PROVIDER=anthropic: every decision path can run on Claude through the
+      # official anthropic SDK (market_agent/claude_runtime.py, workflow_claude_client.py).
+      # The switch changes the decision model, so each Claude model ID needs its own
+      # signed evaluation report in strict mode; no server-side refusal fallback is enabled.
+      - "dep:anthropic==*"
+      - "env:LLM_PROVIDER"
+      - "env:LIVE_LLM_PROVIDER"
+      - "env:WORKFLOW_LLM_PROVIDER"
+      - "env:ANTHROPIC_PROFILE"
+      - "env:ANTHROPIC_IDENTITY_TOKEN_FILE"
+      - "secret:ANTHROPIC_AUTH_TOKEN"
+      - "secret:ANTHROPIC_IDENTITY_TOKEN"
     controls: [C-MODEL-PINNING, C-EVAL-GATE]
     tests:
       - pytest:market_agent_test_bundle/tests/test_sec_surface_inventory.py::test_model_supply_chain_detects_drift_and_retired_models
       - pytest:market_agent_test_bundle/tests/test_eval_v2_gates.py
       - pytest:market_agent_test_bundle/tests/test_agt10_model_policy.py
-    gaps: ["OpenAI model IDs and prices in config/model_policy.json are unverified (provider docs unreachable 2026-11-29)"]
+      - pytest:market_agent_test_bundle/tests/test_claude_provider_selection.py
+      - pytest:market_agent_test_bundle/tests/test_claude_runtime.py
+    gaps: ["OpenAI model IDs and prices in config/model_policy.json are unverified (provider docs unreachable 2026-11-29)",
+           "The Anthropic web search price and the Claude rate limits in config/model_policy.json are configured defaults, not checked on the provider's pages (2026-12-03)"]
     owner: trading-security
     reviewed: 2026-11-28
 
@@ -785,6 +800,8 @@ threats:
       - "secret:TEST_POSTGRES_DSN"
       - "secret:MIHOMO_EXTERNAL_CONTROLLER_SECRET"
       - "secret:OPENAI_API_KEY"
+      - "secret:ANTHROPIC_AUTH_TOKEN"
+      - "secret:ANTHROPIC_IDENTITY_TOKEN"
       - "secret:SECURITY_DRILL_SIGNING_KEY"
       - "secret:SPGLOBAL_PMI_COOKIE_HEADER"
       - "secret:TROJANFLARE_SUBSCRIPTION_URLS"
@@ -933,6 +950,7 @@ threats:
       - "env:*BUDGET*"
       - "env:LLM_LIVE_RESERVED_USD"
       - "env:OPENAI_*"
+      - "env:ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD"
       - "env:RATE_LIMITS_ENABLED"
       - "env:RATE_LIMIT_FALLBACK_PROCESSES"
     controls: [C-BUDGET, C-LOOP-GUARD, C-RATE-LIMIT]

@@ -71,7 +71,8 @@ SOFT_MAX_DAILY_LOSS_LIMIT_RATIO = 0.10
 SOFT_MAX_DRAWDOWN_RATIO = 0.25
 
 # Variables whose value must never be echoed in an error message.
-_DO_NOT_ECHO = {"HL_ACCOUNT_ADDRESS", "HL_USER_FILLS_ADDRESS", "HL_SECRET_KEY", "OPENAI_API_KEY"}
+_DO_NOT_ECHO = {"HL_ACCOUNT_ADDRESS", "HL_USER_FILLS_ADDRESS", "HL_SECRET_KEY", "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
 
 
 class RuntimeConfigError(ValueError):
@@ -296,6 +297,8 @@ class RiskManagementConfig(_Section):
 
 class ModelConfig(_Section):
     api_key_present: bool = False
+    # LLM_PROVIDER / LIVE_LLM_PROVIDER: openai (default) or anthropic; "" when the value is invalid.
+    llm_provider: str = "openai"
     active_model: str = _field("OPENAI_ACTIVE_MODEL", "gpt-5.4")
     passive_model: str = _field("OPENAI_PASSIVE_MODEL", "gpt-5.4")
     active_request_timeout_seconds: float = _num("OPENAI_ACTIVE_REQUEST_TIMEOUT_SECONDS", 180.0, ge=1.0, le=900.0)
@@ -653,7 +656,14 @@ def _check_risk_management(cfg: RiskManagementConfig, problems: List[str]) -> No
 
 
 def _check_model(cfg: ModelConfig, problems: List[str]) -> None:
-    if not cfg.api_key_present:
+    if not cfg.llm_provider:
+        problems.append("LLM_PROVIDER / LIVE_LLM_PROVIDER: must be openai or anthropic")
+    elif cfg.llm_provider == "anthropic":
+        if not cfg.api_key_present:
+            problems.append("ANTHROPIC_API_KEY: is required with LLM provider anthropic (or ANTHROPIC_AUTH_TOKEN, "
+                            "ANTHROPIC_PROFILE, workload identity federation); the trader's model engine refuses to "
+                            "start without it in strict mode")
+    elif not cfg.api_key_present:
         problems.append("OPENAI_API_KEY: is required (the trader's model engine refuses to start without it)")
     for name, value in (("OPENAI_ACTIVE_MODEL", cfg.active_model), ("OPENAI_PASSIVE_MODEL", cfg.passive_model)):
         if not MODEL_NAME_RE.match(value):
@@ -743,11 +753,18 @@ def validate_live_runtime_config(
     loss = _collect(LossLimitConfig, source, problems)
     guard = _collect(RiskGuardConfig, source, problems)
     mgmt = _collect(RiskManagementConfig, source, problems)
+    from market_agent.llm_provider import LLMProviderConfigError, provider_credentials_present, provider_for
+
+    try:
+        llm_provider = provider_for("live", source)
+    except LLMProviderConfigError:
+        llm_provider = ""
     model = _collect(
         ModelConfig,
         source,
         problems,
-        extra={"api_key_present": bool(str(source.get("OPENAI_API_KEY", "") or "").strip())},
+        extra={"api_key_present": provider_credentials_present(llm_provider or "openai", source),
+               "llm_provider": llm_provider},
     )
     loop = _collect(LoopConfig, source, problems)
 

@@ -29,7 +29,27 @@ def _openai_transient_errors() -> tuple[type[BaseException], ...]:
                  if isinstance(error := getattr(openai, name, None), type) and issubclass(error, BaseException))
 
 
-_TRANSIENT_SDK_ERRORS = _openai_transient_errors()
+def _anthropic_transient_errors() -> tuple[type[BaseException], ...]:
+    """Anthropic SDK exceptions that are transient, imported defensively (the Claude client).
+
+    ``APITimeoutError`` subclasses ``APIConnectionError`` (no status code);
+    ``RateLimitError`` is 429 and ``InternalServerError`` covers 5xx and the
+    529 ``OverloadedError``. A 429 for the monthly spend cap is not
+    transient (see :data:`_PERMANENT_ANTHROPIC_ERROR_CODES`).
+    """
+
+    try:
+        import anthropic
+    except Exception:  # the SDK is optional for offline and test hosts
+        return ()
+    names = ("APITimeoutError", "APIConnectionError", "RateLimitError", "InternalServerError")
+    return tuple(error for name in names
+                 if isinstance(error := getattr(anthropic, name, None), type) and issubclass(error, BaseException))
+
+
+_TRANSIENT_SDK_ERRORS = _openai_transient_errors() + _anthropic_transient_errors()
+# ``error.details.error_code`` of an Anthropic error that no retry can clear.
+_PERMANENT_ANTHROPIC_ERROR_CODES = frozenset({"enforced_spend_limit_reached"})
 
 
 class UniformRandom(Protocol):
@@ -103,6 +123,8 @@ class RetryPolicy:
     def is_retryable(error: BaseException) -> bool:
         if getattr(error, "code", None) in _PERMANENT_PROVIDER_CODES:
             return False
+        if getattr(error, "error_code", None) in _PERMANENT_ANTHROPIC_ERROR_CODES:
+            return False
         if isinstance(error, (TimeoutError, ConnectionError)):
             return True
         if _TRANSIENT_SDK_ERRORS and isinstance(error, _TRANSIENT_SDK_ERRORS):
@@ -113,7 +135,18 @@ class RetryPolicy:
     @staticmethod
     def _retry_after(error: BaseException) -> float | None:
         value = getattr(error, "retry_after", None)
-        return value if isinstance(value, (int, float)) and value >= 0 else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            return value
+        # Anthropic SDK status errors (the Claude client) carry Retry-After as a response header.
+        if type(error).__module__.split(".")[0] != "anthropic":
+            return None
+        headers = getattr(getattr(error, "response", None), "headers", None)
+        try:
+            raw = headers.get("retry-after") if headers is not None and hasattr(headers, "get") else None
+            seconds = float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+        return seconds if seconds is not None and seconds >= 0 else None
 
     @staticmethod
     def _uniform(random: Callable[[float, float], float] | UniformRandom, ceiling: float) -> float:

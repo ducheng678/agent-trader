@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from market_agent.openai_usage import (
     UsageTokens as PricedUsageTokens,
     estimate_workflow_usage_cost,
+    workflow_pricing_version_for,
 )
 from market_agent.workflow_embedding_client import (
     EMBEDDING_MODEL_ID,
@@ -107,6 +108,17 @@ UsageSource = ProviderSource | NonProviderSource | EmbeddingSource
 ModelTierName = Literal["luna", "terra", "sol"]
 
 
+def tier_pricing_model_ids(tier: str | None) -> frozenset[str]:
+    """The priced identities a governed tier may carry: ``gpt-5.6-<tier>`` and the
+    tier's Claude model (``workflow.claude_tiers``, WORKFLOW_LLM_PROVIDER=anthropic)."""
+    if tier is None:
+        return frozenset()
+    from market_agent.providers.policy import model_policy
+
+    claude = model_policy().workflow_claude_tiers.get(str(tier))
+    return frozenset({f"gpt-5.6-{tier}", *((claude,) if claude else ())})
+
+
 class AttemptUsage(ObservationModel):
     workflow_id: ShortText
     trace_id: ShortText
@@ -119,7 +131,8 @@ class AttemptUsage(ObservationModel):
     model_tier: ModelTierName | None
     pricing_version: ShortText
     pricing_model_id: Literal[
-        "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "text-embedding-3-small"
+        "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "text-embedding-3-small",
+        "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
     ] | None = None
     pricing_band: Literal["short", "long"] | None = None
     tokens: TokenUsage | None
@@ -158,11 +171,13 @@ class AttemptUsage(ObservationModel):
             self.pricing_model_id is None or self.pricing_band is None
         ):
             raise ValueError("provider attempts require pinned pricing identity")
-        if provider_source and self.pricing_model_id != f"gpt-5.6-{self.model_tier}":
+        if provider_source and self.pricing_model_id not in tier_pricing_model_ids(self.model_tier):
             raise ValueError("provider pricing model does not match model tier")
         if self.source == "provider_response" and self.tokens is None:
             raise ValueError("provider responses require verified token usage")
-        if self.source == "provider_response" and self.pricing_version != "openai-standard-2026-08-01":
+        if self.source == "provider_response" and (
+                self.pricing_model_id is None
+                or self.pricing_version != workflow_pricing_version_for(self.pricing_model_id)):
             raise ValueError("provider response pricing version is not pinned")
         if self.source == "provider_usage_unavailable" and self.tokens is not None:
             raise ValueError("unavailable provider usage cannot fabricate tokens")

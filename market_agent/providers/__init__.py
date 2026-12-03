@@ -11,4 +11,10 @@
   :mod:`market_agent.ops.budget_ledger` and records its spend; the security
   adjudicator, the action-guardian reviewer and the evaluation judge call
   models only this way.
+
+The decision paths choose their provider with ``LLM_PROVIDER``
+(:mod:`market_agent.llm_provider`): the live engine through
+:mod:`market_agent.llm_runtime_factory` (``LangChainResponsesRuntime`` or
+``ClaudeMessagesRuntime``), the governed workflow through
+``OpenAIModelClient`` or ``ClaudeModelClient``.
 """

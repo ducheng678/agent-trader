@@ -55,8 +55,11 @@ faults in ``task_input.faults`` are applied to the run's model calls in order;
 data faults cannot be applied to the live engine and make the case
 ``not_run``.
 
-The production factory uses the deployed OpenAI client
-(``LangChainResponsesRuntime``) and needs ``OPENAI_API_KEY`` and
+The production factory uses the deployed live runtime of the live provider
+(:func:`market_agent.llm_runtime_factory.build_live_runtime`:
+``LangChainResponsesRuntime`` with ``OPENAI_API_KEY``, or
+``ClaudeMessagesRuntime`` with ``LLM_PROVIDER``/``LIVE_LLM_PROVIDER=anthropic``
+and the Anthropic SDK credentials) and needs
 ``MARKET_AGENT_EVAL_CODE_REVISION``. The report binds the live bundle digest
 (``binding.prompt_release_hash``) and the model IDs that served the run
 (``evaluated_model_ids`` and ``binding.model_policy_hash``).
@@ -76,6 +79,7 @@ from threading import Lock
 from time import perf_counter
 from typing import Any, Union
 
+from market_agent.llm_provider import LIVE_MODEL_ENV
 from market_agent.workflow_eval_v2_dataset import EvaluationCaseV2
 from market_agent.workflow_eval_v2_executor import HOST_SOURCE_PREFIX, NodeOutput, StructuredObservation
 from market_agent.workflow_evaluation import EvaluationBinding
@@ -570,34 +574,30 @@ def live_model_policy_hash(active_model: str, passive_model: str, policy_digest:
     return sha256(f"live-model-policy-v1:{material}".encode("utf-8")).hexdigest()
 
 
-LIVE_MODEL_ENV = {"active_model": "OPENAI_ACTIVE_MODEL", "passive_model": "OPENAI_PASSIVE_MODEL"}
-
-
 def active_live_model_binding(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The live engine's model binding as deployed: what a live report must have evaluated (review 7 M5).
 
     ``active_model`` / ``passive_model`` are the models the trader serves the
-    live phases with (the model policy's, unless ``OPENAI_ACTIVE_MODEL`` /
-    ``OPENAI_PASSIVE_MODEL`` override them; ``overrides`` names those),
-    ``model_policy_hash`` is :func:`live_model_policy_hash` of them and the
-    policy digest, exactly what :func:`production_live_executor` binds in a
-    report.
+    live phases with: the model policy's for the live provider
+    (``LLM_PROVIDER`` / ``LIVE_LLM_PROVIDER``; with ``anthropic``, the Claude
+    equivalents in ``live.claude``), unless ``OPENAI_ACTIVE_MODEL`` /
+    ``OPENAI_PASSIVE_MODEL`` override them (mapped to the provider;
+    ``overrides`` names those). ``model_policy_hash`` is
+    :func:`live_model_policy_hash` of them and the policy digest, exactly what
+    :func:`production_live_executor` binds in a report, so a live report
+    binds the active provider's model IDs.
     """
 
+    from market_agent.llm_provider import live_models
     from market_agent.providers.policy import model_policy
 
     source = os.environ if environ is None else environ
     policy = model_policy()
-    models: dict[str, str] = {}
-    overrides: dict[str, str] = {}
-    for key, env_name in LIVE_MODEL_ENV.items():
-        configured = str(policy.live[key])
-        raw = source.get(env_name)
-        value = configured if raw is None else str(raw)
-        models[key] = value
-        if value != configured:
-            overrides[env_name] = value
+    resolved = live_models(source, policy)
+    models = {key: str(resolved[key]) for key in LIVE_MODEL_ENV}
+    overrides = dict(resolved["overrides"])
     return {
+        "provider": str(resolved["provider"]),
         "active_model": models["active_model"], "passive_model": models["passive_model"],
         "policy_digest": str(policy.digest),
         "model_policy_hash": live_model_policy_hash(models["active_model"], models["passive_model"], policy.digest),
@@ -640,12 +640,22 @@ def scripted_live_executor(options: Mapping[str, Any] | None = None) -> LiveEngi
 
 
 def production_live_executor(options: Mapping[str, Any] | None = None) -> LiveEngineCaseExecutor:
-    """Live engine + the deployed OpenAI Responses client (needs credentials and a code revision)."""
+    """Live engine + the deployed runtime of the live provider (needs credentials and a code revision).
+
+    ``LLM_PROVIDER`` / ``LIVE_LLM_PROVIDER`` choose OpenAI (``OPENAI_API_KEY``)
+    or Claude (``ANTHROPIC_API_KEY`` or the SDK credential chain); the report
+    binds the models that provider served. ``options['client']`` injects a
+    runtime client (tests).
+    """
 
     from market_agent.evaluation.factories import CODE_REVISION_ENV, ExecutorConfigurationError
+    from market_agent.llm_provider import ANTHROPIC, provider_credentials_present, provider_for
+    from market_agent.llm_runtime_factory import build_live_runtime
 
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    missing = [] if api_key else ["OPENAI_API_KEY"]
+    provider = provider_for("live")
+    injected = _option(options, "client", None)
+    missing = [] if injected is not None or provider_credentials_present(provider) else [
+        "ANTHROPIC_API_KEY" if provider == ANTHROPIC else "OPENAI_API_KEY"]
     revision = str(_option(options, "code_revision", "") or os.getenv(CODE_REVISION_ENV, "")).strip()
     if not revision:
         missing.append(CODE_REVISION_ENV)
@@ -653,12 +663,14 @@ def production_live_executor(options: Mapping[str, Any] | None = None) -> LiveEn
         raise ExecutorConfigurationError(
             "production_live_executor needs model credentials and a host attestation; missing: "
             + ", ".join(missing) + ". Use market_agent.evaluation.factories:scripted_live_executor offline.")
-    from market_agent.langchain_runtime import LangChainResponsesRuntime
+    runtime_options = {"client": injected} if injected is not None and provider == ANTHROPIC else {}
+    client = injected if injected is not None and provider != ANTHROPIC else build_live_runtime(
+        provider, strict=False, **runtime_options)
 
     bundle = load_evaluated_bundle(_option(options, "live_release", None))
     active, passive, policy_digest = _live_models()
     return LiveEngineCaseExecutor(
-        client=LangChainResponsesRuntime(api_key=api_key), bundle=bundle, executor_kind="production",
+        client=client, bundle=bundle, executor_kind="production",
         code_revision=revision, active_model=active, passive_model=passive,
         model_policy_hash=live_model_policy_hash(active, passive, policy_digest),
         evaluated_model_ids=(active, passive), max_attempts=3,

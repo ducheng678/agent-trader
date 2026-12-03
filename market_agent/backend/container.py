@@ -912,7 +912,13 @@ class BackendContainer:
             return "failed"
 
     def _probe_model_configuration(self) -> str:
-        api_key = str(os.getenv("OPENAI_API_KEY", "") or "").strip()
+        from market_agent.llm_provider import LLMProviderConfigError, provider_credentials_present, provider_for
+
+        try:
+            # The governed workflow's provider (WORKFLOW_LLM_PROVIDER / LLM_PROVIDER) and its credentials.
+            api_key = provider_credentials_present(provider_for("workflow"))
+        except LLMProviderConfigError:
+            return "failed"
         model_ids = (
             self.settings.workflow_sol_model_id,
             self.settings.workflow_terra_model_id,

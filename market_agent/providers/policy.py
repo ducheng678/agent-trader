@@ -105,6 +105,13 @@ class ModelPolicy:
     # REL-07: the top-level ``rate_limits`` block (burst fraction, default model
     # limits, fan-out caps, exchange weights). Configured defaults, unverified.
     rate_limits: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    # The same-level Claude counterpart of every OpenAI model (``claude_equivalents``)
+    # and the Claude settings of each path (LLM_PROVIDER=anthropic).
+    claude_equivalents: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    claude_settings: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    workflow_claude_tiers: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    workflow_claude_pricing_version: str = ""
+    anthropic_web_search_price_per_1k: Decimal = Decimal("0")
 
     def model(self, model_id: str) -> ModelEntry:
         try:
@@ -134,6 +141,33 @@ class ModelPolicy:
     @property
     def live_fallback_model(self) -> str:
         return str(self.live.get("fallback_model", "") or "")
+
+    def claude_equivalent(self, model_id: str) -> str:
+        """The same-level Claude model for ``model_id`` (a Claude model maps to itself).
+
+        Raises :class:`ModelPolicyError` for a model with no counterpart in
+        ``claude_equivalents.models``.
+        """
+        model_id = str(model_id or "").strip()
+        entry = self.models.get(model_id)
+        if entry is not None and entry.provider == "anthropic":
+            return model_id
+        try:
+            return self.claude_equivalents[model_id]
+        except KeyError as error:
+            raise ModelPolicyError(f"model {model_id!r} has no Claude equivalent in the model policy") from error
+
+    @property
+    def live_claude(self) -> Mapping[str, Any]:
+        """``live.claude``: the live engine's Claude models (active, passive, fallback)."""
+        value = self.live.get("claude") or {}
+        return value if isinstance(value, Mapping) else {}
+
+    def workflow_claude_model_id(self, tier: str) -> str:
+        try:
+            return self.workflow_claude_tiers[tier]
+        except KeyError as error:
+            raise ModelPolicyError(f"workflow tier {tier!r} has no Claude model in the model policy") from error
 
     @property
     def live_fallback_phases(self) -> tuple[str, ...]:
@@ -239,6 +273,22 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
     if embedding not in models:
         raise ModelPolicyError("workflow embedding model is not in the model policy")
     tool = ((content.get("tools") or {}).get("openai_web_search") or {})
+    anthropic_tool = ((content.get("tools") or {}).get("anthropic_web_search") or {})
+    equivalents, claude_settings = _claude_equivalents(content.get("claude_equivalents"), models)
+    claude_tiers = _claude_tiers(workflow, models)
+    live_claude = live.get("claude")
+    if live_claude is not None:
+        if not isinstance(live_claude, dict):
+            raise ModelPolicyError("live.claude must be an object")
+        for name in ("active_model", "passive_model", "fallback_model"):
+            value = live_claude.get(name)
+            if value and (value not in models or models[value].provider != "anthropic"):
+                raise ModelPolicyError(f"live.claude {name} must be an Anthropic model in the model policy")
+            if value and live.get(name) and equivalents.get(str(live[name])) not in (None, value):
+                raise ModelPolicyError(f"live.claude {name} is not the Claude equivalent of live {name}")
+    for tier, model_id in claude_tiers.items():
+        if equivalents.get(str(tiers.get(tier, ""))) not in (None, model_id):
+            raise ModelPolicyError(f"workflow.claude_tiers {tier} is not the Claude equivalent of its tier model")
     return ModelPolicy(
         path=path, digest=digest, policy_version=str(content.get("policy_version", "")),
         models=MappingProxyType(models), workflow_tiers=MappingProxyType(dict(tiers)),
@@ -248,7 +298,70 @@ def parse_policy(content: Mapping[str, Any], *, path: Path, digest: str) -> Mode
         security=MappingProxyType(dict(security)),
         web_search_price_per_1k=_decimal(tool.get("price_usd_per_1k_calls", "0"), "web search price"),
         rate_limits=MappingProxyType(dict(rate_limits)),
+        claude_equivalents=MappingProxyType(equivalents),
+        claude_settings=MappingProxyType(claude_settings),
+        workflow_claude_tiers=MappingProxyType(claude_tiers),
+        workflow_claude_pricing_version=str(workflow.get("claude_pricing_version", "") or ""),
+        anthropic_web_search_price_per_1k=_decimal(anthropic_tool.get("price_usd_per_1k_calls", "0"),
+                                                   "anthropic web search price"),
     )
+
+
+def _claude_equivalents(section: Any, models: Mapping[str, ModelEntry]) -> tuple[dict[str, str], dict[str, Any]]:
+    """``claude_equivalents``: every OpenAI chat model maps to an Anthropic model of the policy.
+
+    Absent section: no mapping (LLM_PROVIDER=anthropic then fails at startup).
+    """
+    if section is None:
+        return {}, {}
+    if not isinstance(section, dict):
+        raise ModelPolicyError("claude_equivalents must be an object")
+    mapping = section.get("models")
+    if not isinstance(mapping, dict) or not mapping:
+        raise ModelPolicyError("claude_equivalents.models must map OpenAI models to Claude models")
+    for source, target in mapping.items():
+        if source not in models or models[source].provider != "openai":
+            raise ModelPolicyError(f"claude_equivalents source {source} is not an OpenAI model of the policy")
+        if not isinstance(target, str) or target not in models or models[target].provider != "anthropic":
+            raise ModelPolicyError(f"claude_equivalents target for {source} is not an Anthropic model of the policy")
+    # Embedding models have no Claude counterpart (Anthropic has no embeddings
+    # endpoint): ``claude_equivalents.embeddings`` names the local fallback.
+    unmapped = sorted(model_id for model_id, entry in models.items()
+                      if entry.provider == "openai" and model_id not in mapping
+                      and not model_id.startswith("text-embedding"))
+    if unmapped:
+        raise ModelPolicyError(f"claude_equivalents has no Claude model for {', '.join(unmapped)}")
+    effort_map = section.get("effort_map", {})
+    if not isinstance(effort_map, dict) or any(value not in _EFFORTS for value in effort_map.values()):
+        raise ModelPolicyError("claude_equivalents.effort_map values must be Claude effort levels")
+    max_tokens = section.get("max_tokens", 16000)
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 128000:
+        raise ModelPolicyError("claude_equivalents.max_tokens must be an integer between 1 and 128000")
+    web_search = section.get("web_search", {})
+    if not isinstance(web_search, dict):
+        raise ModelPolicyError("claude_equivalents.web_search must be an object")
+    max_uses = web_search.get("max_uses", 5)
+    if isinstance(max_uses, bool) or not isinstance(max_uses, int) or not 1 <= max_uses <= 50:
+        raise ModelPolicyError("claude_equivalents.web_search.max_uses must be an integer between 1 and 50")
+    tool_type = web_search.get("tool_type", "web_search_20260209")
+    if not isinstance(tool_type, str) or not tool_type.startswith("web_search_"):
+        raise ModelPolicyError("claude_equivalents.web_search.tool_type must name a web_search tool version")
+    settings = {key: value for key, value in section.items() if key != "models"}
+    return dict(mapping), settings
+
+
+def _claude_tiers(workflow: Mapping[str, Any], models: Mapping[str, ModelEntry]) -> dict[str, str]:
+    tiers = workflow.get("claude_tiers")
+    if tiers is None:
+        return {}
+    if not isinstance(tiers, dict) or set(tiers) != {"sol", "terra", "luna"}:
+        raise ModelPolicyError("workflow.claude_tiers must map the sol, terra and luna tiers")
+    for tier, model_id in tiers.items():
+        if model_id not in models or models[model_id].provider != "anthropic":
+            raise ModelPolicyError(f"workflow.claude_tiers {tier} is not an Anthropic model of the policy")
+    if not str(workflow.get("claude_pricing_version", "") or "").strip():
+        raise ModelPolicyError("workflow.claude_tiers needs a claude_pricing_version")
+    return dict(tiers)
 
 
 def load_model_policy(path: Path | str | None = None) -> ModelPolicy:

@@ -193,7 +193,7 @@ def record_legacy_request(engine: Any, arguments: Mapping[str, Any], *, path: Op
 
 
 def record_legacy_model_call(*, phase: str, request_kwargs: Mapping[str, Any], response: Any,
-                             path: Optional[Path] = None) -> bool:
+                             path: Optional[Path] = None, provider: str = "openai") -> bool:
     """Hook at the legacy engine's provider call: the request it sent and the response. Never raises."""
     target = path or capture_path()
     if target is None:
@@ -203,6 +203,8 @@ def record_legacy_model_call(*, phase: str, request_kwargs: Mapping[str, Any], r
             "schema_version": CAPTURE_SCHEMA_VERSION, "kind": "legacy_model_call",
             "trace_id": _current_trace_id(), "phase": str(phase or ""),
             "model": str(request_kwargs.get("model", "") or getattr(response, "model", "") or ""),
+            # The live runtime's provider (openai, or anthropic for the Claude runtime).
+            "provider": str(provider or "openai"),
             "request": _compact(dict(request_kwargs)), "request_sha256": request_digest(request_kwargs),
             "response": _compact(response), "recorded_at": time.time(),
         })

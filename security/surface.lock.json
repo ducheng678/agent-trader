@@ -7,11 +7,11 @@
   "cron": 2,
   "dep": 133,
   "egress": 26,
-  "env": 601,
+  "env": 607,
   "model": 11,
   "order": 13,
   "route": 41,
-  "secret": 34,
+  "secret": 36,
   "tool": 1,
   "watcher": 19
  },
@@ -575,6 +575,15 @@
   "env:ALERTMANAGER_URL": [
    "market_agent/ops/exit_gate/alerts.py"
   ],
+  "env:ANTHROPIC_IDENTITY_TOKEN_FILE": [
+   "market_agent/llm_provider.py"
+  ],
+  "env:ANTHROPIC_PROFILE": [
+   "market_agent/llm_provider.py"
+  ],
+  "env:ANTHROPIC_WEB_SEARCH_TOOL_PRICE_PER_1K_USD": [
+   "market_agent/openai_usage.py"
+  ],
   "env:AXIOS_KEYWORDS": [
    "watchers/axios_watcher.py"
   ],
@@ -1064,6 +1073,9 @@
   "env:LEGACY_INTENT_TTL_SECONDS": [
    "market_agent/convergence/intent.py"
   ],
+  "env:LIVE_LLM_PROVIDER": [
+   "market_agent/llm_provider.py"
+  ],
   "env:LIVE_PROMPT_RELEASE": [
    "market_agent/evaluation/live_harness.py"
   ],
@@ -1093,6 +1105,9 @@
   ],
   "env:LLM_LIVE_RESERVED_USD": [
    "market_agent/ops/budget_ledger.py"
+  ],
+  "env:LLM_PROVIDER": [
+   "market_agent/llm_provider.py"
   ],
   "env:LLM_QUERY_INTERVAL_SECONDS": [
    "unified_market_agent.py"
@@ -1419,7 +1434,7 @@
    "market_agent/agent_candidates.py"
   ],
   "env:OPENAI_ACTIVE_MODEL": [
-   "market_agent/agent_runtime.py"
+   "market_agent/llm_provider.py"
   ],
   "env:OPENAI_ACTIVE_REASONING_EFFORT": [
    "market_agent/agent_runtime.py"
@@ -1446,7 +1461,7 @@
    "market_agent/execution/gateway/rest_reader.py"
   ],
   "env:OPENAI_FALLBACK_MODEL": [
-   "market_agent/agent_runtime.py"
+   "market_agent/llm_provider.py"
   ],
   "env:OPENAI_FALLBACK_PHASES": [
    "market_agent/agent_runtime.py"
@@ -1470,7 +1485,7 @@
    "market_agent/agent_candidates.py"
   ],
   "env:OPENAI_PASSIVE_MODEL": [
-   "market_agent/agent_runtime.py"
+   "market_agent/llm_provider.py"
   ],
   "env:OPENAI_PASSIVE_REASONING_EFFORT": [
    "market_agent/agent_runtime.py"
@@ -2315,6 +2330,9 @@
   "env:WORKFLOW_KNOWLEDGE_RETRIEVAL": [
    "market_agent/knowledge/context.py"
   ],
+  "env:WORKFLOW_LLM_PROVIDER": [
+   "market_agent/llm_provider.py"
+  ],
   "env:WORKFLOW_MARKET_PRICE_CONFLICT_BPS": [
    "market_agent/workflow_production_application.py"
   ],
@@ -2559,6 +2577,12 @@
   ],
   "secret:ANTHROPIC_API_KEY": [
    "market_agent/evaluation/judge.py"
+  ],
+  "secret:ANTHROPIC_AUTH_TOKEN": [
+   "market_agent/llm_provider.py"
+  ],
+  "secret:ANTHROPIC_IDENTITY_TOKEN": [
+   "market_agent/llm_provider.py"
   ],
   "secret:BLOOMBERG_COOKIE_HEADER": [
    "watchers/bloomberg_watcher.py"

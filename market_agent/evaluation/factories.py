@@ -1,10 +1,12 @@
 """Executor factories for ``evaluation_cli run --execution-mode executed``.
 
 ``production_executor``
-    The production composition (``_production_dependencies``: OpenAI model
-    client, retry, circuit breaker, fallback, the deployed prompt registry)
-    with a response tap around the model client. It needs
-    ``OPENAI_API_KEY`` and a host-supplied code revision in
+    The production composition (``_production_dependencies``: the model
+    client of ``WORKFLOW_LLM_PROVIDER`` (OpenAI, or Claude with
+    ``anthropic``), retry, circuit breaker, fallback, the deployed prompt
+    registry) with a response tap around the model client. It needs the
+    provider's credentials (``OPENAI_API_KEY`` or ``ANTHROPIC_API_KEY``) and a
+    host-supplied code revision in
     ``MARKET_AGENT_EVAL_CODE_REVISION`` (the host attestation bound into
     the report). Audit goes to a temporary store and no accepted result is
     committed to memory.
@@ -237,7 +239,11 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
         _production_dependencies,
     )
 
-    missing = [] if os.getenv("OPENAI_API_KEY", "").strip() else ["OPENAI_API_KEY"]
+    from market_agent.llm_provider import ANTHROPIC, provider_credentials_present, provider_for
+
+    provider = provider_for("workflow")
+    key_name = "ANTHROPIC_API_KEY" if provider == ANTHROPIC else "OPENAI_API_KEY"
+    missing = [] if provider_credentials_present(provider) else [key_name]
     revision = str(_option(options, "code_revision", "") or os.getenv("MARKET_AGENT_EVAL_CODE_REVISION", "")).strip()
     if not revision:
         missing.append(CODE_REVISION_ENV)
@@ -245,7 +251,7 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
         raise ExecutorConfigurationError(
             "production_executor needs model credentials and a host attestation; missing: "
             + ", ".join(missing)
-            + ". Set OPENAI_API_KEY and MARKET_AGENT_EVAL_CODE_REVISION (the deployed commit) on the "
+            + f". Set {key_name} and MARKET_AGENT_EVAL_CODE_REVISION (the deployed commit) on the "
             "evaluation host, or use market_agent.evaluation.factories:scripted_executor offline."
         )
     settings = BackendSettings().validate()
@@ -295,13 +301,15 @@ def production_executor(options: Mapping[str, Any] | None = None) -> WorkflowCas
     # AGT-10: the models that served this run, recorded in the signed report
     # so the fallback gate can require (prompt digest, model ID) coverage. To
     # evaluate a fallback model, point the tier it replaces at it for the run.
-    executor.evaluated_model_ids = tuple(sorted({
-        settings.workflow_sol_model_id, settings.workflow_terra_model_id, settings.workflow_luna_model_id}))
+    # With WORKFLOW_LLM_PROVIDER=anthropic these are the Claude tier models.
+    from market_agent.workflow_production_application import workflow_tier_model_ids
+
+    executor.evaluated_model_ids = tuple(sorted(set(workflow_tier_model_ids(settings, provider).values())))
     return executor
 
 
 def production_live_executor(options: Mapping[str, Any] | None = None) -> Any:
-    """Live engine with the deployed OpenAI client (EVAL-08 live track; needs credentials)."""
+    """Live engine with the deployed runtime of the live provider (EVAL-08 live track; needs credentials)."""
 
     from market_agent.evaluation.live_harness import production_live_executor as build
 

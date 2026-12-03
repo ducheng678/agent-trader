@@ -109,7 +109,11 @@ class AgentUsage(StrictModel):
     provider_request_id: ShortText | None = None
     model_id: ShortText | None = None
     pricing_version: ShortText = "reservation-v1"
-    pricing_model_id: Literal["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"] | None = None
+    # The tier's priced identity: its OpenAI model, or its Claude model with
+    # WORKFLOW_LLM_PROVIDER=anthropic (``workflow.claude_tiers`` of the model policy).
+    pricing_model_id: Literal[
+        "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5",
+    ] | None = None
     pricing_band: Literal["short", "long"] | None = None
 
     @model_validator(mode="after")

@@ -970,6 +970,96 @@ def scenario_provider_failed_response(workdir: Path) -> ScenarioResult:
     return result
 
 
+def scenario_claude_provider_faults(workdir: Path) -> ScenarioResult:
+    """The Claude live runtime (LLM_PROVIDER=anthropic) under Anthropic SDK faults, in the real live loop.
+
+    The runtime is built by the one factory (``build_live_runtime``) around an
+    offline SDK stand-in. 529 overloaded storms are retried with backoff and
+    open the breaker; a 429 honours ``retry-after``; a spend-cap 429 and a
+    refusal are never retried; connection and timeout errors are transient.
+    No decision makes an entry, and the exit still runs.
+    """
+    from market_agent.evaluation.claude_fakes import (
+        FakeAnthropicClient, anthropic_connection_error, anthropic_status_error, json_message,
+    )
+    from market_agent.llm_runtime_factory import build_live_runtime
+    from market_agent.tool_calling import LOGIC, PERSISTENT, TRANSIENT, LLMCallError
+
+    result = ScenarioResult("claude_provider_faults")
+    primary = "claude-opus-5-5"
+    request = {"model": primary, "max_output_tokens": 1024,
+               "input": [{"role": "user", "content": [{"type": "input_text", "text": "decide"}]}]}
+
+    def engine_for(script: Any, **attributes: Any) -> Any:
+        runtime = build_live_runtime("anthropic", client=FakeAnthropicClient(script), allowed_domains=())
+        defaults = {"openai_retry_delay_seconds": 0.0, "openai_fallback_model": "", "retry_sleep": lambda _s: None}
+        return _ChaosEngine(runtime, **{**defaults, **attributes})
+
+    delays: List[float] = []
+    base, cap, attempts, threshold = 1.0, 8.0, 3, 4
+    overloaded = engine_for([anthropic_status_error(529, error_type="overloaded_error")],
+                            openai_max_attempts=attempts, openai_retry_delay_seconds=base,
+                            openai_retry_max_delay_seconds=cap, openai_breaker_failure_threshold=threshold,
+                            openai_breaker_cooldown_seconds=60.0, retry_random=random.Random(5),
+                            retry_sleep=delays.append)
+    executor = make_executor(workdir, FakeReader(LONG_POSITION), exchange := FakeExchange())
+    outcomes: Dict[str, str] = {}
+    rate_delays: List[float] = []
+    started = time.monotonic()
+    with captured_stdout() as out, _TraceBound("chaos-claude-faults"):
+        loop = run_live_loop(lambda: overloaded._responses_create_with_retry(phase="playbook", **request),
+                             executor, ticks=3)
+        rate = engine_for([anthropic_status_error(429, error_type="rate_limit_error", retry_after="3"),
+                           json_message({"ok": True})],
+                          openai_max_attempts=3, openai_retry_delay_seconds=base, openai_retry_max_delay_seconds=cap,
+                          retry_random=random.Random(1), retry_sleep=rate_delays.append)
+        served = rate._responses_create_with_retry(phase="playbook", **request)
+        cases = {
+            "refusal": [json_message({}, stop_reason="refusal", stop_details={"type": "refusal", "category": "cyber"})],
+            "spend_cap": [anthropic_status_error(429, error_type="rate_limit_error",
+                                                 error_code="enforced_spend_limit_reached")],
+            "bad_request": [anthropic_status_error(400, error_type="invalid_request_error")],
+            "connection": [anthropic_connection_error()],
+            "timeout": [anthropic_connection_error(timeout=True)],
+        }
+        for label, script in cases.items():
+            case_engine = engine_for(script, openai_max_attempts=2)
+            try:
+                case_engine._responses_create_with_retry(phase="playbook", **request)
+                outcomes[label] = "served"
+            except LLMCallError as exc:
+                calls = len(case_engine.client._client.requests)
+                breaker = case_engine._live_provider_breaker().state(primary)
+                outcomes[label] = f"{exc.error_class}/{exc.reason}x{calls}:{breaker}"
+    elapsed = time.monotonic() - started
+    logs = out.getvalue()
+    breaker = overloaded._live_provider_breaker()
+    calls = len(overloaded.client._client.requests)
+    result.check("backoff", len(delays) == 2 and all(0.0 <= d <= min(cap, base * 2 ** i) for i, d in enumerate(delays))
+                 and rate_delays and rate_delays[0] >= 3.0 and getattr(served, "output_text", "") == '{"ok": true}',
+                 f"529 retried with jittered delays {[round(d, 3) for d in delays]}; 429 retry-after 3s honoured "
+                 f"({rate_delays}) and the retry served")
+    refused = sum(1 for error in loop.decision_errors if "circuit open" in error)
+    result.check("breaker", breaker.state(primary) == "open" and calls == threshold and refused == 1,
+                 f"breaker {breaker.state(primary)} after {calls} overloaded answers (threshold {threshold}); "
+                 f"{refused} decision refused without a call")
+    expected = {"refusal": f"{LOGIC}/refusalx1:closed", "spend_cap": f"{PERSISTENT}/quotax1:closed",
+                "bad_request": f"{PERSISTENT}/client_errorx1:closed", "connection": f"{TRANSIENT}/connectionx2:closed",
+                "timeout": f"{TRANSIENT}/timeoutx2:closed"}
+    result.check("safe_degradation", not loop.entries and exchange.opens() == 0 and exchange.closes() == 1
+                 and len(loop.decision_errors) == 3,
+                 f"no entry from {loop.decisions} failed Claude decisions in the real loop; exit still sent "
+                 f"(market_close x{exchange.closes()})")
+    result.check("bounded", calls == threshold and elapsed < 10.0,
+                 f"{calls} provider calls for 3 decisions x {attempts} attempts (breaker threshold {threshold}); "
+                 f"{elapsed:.2f}s")
+    missing = [marker for marker in ("class=transient reason=server_error", "[openai_breaker_open]",
+                                     "class=logic reason=refusal", "class=persistent reason=quota") if marker not in logs]
+    result.check("failure_chain", not missing and outcomes == expected,
+                 f"logs name each Anthropic failure class (missing {missing}); classified {outcomes}")
+    return result
+
+
 class _RecordingClock:
     """The governed workflow's fake clock; records backoff sleeps."""
 
@@ -1177,6 +1267,8 @@ SCENARIOS: Dict[str, Callable[[Path], ScenarioResult]] = {
     "stale_market_data": scenario_stale_market_data,
     "event_bus_truncation": scenario_event_bus_truncation,
     "provider_failed_response": scenario_provider_failed_response,
+    # LLM_PROVIDER=anthropic: the Claude live runtime under Anthropic SDK faults.
+    "claude_provider_faults": scenario_claude_provider_faults,
     # REL-03 on the governed path: the evaluation fault injection against the real workflow.
     "governed_provider_timeout": _governed_scenario("provider_timeout"),
     "governed_provider_429": _governed_scenario("provider_429"),

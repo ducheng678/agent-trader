@@ -13,7 +13,7 @@ from typing import Callable, Iterable, Literal, Mapping, Protocol
 from pydantic import BaseModel
 
 from market_agent.openai_usage import UsageTokens as PricedUsageTokens, estimate_workflow_usage_cost
-from market_agent.ops import tracing
+from market_agent.ops import rate_limit, tracing
 from market_agent.workflow_model_budget import pricing_band_for_cost_admission
 from market_agent.workflow_agent_contracts import AgentFailure, AgentInvocation, AgentResult, AgentUsage, ModelTier
 from market_agent.workflow_audit import AuditEvent, AuditObserver, AuditPayload
@@ -712,7 +712,8 @@ class AgentDriver:
                 invoked_at = dispatch_now
                 self._note_in_flight(run, request)
                 # OBS-02: one model.call span per provider attempt, in the run's trace.
-                with tracing.model_call_span(provider="openai", model=f"tier:{request.model_tier.value}",
+                with tracing.model_call_span(provider=rate_limit.client_provider(self._client),
+                                             model=f"tier:{request.model_tier.value}",
                                              phase=request.output_schema_id, trace_id=request.trace_id,
                                              attempt=request.attempt) as model_span:
                     response = self._client.invoke(request)
@@ -939,7 +940,7 @@ class AgentDriver:
             pricing_version=(
                 usage.pricing_version if usage is not None else "reservation-v1"
             ),
-            pricing_model_id=f"gpt-5.6-{request.model_tier.value}",
+            pricing_model_id=self._pricing_model_id(request, usage),
             pricing_band=request.pricing_band,
             tokens=(TokenUsage(
                 input_tokens=usage.input_tokens,
@@ -954,9 +955,16 @@ class AgentDriver:
         )
 
     @staticmethod
-    def _exact_attempt_cost(request: ModelRequest, usage: AgentUsage) -> Decimal:
+    def _pricing_model_id(request: ModelRequest, usage: AgentUsage | None) -> str:
+        """The attempt's priced identity: what the client reported (``gpt-5.6-<tier>``,
+        or the tier's Claude model with WORKFLOW_LLM_PROVIDER=anthropic), else the OpenAI tier."""
+        reported = usage.pricing_model_id if usage is not None else None
+        return reported or f"gpt-5.6-{request.model_tier.value}"
+
+    @classmethod
+    def _exact_attempt_cost(cls, request: ModelRequest, usage: AgentUsage) -> Decimal:
         return estimate_workflow_usage_cost(
-            f"gpt-5.6-{request.model_tier.value}",
+            cls._pricing_model_id(request, usage),
             request.pricing_band,
             PricedUsageTokens(
                 input_tokens=usage.input_tokens,

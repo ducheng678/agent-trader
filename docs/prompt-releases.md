@@ -187,3 +187,13 @@ context call gets no fallback model. The governed driver decides this per
 run with the prompt digest the run pinned (cached for a minute per digest and
 tier), so after an activation, rollback or canary a downgrade tier without a
 report for the new digest no longer serves.
+
+**Claude provider.** `LLM_PROVIDER=anthropic` (or `LIVE_LLM_PROVIDER` /
+`WORKFLOW_LLM_PROVIDER` for one path) serves each path with the same-level
+Claude model of `claude_equivalents` (live: `live.claude`; governed tiers:
+`workflow.claude_tiers`). The model binding follows the provider: a live
+report must bind the Claude live models (`active_live_model_binding`), a
+governed report must list the Claude tier models in `evaluated_model_ids`,
+and a fallback tier serves only with a report for its Claude model ID. A
+report for the OpenAI models does not unlock the Claude ones, and the reverse.
+Refusal fallbacks to another model are never enabled.
